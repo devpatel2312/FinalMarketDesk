@@ -1,0 +1,9 @@
+.env
+.git
+.venv*
+data
+backups
+web/node_modules
+web/dist
+**/__pycache__
+auth_data.db*

@@ -1,0 +1,55 @@
+/** Preferences (localStorage only - never market data) and connection status. */
+import { create } from "zustand";
+import { persist } from "zustand/middleware";
+
+export type Theme = "system" | "dark" | "light";
+export type Baseline = "open" | "prev";
+
+export const DEFAULT_CALL_COLUMNS = ["delta", "iv", "oi_chg", "oi", "volume"];
+
+export interface Prefs {
+  theme: Theme;
+  threshold: number;
+  highlightOn: boolean;
+  maxOn: boolean;
+  nearOn: boolean;
+  colorMax: string;
+  colorNear: string;
+  columns: string[];               // call side, left -> strike; put side mirrors it
+  baseline: Baseline;
+  basis: "spot" | "future";
+  tz: string;
+  strikesAround: number;           // 0 = all strikes
+  dockCollapsed: boolean;
+  chartPalette: "classic" | "mono";
+  set: (p: Partial<Prefs>) => void;
+}
+
+export const usePrefs = create<Prefs>()(
+  persist(
+    (set) => ({
+      theme: "system", threshold: 75, highlightOn: true, maxOn: true, nearOn: true,
+      colorMax: "#3B7BFF", colorNear: "#FFD23F", columns: DEFAULT_CALL_COLUMNS, baseline: "open",
+      basis: "spot", tz: "Asia/Kolkata", strikesAround: 0, dockCollapsed: false, chartPalette: "classic",
+      set: (p) => set(p),
+    }),
+    {
+      name: "prefs", version: 2,
+      // v2: S-Reversal column removed - strip it from columns saved by older versions
+      migrate: (state: any) => ({ ...state, columns: (state?.columns ?? DEFAULT_CALL_COLUMNS).filter((c: string) => c !== "s_rev") }),
+    },
+  ),
+);
+
+export function applyTheme(t: Theme) {
+  const dark = t === "dark" || (t === "system" && matchMedia("(prefers-color-scheme: dark)").matches);
+  document.documentElement.classList.toggle("dark", dark);
+  document.querySelector('meta[name="theme-color"]')?.setAttribute("content", dark ? "#070B14" : "#F4F6FB");
+}
+
+/** Full option-chain view: hides the app chrome (dock, mobile tabs). Not persisted. */
+export interface View { full: boolean; setFull: (full: boolean) => void }
+export const useView = create<View>((set) => ({ full: false, setFull: (full) => set({ full }) }));
+
+export interface Conn { state: "connecting" | "open" | "reconnecting"; polling: boolean; lastMsg: number; set: (c: Partial<Conn>) => void }
+export const useConn = create<Conn>((set) => ({ state: "connecting", polling: false, lastMsg: 0, set: (c) => set(c) }));

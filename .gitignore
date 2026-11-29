@@ -1,7 +1,11 @@
 .env
-.venv/
+.venv*/
 .sf/
 __pycache__/
 *.py[cod]
-auth_data.db.*
-data/cache.db
+.pytest_cache/
+data/
+backups/
+auth_data.db*
+web/node_modules/
+web/dist/

@@ -1,0 +1,4 @@
+{
+  "_note": "NSE/BSE equity + F&O trading holidays (weekdays only). Update every December from the official NSE circular (nsearchives.nseindia.com, 'Trading holidays for the calendar year'). The recorder skips these days for nubra_india schedules.",
+  "NSE": ["2026-12-25"]
+}

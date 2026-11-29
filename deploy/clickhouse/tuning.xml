@@ -1,0 +1,27 @@
+<!-- Sized to run on small servers (2 GB RAM + swap, e.g. AWS Lightsail free trial) as well as big ones.
+     On 8 GB+ you can raise the caches and the memory ratio. Tune from GET /api/stats after a week. -->
+<clickhouse>
+    <!-- never let ClickHouse take more than half the machine; the app needs the rest -->
+    <max_server_memory_usage_to_ram_ratio>0.5</max_server_memory_usage_to_ram_ratio>
+    <mark_cache_size>268435456</mark_cache_size>
+    <uncompressed_cache_size>0</uncompressed_cache_size>
+    <index_mark_cache_size>67108864</index_mark_cache_size>
+    <max_concurrent_queries>50</max_concurrent_queries>
+    <!-- system log tables grow without bound by default; keep a week -->
+    <query_log replace="1">
+        <database>system</database><table>query_log</table>
+        <engine>ENGINE = MergeTree PARTITION BY event_date ORDER BY event_time TTL event_date + INTERVAL 7 DAY</engine>
+        <flush_interval_milliseconds>7500</flush_interval_milliseconds>
+    </query_log>
+    <profiles>
+        <default>
+            <async_insert_busy_timeout_ms>1000</async_insert_busy_timeout_ms>
+            <async_insert_max_data_size>104857600</async_insert_max_data_size>
+            <max_threads>2</max_threads>
+            <max_insert_threads>1</max_insert_threads>
+        </default>
+    </profiles>
+    <merge_tree>
+        <parts_to_throw_insert>600</parts_to_throw_insert>
+    </merge_tree>
+</clickhouse>

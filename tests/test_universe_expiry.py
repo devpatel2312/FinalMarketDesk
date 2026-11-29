@@ -1,0 +1,154 @@
+"""Active-expiry rule, universe building, 10,000-instrument depth cap, shard plan, overlap gate."""
+from datetime import date, datetime, timedelta
+
+import pytest
+
+from app.feeds.base import GenerationGate
+from app.models import Instrument, future_id, option_id
+from app.tradingcal import active_expiries
+from app.universe import DepthLimitExceeded, build_india, check_depth_cap, plan_shards
+
+
+def at(d, h=10, m=0, ist=None):
+    from app.settings import IST
+    return datetime.combine(d, datetime.min.time(), IST).replace(hour=h, minute=m)
+
+
+DEC = [date(2026, 12, d) for d in (1, 8, 15, 22, 29)]
+JAN = [date(2027, 1, d) for d in (5, 12, 19, 26)]
+
+
+def test_active_expiries_mid_month():
+    assert active_expiries(DEC + JAN, at(date(2026, 12, 9))) == DEC[2:]
+
+
+def test_expiry_day_itself_is_active_until_1530():
+    assert active_expiries(DEC + JAN, at(date(2026, 12, 8), 15, 29))[0] == date(2026, 12, 8)
+    assert active_expiries(DEC + JAN, at(date(2026, 12, 8), 15, 30))[0] == date(2026, 12, 15)
+
+
+def test_last_expiry_day_adds_next_month():
+    assert active_expiries(DEC + JAN, at(date(2026, 12, 29)), "last_expiry_day") == [DEC[-1]] + JAN
+
+
+def test_after_last_expiry_waits():
+    assert active_expiries(DEC + JAN, at(date(2026, 12, 29)), "after_last_expiry") == [DEC[-1]]
+    assert active_expiries(DEC + JAN, at(date(2026, 12, 30)), "after_last_expiry") == JAN
+
+
+def test_month_without_remaining_expiries_uses_next_month():
+    assert active_expiries(DEC + JAN, at(date(2026, 11, 28))) == DEC
+
+
+def test_bad_roll_on():
+    with pytest.raises(ValueError):
+        active_expiries(DEC, at(date(2026, 12, 1)), "sometime")
+
+
+def master(n_strikes=40):
+    out = [Instrument("NSE:NIFTY", "nubra", "NSE", "index", "NIFTY", "NIFTY"),
+           Instrument("NSE:SBIN", "nubra", "NSE", "stock", "SBIN", "SBIN", ref_id=1, prev_close=800)]
+    ref = 10
+    for e in DEC[:3] + [date(2027, 1, 26)]:
+        out.append(Instrument(future_id("NSE", "NIFTY", e), "nubra", "NSE", "future", "NIFTY", "F", ref_id=ref, expiry=e))
+        ref += 1
+        for k in range(-n_strikes, n_strikes + 1):
+            for ot in ("CE", "PE"):
+                K = 24000 + 50 * k
+                out.append(Instrument(option_id("NSE", "NIFTY", e, K, ot), "nubra", "NSE", "option", "NIFTY", "O",
+                                      ref_id=ref, expiry=e, strike=K, option_type=ot))
+                ref += 1
+    for e in (DEC[-1], date(2027, 1, 26)):
+        out.append(Instrument(future_id("NSE", "SBIN", e), "nubra", "NSE", "future", "SBIN", "F", ref_id=ref, expiry=e))
+        ref += 1
+        for k in range(-20, 21):
+            for ot in ("CE", "PE"):
+                out.append(Instrument(option_id("NSE", "SBIN", e, 800 + 10 * k, ot), "nubra", "NSE", "option", "SBIN",
+                                      "O", ref_id=ref, expiry=e, strike=800 + 10 * k, option_type=ot))
+                ref += 1
+    return out
+
+
+CFG = {"indices": ["NIFTY"], "nifty50": ["SBIN", "NOPE"], "banknifty": [], "futures_expiries": 2,
+       "stock_option_expiries": 1, "stock_option_strikes": 10}
+DEPTH = {"full_levels": 20, "reduced_levels": 5, "full_atm_strikes": 20, "full_nearest_expiries": 2,
+         "max_instruments": 10000}
+
+
+def test_universe_building():
+    u = build_india(master(), CFG, at(date(2026, 12, 2)), {"NIFTY": 24000, "SBIN": 800}, DEPTH)
+    kinds = {}
+    for i in u.instruments:
+        kinds.setdefault(i.kind, []).append(i)
+    assert len(kinds["index"]) == 1 and len(kinds["stock"]) == 1
+    assert u.active_expiries["NIFTY"] == ["2026-12-08", "2026-12-15"]           # Dec 1 has passed
+    assert all(o.expiry.isoformat() in u.active_expiries["NIFTY"] for o in kinds["option"] if o.underlying == "NIFTY")
+    nifty_opts = [o for o in kinds["option"] if o.underlying == "NIFTY"]
+    assert len(nifty_opts) == 2 * 81 * 2                                          # ALL strikes, CE+PE
+    sbin = [o for o in kinds["option"] if o.underlying == "SBIN"]
+    assert len(sbin) == 21 * 2 and {o.expiry for o in sbin} == {DEC[-1]}         # ATM +/- 10, nearest expiry
+    assert len([f for f in kinds["future"] if f.underlying == "NIFTY"]) == 2     # current + next
+    assert any("NOPE" in w for w in u.warnings)
+
+
+def test_depth_levels_by_class():
+    u = build_india(master(), CFG, at(date(2026, 12, 2)), {"NIFTY": 24000, "SBIN": 800}, DEPTH)
+    lv = {i.instrument_id: i.depth_levels for i in u.instruments}
+    assert lv["NSE:NIFTY"] == 0
+    assert lv[future_id("NSE", "NIFTY", DEC[1])] == 20 and lv["NSE:SBIN"] == 20
+    assert lv[option_id("NSE", "NIFTY", DEC[1], 24000, "CE")] == 20               # ATM, nearest expiry
+    assert lv[option_id("NSE", "NIFTY", DEC[1], 24000 + 50 * 21, "CE")] == 5      # beyond ATM +/- 20
+    assert lv[option_id("NSE", "SBIN", DEC[-1], 800, "CE")] == 5                  # stock options reduced
+    u2 = build_india(master(), CFG, at(date(2026, 12, 2)), {"NIFTY": 24000}, {**DEPTH, "all_20": True})
+    assert {i.depth_levels for i in u2.instruments if i.kind == "option"} == {20}
+
+
+def test_depth_cap_trims_lowest_priority():
+    u = build_india(master(), CFG, at(date(2026, 12, 2)), {"NIFTY": 24000, "SBIN": 800},
+                    {**DEPTH, "max_instruments": 100})
+    assert u.depth_count == 100 and u.trimmed > 0
+    kept = [i for i in u.instruments if i.depth_levels]
+    assert all(i.kind in ("future", "stock") for i in kept[:3]) or any(i.kind == "future" for i in kept)
+    far = option_id("NSE", "NIFTY", DEC[2], 24000 + 50 * 40, "CE")
+    assert next(i for i in u.instruments if i.instrument_id == far).depth_levels == 0
+    assert any("exceed" in w for w in u.warnings)
+
+
+def test_depth_cap_refuse_mode():
+    with pytest.raises(DepthLimitExceeded):
+        build_india(master(), CFG, at(date(2026, 12, 2)), {"NIFTY": 24000}, {**DEPTH, "max_instruments": 50,
+                                                                           "on_overflow": "refuse"})
+    check_depth_cap(10000)
+    with pytest.raises(DepthLimitExceeded):
+        check_depth_cap(10001)
+
+
+def test_shards_grouped_by_depth_level():
+    u = build_india(master(), CFG, at(date(2026, 12, 2)), {"NIFTY": 24000, "SBIN": 800}, DEPTH)
+    shards = plan_shards(u, per_shard=100)
+    meta = shards[0]
+    assert ("NIFTY", "NSE") in meta.index_symbols and ("NIFTY", "20261208", "NSE") in meta.option_chains
+    lv = {s.depth_levels for s in shards[1:]}
+    assert lv == {20, 5} and all(len(s.orderbook_ref_ids) <= 100 for s in shards[1:])
+    assert sum(len(s.orderbook_ref_ids) for s in shards[1:]) == u.depth_count
+
+
+def test_session_overlap_reconnect_gate():
+    g = GenerationGate()
+    g.open(1, {"a", "b"})
+    assert g.saw(1, "a")                        # first generation is active immediately
+    g.open(2, {"a", "b"})                       # new session opened while old keeps flowing
+    assert g.saw(1, "a") and not g.saw(2, "a")  # only old passes -> no duplicates
+    assert not g.ready(2)
+    g.saw(2, "b")
+    assert g.ready(2)
+    assert g.promote() == 1
+    assert g.saw(2, "a") and not g.saw(1, "a")  # switched: old generation dropped
+
+
+def test_universe_subscription_key_changes_only_with_set():
+    m = master()
+    u1 = build_india(m, CFG, at(date(2026, 12, 2)), {"NIFTY": 24000, "SBIN": 800}, DEPTH)
+    u2 = build_india(m, CFG, at(date(2026, 12, 2), 11), {"NIFTY": 24000, "SBIN": 800}, DEPTH)
+    u3 = build_india(m, CFG, at(date(2026, 12, 9)), {"NIFTY": 24000, "SBIN": 800}, DEPTH)
+    assert u1.subscription_key() == u2.subscription_key() != u3.subscription_key()

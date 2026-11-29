@@ -1,0 +1,55 @@
+# docker compose up -d   ->  https://$DOMAIN  (Caddy gets the certificate automatically)
+services:
+  app:
+    build: .
+    restart: unless-stopped
+    env_file: .env
+    environment:
+      HOST: 0.0.0.0
+      PORT: 8000
+      # viewing is public; changing schedules needs this password (compose refuses to start without it)
+      ADMIN_KEY: ${ADMIN_KEY:?set ADMIN_KEY in .env}
+      # trust Caddy's X-Forwarded-For so rate limits and logs see the real visitor IP
+      FORWARDED_ALLOW_IPS: "*"
+      CLICKHOUSE_URL: http://recorder:${CLICKHOUSE_PASSWORD:?set CLICKHOUSE_PASSWORD in .env}@clickhouse:8123/market
+    volumes:
+      - app-data:/app/data            # WAL, instrument cache, token file (0600), schedules
+    depends_on:
+      clickhouse:
+        condition: service_healthy
+
+  clickhouse:
+    image: clickhouse/clickhouse-server:25.8
+    restart: unless-stopped
+    environment:
+      CLICKHOUSE_USER: recorder
+      CLICKHOUSE_PASSWORD: ${CLICKHOUSE_PASSWORD:?set CLICKHOUSE_PASSWORD in .env}
+      CLICKHOUSE_DB: market
+    volumes:
+      - ch-data:/var/lib/clickhouse
+      - ch-backups:/backups
+      - ./deploy/clickhouse/backups.xml:/etc/clickhouse-server/config.d/backups.xml:ro
+      - ./deploy/clickhouse/tuning.xml:/etc/clickhouse-server/config.d/tuning.xml:ro
+    ulimits:
+      nofile: { soft: 262144, hard: 262144 }
+    healthcheck:
+      test: ["CMD", "clickhouse-client", "--query", "SELECT 1"]
+      interval: 10s
+      retries: 10
+
+  caddy:
+    image: caddy:2
+    restart: unless-stopped
+    ports: ["80:80", "443:443"]
+    environment:
+      DOMAIN: ${DOMAIN:?set DOMAIN in .env (your domain, or <server-ip>.sslip.io)}
+    volumes:
+      - ./deploy/Caddyfile:/etc/caddy/Caddyfile:ro
+      - caddy-data:/data
+    depends_on: [app]
+
+volumes:
+  app-data:
+  ch-data:
+  ch-backups:
+  caddy-data:

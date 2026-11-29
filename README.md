@@ -1,91 +1,270 @@
-# Derivatives Analyzer
+# Market Recorder + Trading Terminal
 
-Option chain + Greeks analysis (live and historical) for **Nifty, Bank Nifty, Gold, Crude Oil**,
-built on the [Nubra Python SDK](https://nubra.io) (`nubra-sdk` 0.5.x).
+One process records Indian market data from **Nubra** (indices, Nifty 50 + Bank Nifty stocks,
+futures, full index option chains with greeks, 20-level depth) and **Binance** public data
+(spot, USD-M perpetuals, BTC/ETH options) into **ClickHouse**, and serves a React terminal
+(option chain, charts, depth, history playback, recorder control) from the same FastAPI app.
+All times are IST unless stated.
 
-## Run it
+```
+Nubra WS (SDK NubraDataSocket, sharded)  ─┐
+Binance WS + REST                        ─┼─> LiveState (merged state, change-only depth, anchors)
+Mock generator (USE_MOCK=1)              ─┘        │                     │
+                                                   │ recorder gate        └─> Hub ── WS /live (per-second diffs)
+                                                   v (schedules)
+                                    Pipeline: bounded buffer ─> WAL (zstd) ─> ClickHouse async insert
+                                                                       └─ segment deleted only after insert ack
+```
+
+## Quick start (no credentials): mock mode
 
 ```bash
-python -m venv .venv && source .venv/bin/activate     # Windows: .venv\Scripts\activate
+python -m venv .venv && source .venv/bin/activate      # Windows: .venv\Scripts\activate
 pip install -r requirements.txt
-cp .env.example .env                                   # fill PHONE_NO and MPIN
-
-python run.py            # then open http://127.0.0.1:8000
+cd web && npm ci && npm run build && cd ..
+cp .env.example .env            # set USE_MOCK=1
+python run.py                   # http://127.0.0.1:8000
 ```
 
-* **First run:** start from a terminal - the SDK asks for the OTP sent to your phone there.
-* **No credentials yet?** `USE_MOCK=1 python run.py` runs the full UI on synthetic Black-Scholes data.
-* `NUBRA_ENV=UAT` for sandbox. `ref_id`s differ between UAT and PROD, so don't mix them.
-* Tests: `pytest -q` (greeks maths + API in mock mode).
+Mock mode runs a deterministic synthetic market: 4 indices, all configured stocks, futures, full
+option chains with Black-Scholes greeks, 20-level books, crypto spot/perp/options. Live stream,
+charts and history all come from the same price function, so any past day can be played back.
+Mock rows are tagged `env=MOCK` and go only to an in-memory store; the ClickHouse store refuses
+to start in mock mode (`MockIsolationError`).
 
-## Deploy to Render
+Frontend dev with hot reload: `python run.py` in one terminal, `cd web && npm run dev` in another
+(Vite proxies `/api` and `/live` to port 8000).
 
-This repo includes a `render.yaml` ready for a Render Web Service.
+## Configuration
 
-1. Push this repo to GitHub.
-2. In Render, click New > Web Service and connect the GitHub repo.
-3. Keep the default settings, or use the included `render.yaml`.
-4. Add environment variables in Render (Important):
-   - `PHONE_NO` and `MPIN` for live Nubra auth
-   - `NUBRA_ENV=PROD` or `UAT`
-   - `USE_MOCK=0` for live mode; `USE_MOCK=1` for mock mode without credentials
-   - `HOST=0.0.0.0` (already handled by the startup command)
-5. Render will run:
+`.env` holds secrets only (never logged or returned by the API):
+
+| key | meaning |
+|---|---|
+| `PHONE_NO` | 10-digit mobile registered with Nubra |
+| `MPIN` | 4-digit MPIN |
+| `NUBRA_TOTP_SECRET` | optional Base32 secret from enabling authenticator TOTP (not a 6-digit code) |
+| `NUBRA_ENV` | `PROD` or `UAT` (different ref_ids; never mixed) |
+| `USE_MOCK` | `1` = synthetic data, no login, no Binance |
+| `HOST`, `PORT` | bind address for local dev |
+
+Optional: `TELEGRAM_BOT_TOKEN` + `TELEGRAM_CHAT_ID` and/or `ALERT_WEBHOOK_URL` (alerts on login
+failure, feed silent > 30 s, storage errors), `API_KEY` (protects API + UI), `CLICKHOUSE_URL`.
+
+Everything else is in `config/recorder.toml`: universe (constituent lists, expiries, roll rule),
+depth levels, crypto symbols, pipeline sizes, retention, backup time, rate limit.
+`config/holidays.json` lists NSE/BSE holidays. **Update it every December from the official NSE
+circular.** It currently contains only dates confirmed for the rest of 2026.
+
+Startup validation fails fast with a readable message: missing phone, MPIN not 4 digits, a TOTP
+value that is not Base32, a bad `NUBRA_ENV`.
+
+## Login and TOTP
+
+`InitNubraSdk(NubraEnv[NUBRA_ENV], env_creds=True)` reads `PHONE_NO`/`MPIN`. I read the SDK
+source (nubra-sdk 0.5.5, `start_sdk.py`): it has **no way to accept a TOTP secret**; its
+`__prompt_and_verify_totp` hook calls `input()`. `app/auth.py` subclasses the SDK, overrides
+that hook, and answers with pyotp codes. The `/totp/login` request and the MPIN step remain the
+SDK's own. Code rules: a code is never reused, and never submitted with less than 5 s left in its
+30 s window (it waits for the next window instead).
+
+Login runs at startup, daily at 08:15 on trading days, and whenever a REST call or the WebSocket
+reports an auth error. Each login tries 3 times with backoff (2 s, 6 s), then alerts. Tokens live in
+`data/<ENV>/token/auth_data.db*`, chmod 0600 (directory 0700).
+
+**Troubleshooting**
+- *"TOTP login failed after 3 fresh codes"*: the secret is wrong, or TOTP is not enabled on the
+  account. Check that the server clock is NTP-synced (codes depend on time).
+- *Login works, then "Invalid Token" on the socket*: handled automatically (forced re-login and a
+  new socket generation). Repeats mean another device or session is logging in with the same account.
+- *Without `NUBRA_TOTP_SECRET`*, the SDK asks for the SMS OTP in the terminal on first login.
+- *Pinned SDK version*: `requirements.txt` pins `nubra-sdk==0.5.5` because the override targets a
+  private hook. After upgrading, run `pytest tests/test_auth.py`; the app refuses to start if the
+  hook disappears.
+
+## Nubra session rules the recorder is built around
+
+- **Depth: max 20 levels per side**, and **10,000 depth instruments per session**. The universe
+  counts depth subscriptions. Above 90% it warns. Above the limit it trims the lowest-priority
+  contracts (far OTM, far expiry) and alerts, or refuses if `depth.on_overflow = "refuse"`.
+- **Subscriptions are fixed per session.** The full set is computed first. When it changes (08:30
+  rebuild, a new expiry), the recorder makes an **overlap reconnect**: it opens a new generation of
+  sockets, waits until every shard delivers data, switches, then closes the old generation. Only
+  one generation's events pass at a time, so there are no duplicates.
+- Depth level is per connection, so shards are grouped by level (20 / 5) and split at 2,500
+  instruments.
+- Index and stock data are **~1 s snapshots** (`kind=snapshot`). Futures and options are per update
+  (`kind=tick`). The UI labels this; stock data is never described as tick-by-tick.
+- Pre-open and post-market are not streamed. Recording follows the schedule window (default 09:15-15:30).
+- Historical API: max 60 requests/minute. The backfill queue uses a sliding-window limiter.
+- Watchdog: a shard silent for 15 s during market hours is reopened. Every gap goes to the `gaps`
+  table and is queued for backfill. An outage over 30 s raises an alert.
+
+## Universe (rebuilt 08:30 on trading days)
+
+Indices NIFTY, SENSEX (BSE), BANKNIFTY, FINNIFTY; every Nifty 50 ∪ Bank Nifty stock; current and
+next futures; **all** index option strikes for active expiries; stock options at the nearest expiry,
+ATM ±10. **Active expiries** are every expiry in the current month not yet finished (expiry ends
+15:30). On the month's last expiry day, next month's are added too (`roll_on = last_expiry_day`;
+`after_last_expiry` waits a day). Crypto: spot and perp for BTC/ETH/BNB/SOL, plus Binance options for
+BTC/ETH (nearest 3 expiries). Constituent names missing from the instrument master are logged and skipped.
+
+**Depth levels** (`[depth]`): 20 levels for futures, stocks and index options ATM ±20 of the 2
+nearest expiries; 5 levels for everything else. Set `all_20 = true` to record 20 levels everywhere.
+This roughly quadruples depth storage and bandwidth for the far strikes; check
+`/api/stats` before and after.
+
+## Storage (ClickHouse)
+
+| table | engine | notes |
+|---|---|---|
+| `ticks` | MergeTree, `PARTITION BY toYYYYMMDD(ts)`, `ORDER BY (env, instrument_id, ts)` | merged state per update (ltp, volume, oi, bid/ask, iv, greeks), `kind` = tick/snapshot/greeks, DoubleDelta/Gorilla+ZSTD codecs |
+| `depth` | MergeTree | **only when the book changed**; arrays `Array(Float32)` prices, `Array(UInt32)` qty, `Array(UInt16)` orders |
+| `candles_{1s,5s,15s,30s,1m,3m,5m,15m,30m,1h,1d}` | AggregatingMergeTree via materialized views | OHLC, cumulative volume (candle volume = increase), OI; 1d = IST day for India, UTC day for crypto |
+| `candles_backfill` | ReplacingMergeTree | Nubra historical / Binance klines, returned with `bf=1` |
+| `anchors` | ReplacingMergeTree | prev_close / day_open per instrument and day, kept forever |
+| `spot_1s`, `gaps`, `instruments`, `recording_days` | | |
+
+Every row carries `env`. The WAL (`data/<ENV>/wal`, zstd segments) is written **before** each
+insert and a segment is deleted only after ClickHouse acknowledges (`async_insert=1,
+wait_for_async_insert=1`). Segments left over are replayed on boot. A segment from another env stops
+the boot. Under backpressure, the in-memory buffer (cap `buffer_mb`, default 512) spills straight to
+the WAL, so socket handlers never block.
+
+Retention (`[retention]`, days, 0 = forever): ticks 365, depth 30, candles and anchors forever.
+These are applied as TTLs on every start.
+
+## Day-start anchors
+
+`trade_date` is the day an anchor **serves**. prev_close(T) is the last in-session state (≤ 15:30)
+of the previous trading day. It is captured at 15:30:30 and written with trade_date = next trading
+day. day_open(T) is the first update at or after 09:15. Flags: `late_open` (first update after
+09:16:00), `partial_day` (recorder started after 09:15), `reconstructed` (rebuilt at startup from the
+last stored row of the previous day), `from_feed` (feed's previous close / previous OI). Anchors are
+loaded into memory at startup, so live enrichment never reads the DB. Every chain row carries
+`prev_close`, `day_open`, `chg_from_open` and `chg_from_prev` (LTP, OI, IV, delta, gamma, theta, vega,
+absolute and %), plus OI-weighted totals (Σ change × OI, per side and net = PE − CE).
+
+## Formulas to supply
+
+These are **stubs** in `app/analytics.py`. They return placeholders and the UI shows "—" or
+"formula to supply". Replace each function body; keep the signatures.
+
+| function | returns | shown as |
+|---|---|---|
+| `scenario_banner(chain)` | text, e.g. "NIFTY IS BOTH SIDE RISKY - Scenario 9" | centre banner |
+| `wtt_wtb(chain)` | `(wtt_pct, wtb_pct)` | pills on the spot line |
+| `weak_towards(chain)` | `"top"` / `"bottom"` | "weak towards …" pills |
+
+Implemented and tested: max pain, PCR (OI and volume, by strike, over time), support (max put
+OI) and resistance (max call OI). The frontend formatter is `web/src/lib/analytics.ts`.
+
+## API
+
+`GET /api/universe · /api/expiries?symbol=&date= · /api/dates?symbol= · /api/search?q=`
+`GET /api/chain/live?symbol=&expiry=&basis=spot|future · /api/crypto/chain/live?underlying=&expiry=`
+`GET /api/analytics/chain?symbol=&expiry=`
+`GET /api/candles?instrument=&tf=&from=&to=` (≤ 5,000 candles, columnar, brotli)
+`GET /api/depth/snapshot?instrument= · /api/depth/history?instrument=&from=&to=` (≤ 10 min, NDJSON chunks)
+`GET /api/history/chain?symbol=&expiry=&date=&from=&to=&res=60|1[&strikes=N]` (1 s: ≤ 10 min all strikes, ≤ 30 min with `strikes`)
+`GET|POST /api/schedules · PUT|DELETE /api/schedules/{id} · GET /api/stats · /api/status · /api/gaps · /api/recording-days · /api/health · /metrics`
+`WS /live`: send `{"op":"sub","channel":"tick|candle|depth|chain","keys":[…]}`. The server sends batched changed cells at most once per second. Each client has its own queue that drops the oldest message when full.
+
+With `API_KEY` set, every endpoint except health requires `X-API-Key`, `?key=`, or the cookie
+set by `POST /api/login`. A per-IP rate limit applies. Responses for completed days carry an
+immutable `Cache-Control` plus an `ETag` (`If-None-Match` returns 304).
+
+## Deploy to a server (go live)
+
+**1. Rent a server.** Ubuntu 24.04, 4 vCPU / 8 GB RAM / 80 GB SSD, **Mumbai region** (close to NSE
+and Nubra; Binance is blocked from some regions, e.g. the US). DigitalOcean, Hetzner, AWS Lightsail
+or Linode all work. Make sure ports **80 and 443** are open (some providers need a firewall rule).
+Add your SSH key when creating it.
+
+**2. Deploy from this PC** (PowerShell, in the project folder):
+
+```powershell
+.\scripts\deploy.ps1 -Server ubuntu@<server-ip> -Key <key.pem>                    # https://<server-ip>.sslip.io
+.\scripts\deploy.ps1 -Server ubuntu@<server-ip> -Key <key.pem> -Domain markets.example.com   # own domain (DNS A record -> IP)
+```
+
+The first run installs Docker, copies the code over SSH (nothing is pushed to GitHub), creates the
+server `.env` from your local one plus `DOMAIN`, a generated `ADMIN_KEY` and a generated
+`CLICKHOUSE_PASSWORD`, builds, starts app + ClickHouse + Caddy (automatic HTTPS), and prints the URL
+and the admin password once. Run the same command again to ship updates; the server `.env` is kept.
+
+**Access:** anyone with the link can view everything. Changing recording schedules asks for the
+admin password (`ADMIN_KEY`), remembered on that device for 30 days. To make viewing private too,
+add `API_KEY=...` to the server `.env` and run the deploy again.
+
+**On the server** (`ssh -i <key.pem> ubuntu@<server-ip>`, then `cd ~/market-terminal`):
 
 ```bash
-HOST=0.0.0.0 PORT=$PORT python run.py
+sudo docker compose ps                   # status
+sudo docker compose logs -f --tail 100 app   # app log (login, feeds, inserts)
+sudo docker compose restart app          # restart only the app
+./scripts/backup.sh                      # ClickHouse BACKUP + app data volume
+./scripts/restore.sh market-YYYYmmdd-HHMM.zip [backups/app-<stamp>.tgz]
+./scripts/archive.sh 2026-01-15          # one day of ticks/depth -> Parquet on S3/R2 (S3_URL, S3_KEY, S3_SECRET)
 ```
+A nightly ClickHouse backup also runs inside the app at `[backup].time` (02:00 IST).
+If ClickHouse ever misbehaves, `STORAGE=memory` in the server `.env` keeps the site live without
+saving data while you investigate.
 
-If you want a quick public demo without login, keep `USE_MOCK=1` in Render and the app will still work with synthetic data.
+## Sizing assumptions (estimates, not measurements)
 
-## Pages
+These numbers are **assumptions to replace** with real figures from `GET /api/stats` (rows/day,
+bytes/day per table) after the first week:
 
-**Option Chain** - CE | Strike | PE with OI (bars), OI change, volume, IV, delta, theta, vega, LTP.
-Live (auto-refresh 5 s) or Historical (pick a date and time, then Load; use +1m/+3m/+5m/+10m to move forward).
+- ~4,500-6,000 Nubra instruments (index chains dominate). If liquid strikes average ~0.5 updates/s
+  over the 22,500 s session, ticks are ~50-70 M rows/day. At ~25-40 B/row compressed that is
+  ~1.5-3 GB/day, so ~0.5-1 TB/year at 365-day retention.
+- Change-only depth: 5-level rows ~60-100 B and 20-level rows ~200-300 B compressed. Expect
+  several GB/day; 30-day retention bounds it.
+- Host: 4 vCPU / 16 GB RAM / NVMe is a sensible start. If decoding plus inserts exceed ~60% of one
+  core, run more shards or move ClickHouse to its own host.
 
-**Greeks Analysis** - three tables, rows CE / PE, columns Delta / Theta / Vega:
+## Things to verify with a live account
 
-| Table | Underlying price used | Greeks as of |
-|---|---|---|
-| 1. Opening | opening price -> ATM at open | first candle of the session |
-| 2. Current (or Selected time) | current price -> ATM now | now / chosen time |
-| 3. Change | table 2 - table 1 | |
+These could not be exercised without credentials and market hours. Check them on the first
+trading day:
 
-"Sum ATM -> OTM": CE = ATM + the next `depth` strikes above; PE = ATM + the next `depth` strikes below.
-`depth` is selectable (1-20). Plus a chart of the change since open for the day.
+1. **Price units on the WebSocket.** `feeds/nubra.py` divides prices by 100 (paise), as the REST API
+   does. Compare one LTP with the broker terminal.
+2. **Stocks on the `index` channel.** Stock 1 s snapshots are subscribed by symbol through the
+   `index` data type (the SDK decodes `msg.instruments` there). Confirm stocks stream.
+3. **Futures OI** comes from the `greeks` stream keyed by ref_id. If it is empty for futures, take OI from
+   the chain stream or REST quotes.
+4. **10,000 limit scope.** The code treats it as per login session across all sockets. If Nubra
+   counts per socket, raise the limit in config accordingly.
+5. **Binance options WebSocket fields** (`<UND>@ticker@<YYMMDD>`). REST `/eapi/v1/mark` polling every 5 s
+   fills greeks even if the stream format differs.
+6. **Constituent lists** in `config/recorder.toml` (indices are rebalanced twice a year), and the
+   holiday list.
 
-## How it works
+## Tests
+
+```bash
+pytest -q                 # 69 backend tests
+cd web && npm test        # 22 frontend tests
+```
+Backend: auto login (TOTP timing, no reuse, retry/backoff, alert, re-login on auth error), env
+validation, env tagging (cache, WAL, pipeline, store), mock isolation, active-expiry rule, universe
+building, depth levels, the 10,000 cap (trim/refuse), shard plan, overlap-reconnect gate, schedules
+(start-now via API, holidays, window end), WAL replay/torn writes/retry/spill, candle aggregation
+and view DDL, depth change-only, anchors (capture, reconstruction, flags, fill, day boundary,
+OI-weighted totals), analytics, totals, API endpoints, ETag, WS diffs, API key.
+Frontend: highlight logic, totals, Indian number formatting, live-tick and server-candle merge,
+5,000 cap, indicators, depth chart math, chain diff, history frames.
+
+## Layout
 
 ```
-static/            plain HTML/JS UI (Chart.js from cdnjs)
-app/main.py        FastAPI: /api/assets /expiries /chain/live /greeks/live /historical
-app/nubra_client.py  all Nubra SDK calls, paise->rupees, throttle (60 hist req/min), disk cache
-app/history.py     rebuilds option-chain snapshots from historical_data(); opening baseline
-app/greeks.py      pure maths for the 3 tables (unit-tested)
-app/mock_client.py synthetic data with the same interface
-app/config.py      ASSETS registry - add a symbol here to add an instrument
+app/            settings, auth, tradingcal, universe, instruments, models
+app/feeds/      nubra (SDK sockets), binance, mock, base (overlap gate, gaps)
+app/storage/    clickhouse, memory, schema (DDL)
+app/            livestate, anchors, chain, analytics, pipeline, wal, schedules, hub, backfill, core, main, security
+web/src/        pages/ (Desktop, OptionChain, Charts, Depth, History, Recorder, Settings), components/, lib/
+config/         recorder.toml, holidays.json
+deploy/ scripts/ Dockerfile docker-compose.yml
 ```
-
-* Live data: `option_chain()` polled through a 3 s cache (all browser tabs share it).
-* Opening greeks: `historical_data()` on the option contracts for the first minutes of the session
-  (cached on disk once fetched). If that fails, the app falls back to the first live snapshot
-  seen today and shows a warning.
-* Historical: one `historical_data()` sweep over the strikes the underlying traded through,
-  at your chosen interval, cached on disk. A first load of a day costs ~10-20 API calls (limit is 60/min).
-
-## Things to verify with your account (couldn't be tested without live credentials)
-
-1. **MCX underlying names** - `GOLD` / `CRUDEOIL` in `config.py`. Check the `asset` column of
-   `InstrumentData(nubra).get_instruments_dataframe(exchange="MCX")` (it could be `GOLDM`, `GOLDPETAL`...).
-2. **Expired contracts** - NSE symbols are rebuilt from the formats in Nubra's docs
-   (`NIFTY2611326000CE` weekly, `NIFTY25MAY24500CE` monthly). Intraday history covers about 3 months.
-   Expired **MCX** symbols can't be rebuilt automatically yet - MCX historical works for currently listed expiries.
-3. **Price units** - assumed paise (/100) for NSE and MCX. Change `PRICE_DIVISOR` if MCX differs.
-4. The SDK may need the account-side flag for some features; contact support@nubra.io if calls are rejected.
-
-## Roadmap
-
-* Stocks (NSE F&O): add entries to `ASSETS`; use `kind="stock"` and `historical type="STOCK"`.
-* Crypto: needs a second data source class with the same 5-method interface as `NubraClient`.
-* Switch live updates from polling to the `NubraDataSocket` `option` stream (weight 20 per underlying:expiry key).
-* Persist live snapshots to build your own intraday history beyond the 3-month window.

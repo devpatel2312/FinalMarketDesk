@@ -1,0 +1,74 @@
+# Non-secret recorder configuration. Secrets live in .env only.
+# Times are IST unless stated.
+
+[india]
+record_start = "09:15"
+record_end = "15:30"
+indices = ["NIFTY", "SENSEX", "BANKNIFTY", "FINNIFTY"]
+# Index -> exchange (SENSEX options trade on BSE)
+index_exchange = { NIFTY = "NSE", BANKNIFTY = "NSE", FINNIFTY = "NSE", SENSEX = "BSE" }
+# Constituents change twice a year - names not found in the instrument master are logged and skipped.
+nifty50 = ["ADANIENT", "ADANIPORTS", "APOLLOHOSP", "ASIANPAINT", "AXISBANK", "BAJAJ-AUTO", "BAJFINANCE",
+  "BAJAJFINSV", "BEL", "BHARTIARTL", "CIPLA", "COALINDIA", "DRREDDY", "EICHERMOT", "ETERNAL", "GRASIM",
+  "HCLTECH", "HDFCBANK", "HDFCLIFE", "HINDALCO", "HINDUNILVR", "ICICIBANK", "INDIGO", "INFY", "ITC",
+  "JIOFIN", "JSWSTEEL", "KOTAKBANK", "LT", "M&M", "MARUTI", "MAXHEALTH", "NESTLEIND", "NTPC", "ONGC",
+  "POWERGRID", "RELIANCE", "SBILIFE", "SBIN", "SHRIRAMFIN", "SUNPHARMA", "TATACONSUM", "TMPV",
+  "TATASTEEL", "TCS", "TECHM", "TITAN", "TRENT", "ULTRACEMCO", "WIPRO"]
+banknifty = ["AUBANK", "AXISBANK", "BANKBARODA", "CANBK", "FEDERALBNK", "HDFCBANK", "ICICIBANK",
+  "IDFCFIRSTB", "INDUSINDBK", "KOTAKBANK", "PNB", "SBIN", "UNIONBANK", "YESBANK"]
+futures_expiries = 2               # current + next
+stock_option_expiries = 1          # nearest
+stock_option_strikes = 10          # ATM +/- N
+roll_on = "last_expiry_day"        # last_expiry_day | after_last_expiry
+
+[depth]
+# Nubra maximum is 20 levels per side. Set all_20 = true to record 20 levels for everything
+# (uses more bandwidth and storage; see README "Depth levels").
+all_20 = false
+full_levels = 20
+reduced_levels = 5
+full_atm_strikes = 20              # index options ATM +/- N of the ...
+full_nearest_expiries = 2          # ... N nearest expiries get full levels
+max_instruments = 10000            # Nubra per-session depth limit
+on_overflow = "trim"               # trim (drop lowest-priority, alert) | refuse
+
+[crypto]
+symbols = ["BTCUSDT", "ETHUSDT", "BNBUSDT", "SOLUSDT"]
+option_underlyings = ["BTC", "ETH"]
+option_expiries = 3
+depth_levels = 20
+
+[pipeline]
+buffer_mb = 512
+flush_seconds = 2.0
+flush_rows = 100000
+
+[retention]   # days; 0 = keep forever
+ticks = 365
+depth = 30
+candles = 0
+anchors = 0
+
+[backup]
+nightly = true
+time = "02:00"
+
+[api]
+rate_limit_per_sec = 30
+
+[sr]   # support / resistance engine - docs/sr-engine-spec.md
+basis = "spot"                 # spot | future
+sr_depth = 10
+lean_metric = "leader_metric"  # leader_metric | oi | volume | either
+lean_threshold = 75
+lean_tie_margin = 5
+shift_margin_pct = 2
+min_hold_seconds = 10
+settle_seconds = 60
+trend_minutes = 5
+sr_sample_seconds = 30
+confusion_mode = "metric_diff" # metric_diff | strike_gap
+confusion_min_minutes = 60
+confusion_diff_pct = 20        # 10-20
+confusion_gap_strikes = 4
+alerts = ["blood_bath", "extreme_blood_bath", "recovery", "rally", "confusion"]
