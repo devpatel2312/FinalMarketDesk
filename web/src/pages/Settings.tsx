@@ -1,6 +1,6 @@
 import { useState } from "react";
-import { ColumnsSheet } from "../components/chain/Sheets";
-import { COL } from "../components/chain/columns";
+import { ColumnsPanel } from "../components/chain/ColumnsPanel";
+import { colDef } from "../components/chain/columns";
 import { PageTitle, Segmented } from "../components/ui";
 import { api, useConfig } from "../lib/api";
 import { clampThreshold } from "../lib/highlight";
@@ -50,7 +50,7 @@ export default function SettingsPage() {
             <span className="num rounded px-2 py-1 text-[#1a1400]" style={{ background: p.colorNear }}>≥ {p.threshold}%</span>
           </span>
         </Row>
-        <Row label="Chain columns" hint={p.columns.map((c) => COL[c]?.label).join(" · ")}>
+        <Row label="Chain columns" hint={p.columns.map((c) => colDef(c)?.label ?? c).join(" · ")}>
           <button className="btn-ghost" onClick={() => setCols(true)}>Edit columns</button>
         </Row>
         <Row label="Strikes shown" hint="Around ATM; 0 shows every strike">
@@ -78,7 +78,7 @@ export default function SettingsPage() {
           </Row>
         )}
       </section>
-      <ColumnsSheet open={cols} onClose={() => setCols(false)} />
+      <ColumnsPanel open={cols} onClose={() => setCols(false)} />
     </div>
   );
 }

@@ -52,7 +52,10 @@ def _flat_chain(chain: dict) -> dict:
         for side in ("ce", "pe"):
             leg = r.get(side)
             if leg:
+                # every scalar field of the leg (the Columns panel can show any of them), FLAT_LEG always present
                 d = {f: leg.get(f) for f in FLAT_LEG}
+                d.update({f: v for f, v in leg.items() if f not in d and f != "id"
+                          and (v is None or (isinstance(v, (int, float)) and not isinstance(v, bool)))})
                 for base in ("chg_from_open", "chg_from_prev"):
                     for g, v in (leg.get(base) or {}).items():
                         d[f"{base}.{g}"] = v

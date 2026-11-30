@@ -1,7 +1,8 @@
 """Binance public market data (no API key).
 
-  Spot     wss://stream.binance.com:9443/stream   <sym>@aggTrade, <sym>@depth20@100ms
-  USD-M    wss://fstream.binance.com/stream       <sym>@aggTrade, <sym>@depth20@100ms; OI via REST
+  Spot     wss://stream.binance.com:9443/stream   <sym>@aggTrade, <sym>@depth@100ms (full book, see orderbook.py)
+  USD-M    wss://fstream.binance.com/market/stream <sym>@aggTrade  (perpetual + quarterlies)
+           wss://fstream.binance.com/public/stream <sym>@depth@100ms (full book); OI via REST
   Options  wss://nbstream.binance.com/eoptions/stream  <UND>@ticker@<YYMMDD>  (+ /eapi REST:
            exchangeInfo for contracts, mark for greeks/IV fallback, openInterest)
 
@@ -14,21 +15,52 @@ from __future__ import annotations
 
 import asyncio
 import logging
+import re
 import time
 from datetime import date, datetime, timezone
 
 import httpx
 import orjson
 
+from ..fields import map_payload
 from ..models import Event, Instrument
 from .base import GapTracker, now_ms
+from .orderbook import LocalBook
 
 log = logging.getLogger("binance")
 SPOT_REST, FUT_REST, OPT_REST = "https://api.binance.com", "https://fapi.binance.com", "https://eapi.binance.com"
 SPOT_WS = "wss://stream.binance.com:9443/stream?streams="
-FUT_WS = "wss://fstream.binance.com/stream?streams="
+# USD-M streams are split by Binance: trades/klines on /market, order books on /public. The legacy
+# /stream URL still sends depth but silently drops aggTrade (seen 2026-11), leaving perps with no price.
+FUT_WS_MARKET = "wss://fstream.binance.com/market/stream?streams="
+FUT_WS_PUBLIC = "wss://fstream.binance.com/public/stream?streams="
 OPT_WS = "wss://nbstream.binance.com/eoptions/stream?streams="
 ROTATE_S = 23 * 3600
+OPT_POLL_EVERY = 2          # x 5 s loop: options mark + ticker every 10 s
+DEPTH_EMIT_MS = 250         # full books change every 100 ms; the live view needs at most 4 / s
+SNAPSHOT_LIMIT = {"spot": 5000, "futures": 1000}     # Binance REST maxima (request weight 250 / 20)
+
+
+def option_fields(source: str, payload: dict) -> dict:
+    """Every field of a Binance options payload (fields.json sources[source]). A 0 price means
+    'no trade / no quote yet' on Binance, so it is dropped rather than shown as 0."""
+    f = map_payload(source, payload)
+    for k in ("ltp", "bid", "ask", "mark_price"):
+        if f.get(k) == 0:
+            f.pop(k)
+    f.pop("ts", None)
+    return f
+
+
+def ban_until(resp) -> float | None:
+    """HTTP 418 (IP banned) / 429 (rate limited): epoch seconds to stay quiet until."""
+    if resp.status_code not in (418, 429):
+        return None
+    try:
+        ms = int(re.search(r"banned until (\d+)", resp.text).group(1))
+        return ms / 1000
+    except Exception:
+        return time.time() + float(resp.headers.get("Retry-After") or 60)
 
 
 class RegionBlocked(RuntimeError):
@@ -57,6 +89,7 @@ async def load_instruments(client: httpx.AsyncClient, symbols: list[str], option
         base = s.removesuffix("USDT")
         out.append(Instrument(f"BINANCE:SPOT:{s}", "binance", "BINANCE", "spot", base, s, tick_size=0.01, depth_levels=20))
         out.append(Instrument(f"BINANCE:PERP:{s}", "binance", "BINANCE", "perp", base, s, tick_size=0.1, depth_levels=20))
+    out += await load_quarterlies(client, symbols)
     if option_unds:
         r = await client.get(f"{OPT_REST}/eapi/v1/exchangeInfo")
         r.raise_for_status()
@@ -78,6 +111,31 @@ async def load_instruments(client: httpx.AsyncClient, symbols: list[str], option
                                       tick_size=float(next((f.get("tickSize") for f in o.get("filters", [])
                                                             if f.get("filterType") == "PRICE_FILTER"), 0.1) or 0.1)))
     return out
+
+
+async def load_quarterlies(client: httpx.AsyncClient, symbols: list[str]) -> list[Instrument]:
+    """USD-M delivery futures (CURRENT_QUARTER / NEXT_QUARTER, e.g. BTCUSDT_261225) for the configured
+    pairs. A failure here only loses the quarterlies - spot and perpetuals keep working."""
+    try:
+        r = await client.get(f"{FUT_REST}/fapi/v1/exchangeInfo")
+        r.raise_for_status()
+    except httpx.HTTPError as e:
+        log.warning("Binance quarterly futures not loaded: %s", e)
+        return []
+    out = []
+    for c in r.json().get("symbols", []):
+        if (c.get("pair") in symbols and c.get("contractType") in ("CURRENT_QUARTER", "NEXT_QUARTER")
+                and c.get("status") == "TRADING"):
+            e = datetime.fromtimestamp(c["deliveryDate"] / 1000, timezone.utc).date()
+            out.append(Instrument(f"BINANCE:FUT:{c['symbol']}", "binance", "BINANCE", "future",
+                                  c.get("baseAsset") or c["pair"].removesuffix("USDT"), c["symbol"], expiry=e,
+                                  tick_size=0.1, depth_levels=20))
+    return out
+
+
+def usdm_iid(sym: str) -> str:
+    """USD-M stream symbol -> instrument id: BTCUSDT is the perpetual, BTCUSDT_261225 a quarterly."""
+    return f"BINANCE:FUT:{sym}" if "_" in sym else f"BINANCE:PERP:{sym}"
 
 
 class _Stream:
@@ -110,6 +168,8 @@ class _Stream:
                     self.feed.gaps.close(self.name, now_ms())
                     active = {"on": True}
                     consumer = asyncio.create_task(self._consume(ws, active))
+                    # on shutdown the socket closes under the reader: collect its error (no 'never retrieved')
+                    consumer.add_done_callback(lambda t: t.cancelled() or t.exception())
                     done, _ = await asyncio.wait({consumer}, timeout=ROTATE_S)
                     if consumer in done:
                         consumer.result()
@@ -148,6 +208,12 @@ class BinanceFeed:
         self.streams: list[_Stream] = []
         self.tasks: list[asyncio.Task] = []
         self.status = {"state": "stopped", "error": None, "streams": []}
+        self.opt_quiet_until = 0.0
+        self.books: dict[str, LocalBook] = {}
+        self._book_sym: dict[str, tuple[str, bool]] = {}
+        self._snap_pending: set[str] = set()
+        self._snap_lock = asyncio.Lock()
+        self._depth_emit: dict[str, int] = {}
 
     def blocked(self, msg: str) -> None:
         self.status.update(state="blocked", error=msg)
@@ -169,68 +235,139 @@ class BinanceFeed:
     def _handle_spotfut(self, prefix: str):
         def h(stream: str, d: dict):
             sym = (d.get("s") or stream.split("@")[0]).upper()
-            iid = f"BINANCE:{prefix}:{sym}"
+            iid = usdm_iid(sym) if prefix == "PERP" else f"BINANCE:{prefix}:{sym}"
             if "@aggTrade" in stream:
                 q = _f(d.get("q")) or 0.0
                 self._ev(iid, d.get("T"), "tick", {"ltp": _f(d.get("p")), "ltq": q, "volume": self._vol(iid, d.get("T") or now_ms(), q)})
             elif "@depth" in stream:
-                bids = [(float(p), float(q), 0) for p, q in (d.get("bids") or d.get("b") or [])]
-                asks = [(float(p), float(q), 0) for p, q in (d.get("asks") or d.get("a") or [])]
-                self._ev(iid, d.get("T") or d.get("E"), "depth", {"bids": bids, "asks": asks})
+                self._on_diff(iid, sym, prefix == "PERP", d)
         return h
+
+    # ------------------------------------------------------------ full order books
+    def _on_diff(self, iid: str, sym: str, futures: bool, d: dict) -> None:
+        book = self.books.get(iid)
+        if book is None:
+            book = self.books[iid] = LocalBook(futures)
+            self._book_sym[iid] = (sym, futures)
+        r = book.apply(d)
+        if r == "resync":
+            book.reset()
+            book.apply(d)                    # keep it buffered for the new snapshot
+        if not book.synced:
+            self._want_snapshot(iid)
+            return
+        if r == "ok":
+            ts = int(d.get("T") or d.get("E") or now_ms())
+            if ts - self._depth_emit.get(iid, 0) >= DEPTH_EMIT_MS:
+                self._emit_book(iid, ts)
+
+    def _emit_book(self, iid: str, ts: int) -> None:
+        self._depth_emit[iid] = ts
+        bids, asks = self.books[iid].top(0)
+        self._ev(iid, ts, "depth", {"bids": bids, "asks": asks})
+
+    def _want_snapshot(self, iid: str) -> None:
+        if iid not in self._snap_pending and getattr(self, "_client", None) is not None:
+            self._snap_pending.add(iid)
+            asyncio.get_running_loop().create_task(self._snapshot(iid))
+
+    async def _snapshot(self, iid: str) -> None:
+        """REST snapshot for one book, one request at a time (spot weight 250 each)."""
+        sym, futures = self._book_sym[iid]
+        url = f"{FUT_REST}/fapi/v1/depth" if futures else f"{SPOT_REST}/api/v3/depth"
+        limit = SNAPSHOT_LIMIT["futures" if futures else "spot"]
+        try:
+            async with self._snap_lock:
+                for attempt in range(5):
+                    try:
+                        r = await self._client.get(url, params={"symbol": sym, "limit": limit})
+                    except httpx.HTTPError as e:
+                        log.debug("depth snapshot %s: %s", sym, e)
+                        await asyncio.sleep(2 * (attempt + 1))
+                        continue
+                    until = ban_until(r)
+                    if until:
+                        log.warning("Binance depth snapshot %s: HTTP %s, waiting", sym, r.status_code)
+                        await asyncio.sleep(max(5.0, min(until - time.time(), 600)))
+                        continue
+                    if r.status_code != 200:
+                        await asyncio.sleep(2 * (attempt + 1))
+                        continue
+                    j = r.json()
+                    book = self.books[iid]
+                    if book.set_snapshot(j["lastUpdateId"], j.get("bids", []), j.get("asks", [])) == "resync":
+                        book.reset()                 # the stream moved past the snapshot: try again
+                        await asyncio.sleep(0.5)
+                        continue
+                    self._emit_book(iid, now_ms())
+                    log.info("Binance %s order book synced: %d bids / %d asks", sym, len(book.bids), len(book.asks))
+                    return
+        finally:
+            self._snap_pending.discard(iid)
+            await asyncio.sleep(0.2)                 # spacing between snapshot requests
+
+    def book_status(self) -> dict:
+        return {iid: {"synced": b.synced, "bids": len(b.bids), "asks": len(b.asks), "resyncs": b.resyncs}
+                for iid, b in self.books.items()}
 
     def _handle_options(self, stream: str, d):
         for t in (d if isinstance(d, list) else [d]):
             inst = self.by_opt_symbol.get(t.get("s"))
             if inst is None:
                 continue
-            self._ev(inst.instrument_id, t.get("E"), "greeks",
-                     {"ltp": _f(t.get("c")), "bid": _f(t.get("bo")), "ask": _f(t.get("ao")), "bq": _f(t.get("bq")),
-                      "aq": _f(t.get("aq")), "iv": (_f(t.get("vo")) or 0) * 100 or None, "delta": _f(t.get("d")),
-                      "gamma": _f(t.get("g")), "theta": _f(t.get("t")), "vega": _f(t.get("v")),
-                      "volume": _f(t.get("V"))})
+            self._ev(inst.instrument_id, t.get("E"), "greeks", option_fields("binance.option_ws", t))
+
+    def _backoff(self, r) -> None:
+        until = ban_until(r)
+        if until and until > self.opt_quiet_until:
+            self.opt_quiet_until = until
+            msg = (f"Binance options REST HTTP {r.status_code}: paused until "
+                   f"{datetime.fromtimestamp(until).strftime('%H:%M:%S')} (rate limit / IP ban)")
+            self.status["error"] = msg
+            log.warning(msg)
 
     async def _poll_rest(self, client: httpx.AsyncClient) -> None:
-        """Perp OI every 30 s; option mark/greeks every 5 s (fallback if the WS ticker is quiet);
-        option OI every 30 s."""
+        """Perp OI every 30 s; option mark + ticker (full lists, heavy request weight) every
+        OPT_POLL_EVERY x 5 s; option OI every 30 s. On HTTP 418/429 the options endpoints go quiet
+        until Binance's ban / Retry-After ends - hammering them extends an IP ban."""
         n = 0
-        perps = [i for i in self.instruments if i.kind == "perp"]
+        perps = [i for i in self.instruments if i.kind in ("perp", "future")]
         opt_keys = sorted({(i.underlying, i.expiry.strftime("%y%m%d")) for i in self.instruments if i.kind == "option"})
         while True:
             try:
-                if self.by_opt_symbol:
+                opt_ok = time.time() >= self.opt_quiet_until
+                if self.by_opt_symbol and opt_ok and n % OPT_POLL_EVERY == 0:
                     r = await client.get(f"{OPT_REST}/eapi/v1/mark")
+                    self._backoff(r)
                     if r.status_code == 200:
                         for m in r.json():
                             inst = self.by_opt_symbol.get(m.get("symbol"))
                             if inst:
-                                self._ev(inst.instrument_id, now_ms(), "greeks",
-                                         {"iv": (_f(m.get("markIV")) or 0) * 100 or None, "delta": _f(m.get("delta")),
-                                          "gamma": _f(m.get("gamma")), "theta": _f(m.get("theta")),
-                                          "vega": _f(m.get("vega"))})
+                                self._ev(inst.instrument_id, now_ms(), "greeks", option_fields("binance.option_mark", m))
                     # LTP / bid / ask / volume (the eoptions WS endpoint may be unavailable - HTTP 404 seen 2026-11)
                     r = await client.get(f"{OPT_REST}/eapi/v1/ticker")
+                    self._backoff(r)
                     if r.status_code == 200:
                         for t in r.json():
                             inst = self.by_opt_symbol.get(t.get("symbol"))
                             if inst:
                                 self._ev(inst.instrument_id, t.get("closeTime") or now_ms(), "greeks",
-                                         {"ltp": _f(t.get("lastPrice")) or None, "bid": _f(t.get("bidPrice")) or None,
-                                          "ask": _f(t.get("askPrice")) or None, "volume": _f(t.get("volume"))})
+                                         option_fields("binance.option_ticker", t))
                 if n % 6 == 0:
                     for p in perps:
                         r = await client.get(f"{FUT_REST}/fapi/v1/openInterest", params={"symbol": p.symbol})
                         if r.status_code == 200:
                             self._ev(p.instrument_id, r.json().get("time"), "greeks", {"oi": _f(r.json().get("openInterest"))})
-                    for und, exp in opt_keys:
+                    for und, exp in (opt_keys if time.time() >= self.opt_quiet_until else []):
                         r = await client.get(f"{OPT_REST}/eapi/v1/openInterest",
                                              params={"underlyingAsset": und, "expiration": exp})
+                        self._backoff(r)
                         if r.status_code == 200:
                             for o in r.json():
                                 inst = self.by_opt_symbol.get(o.get("symbol"))
                                 if inst:
                                     self._ev(inst.instrument_id, o.get("timestamp"), "greeks",
-                                             {"oi": _f(o.get("sumOpenInterest"))})
+                                             option_fields("binance.option_oi", o))
             except httpx.HTTPError as e:
                 self.status["error"] = f"REST {type(e).__name__}"
             n += 1
@@ -240,13 +377,15 @@ class BinanceFeed:
         self.instruments = instruments
         self.by_opt_symbol = {i.symbol: i for i in instruments if i.kind == "option"}
         spot = [i.symbol.lower() for i in instruments if i.kind == "spot"]
-        perp = [i.symbol.lower() for i in instruments if i.kind == "perp"]
+        # perpetuals and quarterly futures share the USD-M stream
+        perp = [i.symbol.lower() for i in instruments if i.kind == "perp" or (i.kind == "future" and i.exchange == "BINANCE")]
         if spot:
             self.streams.append(_Stream(self, "spot", SPOT_WS + "/".join(
-                f"{s}@aggTrade/{s}@depth20@100ms" for s in spot), self._handle_spotfut("SPOT")))
+                f"{s}@aggTrade/{s}@depth@100ms" for s in spot), self._handle_spotfut("SPOT")))
         if perp:
-            self.streams.append(_Stream(self, "perp", FUT_WS + "/".join(
-                f"{s}@aggTrade/{s}@depth20@100ms" for s in perp), self._handle_spotfut("PERP")))
+            h = self._handle_spotfut("PERP")
+            self.streams.append(_Stream(self, "usdm-trades", FUT_WS_MARKET + "/".join(f"{s}@aggTrade" for s in perp), h))
+            self.streams.append(_Stream(self, "usdm-depth", FUT_WS_PUBLIC + "/".join(f"{s}@depth@100ms" for s in perp), h))
         keys = sorted({f"{i.underlying}@ticker@{i.expiry:%y%m%d}" for i in instruments if i.kind == "option"})
         if keys:
             self.streams.append(_Stream(self, "options", OPT_WS + "/".join(keys), self._handle_options))
@@ -259,7 +398,7 @@ class BinanceFeed:
     async def _prev_closes(self, instruments: list[Instrument]) -> None:
         """Previous UTC-day close for spot/perp (crypto 'change %' is measured from 00:00 UTC)."""
         for i in instruments:
-            if i.kind not in ("spot", "perp"):
+            if i.kind not in ("spot", "perp", "future"):
                 continue
             url = f"{SPOT_REST}/api/v3/klines" if i.kind == "spot" else f"{FUT_REST}/fapi/v1/klines"
             try:
@@ -273,6 +412,7 @@ class BinanceFeed:
         now = time.time()
         self.status["streams"] = [{"name": s.name, "connected": s.connected, "silent_s": round(now - s.last_msg, 1)
                                    if s.last_msg else None, "error": s.error} for s in self.streams]
+        self.status["books"] = self.book_status()
         return self.status
 
     async def stop(self) -> None:

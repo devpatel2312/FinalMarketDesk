@@ -13,11 +13,18 @@ from .depth import ChangeFilter, to_arrays, trim
 from .models import Event
 
 MERGE_KEYS = ("ltp", "ltq", "volume", "oi", "bid", "ask", "bq", "aq", "iv", "delta", "gamma", "theta", "vega",
-              "prev_close", "prev_oi")
+              "prev_close", "prev_oi")    # the core fields; every other numeric field a feed sends is merged too
+
+
+def _is_num(v) -> bool:
+    t = type(v)          # hot path (every feed event): exact type check, bool excluded
+    return t is float or t is int or (t is not bool and isinstance(v, (int, float)))
 
 
 class LiveState:
-    def __init__(self, master, anchors, depth_levels_of=None):
+    def __init__(self, master, anchors, depth_levels_of=None, depth_policy=None):
+        """depth_policy(iid) -> (live_levels, record_levels, record_every_ms); 0 levels = every level.
+        Binance books are kept whole for the live view, recorded as the top N at most every X ms."""
         self.master = master
         self.anchors = anchors
         self.state: dict[str, dict] = {}
@@ -30,6 +37,14 @@ class LiveState:
         self.last_event_ms: dict[str, int] = {}     # per source
         self.counts: dict[str, int] = {}
         self._levels_of = depth_levels_of
+        self._policy = depth_policy
+        self._last_rec: dict[str, int] = {}
+
+    def policy(self, iid: str) -> tuple[int, int, int]:
+        if self._policy is not None:
+            return self._policy(iid)
+        n = self.levels(iid) or 20
+        return n, n, 0
 
     def levels(self, iid: str) -> int:
         inst = self.master.get(iid)
@@ -48,27 +63,35 @@ class LiveState:
         prev_ltp, prev_vol = st.get("ltp"), st.get("volume")
 
         if ev.kind == "depth":
-            n = self.levels(iid) or 20
-            bids, asks = trim(f.get("bids") or [], n), trim(f.get("asks") or [], n)
+            live_n, rec_n, rec_every = self.policy(iid)
+            bids, asks = trim(f.get("bids") or [], live_n), trim(f.get("asks") or [], live_n)
             if bids:
                 st["bid"], st["bq"] = bids[0][0], bids[0][1]
+                if len(bids[0]) > 2 and bids[0][2]:
+                    st["bid_orders"] = bids[0][2]
+                st["total_bid_qty"] = sum(b[1] or 0 for b in bids)
             if asks:
                 st["ask"], st["aq"] = asks[0][0], asks[0][1]
-            for k in ("ltp", "ltq", "volume"):
-                if f.get(k) is not None:
-                    st[k] = f[k]
+                if len(asks[0]) > 2 and asks[0][2]:
+                    st["ask_orders"] = asks[0][2]
+                st["total_ask_qty"] = sum(a[1] or 0 for a in asks)
+            for k, v in f.items():          # ltp / ltq / volume and any other numeric field of the book message
+                if k not in ("bids", "asks", "ts") and _is_num(v):
+                    st[k] = v
             st["ts"] = ev.ts_exchange
             self.book[iid] = {"ts": ev.ts_exchange, "bids": bids, "asks": asks, "ltp": st.get("ltp")}
-            if self.depth_filter.changed(iid, bids, asks):
-                self.dirty_depth.add(iid)
+            self.dirty_depth.add(iid)
+            rb, ra = (bids[:rec_n], asks[:rec_n]) if rec_n else (bids, asks)
+            due = not rec_every or ev.ts_exchange - self._last_rec.get(iid, 0) >= rec_every
+            if due and self.depth_filter.changed(iid, rb, ra):
+                self._last_rec[iid] = ev.ts_exchange
                 out.append(Event(iid, ev.env, ev.source, ev.ts_exchange, ev.ts_received, "depth",
-                                 {**to_arrays(bids, asks), "ltp": st.get("ltp"), "volume": st.get("volume")}))
+                                 {**to_arrays(rb, ra), "ltp": st.get("ltp"), "volume": st.get("volume")}))
             if st.get("ltp") != prev_ltp or st.get("volume") != prev_vol:
                 out.append(Event(iid, ev.env, ev.source, ev.ts_exchange, ev.ts_received, "tick", dict(st)))
         else:
-            for k in MERGE_KEYS:
-                v = f.get(k)
-                if v is not None:
+            for k, v in f.items():
+                if k != "ts" and _is_num(v):
                     st[k] = v
             st["ts"] = ev.ts_exchange
             out.append(Event(iid, ev.env, ev.source, ev.ts_exchange, ev.ts_received, ev.kind, dict(st)))

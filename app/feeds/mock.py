@@ -71,6 +71,18 @@ def last_weekday(y, m, wd):
     return d
 
 
+def quarterlies(t: date, n: int = 2) -> list[date]:
+    """Binance USD-M quarterly delivery dates (last Friday of Mar/Jun/Sep/Dec) on or after t."""
+    out, y, m = [], t.year, t.month
+    while len(out) < n:
+        if m in (3, 6, 9, 12):
+            e = last_weekday(y, m, 4)
+            if e >= t:
+                out.append(e)
+        y, m = (y + 1, 1) if m == 12 else (y, m + 1)
+    return out
+
+
 def _ist_day_frac(t_ms: int) -> float:
     dt = datetime.fromtimestamp(t_ms / 1000, IST)
     return (dt.hour * 3600 + dt.minute * 60 + dt.second) / 86400
@@ -90,13 +102,14 @@ class MockMarket:
         add = lambda i: self.instruments.__setitem__(i.instrument_id, i)
         t = self.today
         months = [(t.year + (t.month + k - 1) // 12, (t.month + k - 1) % 12 + 1) for k in range(3)]
+        fut_months = [(t.year + (t.month + k - 1) // 12, (t.month + k - 1) % 12 + 1) for k in range(4)]
         for name, (ex, base, step, _, lot) in INDEX.items():
             add(Instrument(f"{ex}:{name}", "nubra", ex, "index", name, name, prev_close=base))
             wd = 3 if ex == "BSE" else 1
             monthly = [last_weekday(y, m, wd) for y, m in months]
-            for e in monthly[:2]:
-                if e >= t:
-                    add(Instrument(future_id(ex, name, e), "nubra", ex, "future", name, f"{name}FUT", expiry=e, lot_size=lot))
+            # futures: current, next and far month (NSE/BSE list three monthly contracts)
+            for e in [e for e in (last_weekday(y, m, wd) for y, m in fut_months) if e >= t][:3]:
+                add(Instrument(future_id(ex, name, e), "nubra", ex, "future", name, f"{name}FUT", expiry=e, lot_size=lot))
             exps = set(e for e in monthly if e >= t)
             if name in WEEKLY:
                 d = t
@@ -119,7 +132,7 @@ class MockMarket:
             lot = max(1, int(round(500000 / price / 25) * 25))
             add(Instrument(f"NSE:{s}", "nubra", "NSE", "stock", s, s, prev_close=price))
             monthly = [last_weekday(y, m, 1) for y, m in months]
-            for e in [e for e in monthly if e >= t][:2]:
+            for e in [e for e in (last_weekday(y, m, 1) for y, m in fut_months) if e >= t][:3]:
                 add(Instrument(future_id("NSE", s, e), "nubra", "NSE", "future", s, f"{s}FUT", expiry=e, lot_size=lot))
             e = next(e for e in monthly if e >= t)
             atm = round(price / step) * step
@@ -135,6 +148,11 @@ class MockMarket:
             sym = f"{c}USDT"
             add(Instrument(f"BINANCE:SPOT:{sym}", "binance", "BINANCE", "spot", c, sym, tick_size=0.01, depth_levels=20))
             add(Instrument(f"BINANCE:PERP:{sym}", "binance", "BINANCE", "perp", c, sym, tick_size=0.1, depth_levels=20))
+            # USD-M quarterly futures (current + next quarter, last Friday of Mar/Jun/Sep/Dec), as on Binance
+            for e in quarterlies(t, 2):
+                q = f"{sym}_{e:%y%m%d}"
+                add(Instrument(f"BINANCE:FUT:{q}", "binance", "BINANCE", "future", c, q, expiry=e,
+                               tick_size=0.1, depth_levels=20))
         for c in self.cfg.get("option_underlyings", ["BTC", "ETH"]):
             base, step = CRYPTO[c][0], CRYPTO_STEP.get(c, 10)
             d, exps = t + timedelta(days=1), []
@@ -231,10 +249,17 @@ class MockMarket:
         tick = inst.tick_size or 0.05
         ltp = max(round(price / tick) * tick, tick)
         spread = max(tick, round(ltp * 0.002 / tick) * tick)
-        return {"ltp": round(ltp, 2), "bid": round(ltp - spread, 2), "ask": round(ltp + spread, 2),
-                "volume": self._cum_volume(inst.instrument_id, t_ms, oi_base * 3), "oi": oi, "prev_oi": prev_oi,
-                "iv": round(iv * 100, 2), "delta": round(delta, 4), "gamma": round(gamma, 6),
-                "theta": round(theta, 3), "vega": round(vega, 3)}
+        out = {"ltp": round(ltp, 2), "bid": round(ltp - spread, 2), "ask": round(ltp + spread, 2),
+               "volume": self._cum_volume(inst.instrument_id, t_ms, oi_base * 3), "oi": oi, "prev_oi": prev_oi,
+               "iv": round(iv * 100, 2), "delta": round(delta, 4), "gamma": round(gamma, 6),
+               "theta": round(theta, 3), "vega": round(vega, 3), "lot_size": inst.lot_size}
+        if inst.exchange == "BINANCE":      # extra fields the Binance options ticker / mark payloads carry
+            out.update(mark_price=round(price, 2), bid_iv=round(iv * 100 - 1.2, 2), ask_iv=round(iv * 100 + 1.3, 2),
+                       trade_count=int(out["volume"] / 3) + 1, turnover=round(out["volume"] * ltp, 2),
+                       open=round(ltp * (1 - 0.03 * hr("o", inst.instrument_id, day)), 2))
+        else:                               # Nubra option payload: price_pcp (paise in the feed)
+            out["price_pcp"] = round(ltp * 0.98, 2)
+        return out
 
     def book(self, iid: str, t_ms: int, levels: int = 20) -> dict:
         st = self.state(iid, t_ms)
@@ -339,12 +364,11 @@ class MockFeed:
                 p = 0.9 if k in ("future", "spot", "perp") else 0.06
                 if self._rnd.random() < p:
                     st = self.m.state(iid, now)
-                    book = self.m.book(iid, now, 20)
+                    book = self.m.book(iid, now, 300 if inst.exchange == "BINANCE" and k != "option" else 20)
                     src = "binance" if inst.exchange == "BINANCE" else "nubra"
                     if k == "option":
                         self.emit(Event(iid, self.env, src, now, now, "greeks",
-                                        {x: st.get(x) for x in ("iv", "delta", "gamma", "theta", "vega", "oi",
-                                                                "prev_oi", "ltp", "volume")}))
+                                        {x: v for x, v in st.items() if x not in ("bid", "ask")}))
                     self.emit(Event(iid, self.env, src, now, now, "depth",
                                     {**book, "ltq": int(1 + 20 * abs(hr(iid, now))), "volume": st.get("volume")}))
                     if k == "future" and "oi" in st:

@@ -77,7 +77,8 @@ export default function DepthPage({ crypto = false }: { crypto?: boolean }) {
             <Stat label="LTP" value={f(book.ltp)} />
           </div>
           <div className="grid gap-3 xl:grid-cols-[minmax(0,1fr)_minmax(0,1.2fr)]">
-            <Ladder bids={book.bids} asks={book.asks} crypto={crypto} levels={snap.data?.levels ?? book.bids.length} />
+            <Ladder bids={book.bids} asks={book.asks} crypto={crypto} levels={Math.max(book.bids.length, book.asks.length)}
+              recorded={snap.data?.recorded_levels} />
             <div className="space-y-3">
               <div className="panel p-3"><h2 className="mb-2 text-[14px] font-semibold">Cumulative depth</h2><DepthArea bids={book.bids} asks={book.asks} crypto={crypto} /></div>
               <div className="panel p-3"><h2 className="mb-2 text-[14px] font-semibold">Depth heatmap · last 10 minutes</h2>

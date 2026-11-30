@@ -25,7 +25,11 @@ export function cumulative(bids: Level[], asks: Level[]): { bids: [number, numbe
 
 /** Bar width (0..1) for a ladder row relative to the largest level on either side. */
 export function barWidths(bids: Level[], asks: Level[]): { bids: number[]; asks: number[] } {
-  const m = Math.max(1, ...bids.map((b) => b[1]), ...asks.map((a) => a[1]));
+  // a loop, not Math.max(...): a full Binance book has thousands of levels; crypto sizes are often < 1
+  let m = 0;
+  for (const x of bids) if (x[1] > m) m = x[1];
+  for (const x of asks) if (x[1] > m) m = x[1];
+  if (!m) m = 1;
   return { bids: bids.map((b) => b[1] / m), asks: asks.map((a) => a[1] / m) };
 }
 

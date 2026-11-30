@@ -29,8 +29,7 @@ def state_path(events: list[dict], side: str, end_ts: int) -> list[dict]:
                 and path[-1]["level"] == (e.get("level") or 0):
             continue
         info = state_info(e["state_code"])
-        path.append({"state": e["state_code"], "label": info["label"], "token": info["token"], "icon": info["icon"],
-                     "score": info["score"], "strike": e.get("strike"), "level": e.get("level") or 0,
+        path.append({"state": e["state_code"], "label": info["label"], "score": info["score"], "strike": e.get("strike"), "level": e.get("level") or 0,
                      "start": e["ts"], "end": None, "kind": e["kind"]})
     for i, p in enumerate(path):
         p["end"] = path[i + 1]["start"] if i + 1 < len(path) else max(end_ts, p["start"])
@@ -39,7 +38,7 @@ def state_path(events: list[dict], side: str, end_ts: int) -> list[dict]:
 
 
 def counters(events: list[dict], paths: dict[str, list[dict]], end_ts: int) -> dict:
-    out = {"blood_bath_level": 0, "rally_level": 0, "shifts": {"S": 0, "R": 0}, "flips": {"S": 0, "R": 0},
+    out = {"shifts_up": {"S": 0, "R": 0}, "shifts_down": {"S": 0, "R": 0}, "flips": {"S": 0, "R": 0},
            "time_in_state": {}, "confusion_minutes": 0.0}
     for side in ("S", "R"):
         last_dir = None
@@ -47,16 +46,15 @@ def counters(events: list[dict], paths: dict[str, list[dict]], end_ts: int) -> d
             if e["side"] != side:
                 continue
             if e["kind"] in ("LEADER_CHANGE", "RETAKE"):
-                out["shifts"][side] += 1
+                code = e.get("state_code") or ""
+                if code.endswith("SHIFT_UP"):
+                    out["shifts_up"][side] += 1
+                elif code.endswith("SHIFT_DOWN"):
+                    out["shifts_down"][side] += 1
             if e["kind"] == "LEAN_CHANGE" and e.get("lean") in ("WTT", "WTB"):
                 if last_dir and e["lean"] != last_dir:
                     out["flips"][side] += 1
                 last_dir = e["lean"]
-            code = e.get("state_code") or ""
-            if code in ("S_BLOOD_BATH", "S_BLOOD_BATH_X"):
-                out["blood_bath_level"] = max(out["blood_bath_level"], e.get("level") or 1)
-            if code in ("S_SHIFT_UP", "S_RALLY_X"):
-                out["rally_level"] = max(out["rally_level"], e.get("level") or 1)
         for p in paths.get(side, []):
             out["time_in_state"][p["state"]] = out["time_in_state"].get(p["state"], 0) + p["duration_s"]
     start = None
@@ -82,15 +80,15 @@ def strike_steps(events: list[dict], side: str) -> list[list]:
 
 
 def verdict(events: list[dict], step: float | None) -> str:
-    """e.g. 'Support WTB at 10:05, moved down 2 strikes to 23,800 at 10:40 (blood bath),
-    WTB again at 23,700 at 10:55 (extreme blood bath, level 2)'."""
+    """e.g. 'Support WTB at 10:05 (23,750 at 82%), moved down 2 strikes to 23,800 at 10:40
+    (top to bottom), WTB again at 10:55 (23,700 at 79%)'."""
     sentences = []
     for side, name in (("S", "Support"), ("R", "Resistance")):
         parts, prev_strike, prev_state = [], None, None
         for e in events:
             if e["side"] != side or e["kind"] not in STATE_KINDS:
                 continue
-            st, t, k, lvl = e.get("state_code"), hhmm(e["ts"]), e.get("strike"), e.get("level") or 0
+            st, t, k = e.get("state_code") or "", hhmm(e["ts"]), e.get("strike")
             if e["kind"] == "BASELINE":
                 prev_strike, prev_state = k, st
                 continue
@@ -98,27 +96,17 @@ def verdict(events: list[dict], step: float | None) -> str:
                 continue
             if e["kind"] in ("LEADER_CHANGE", "RETAKE") and prev_strike is not None and k is not None:
                 n = round(abs(k - prev_strike) / step) if step else 0
-                way = "up" if k > prev_strike else "down"
-                what = {"S_SHIFT_UP": "rally", "S_BLOOD_BATH": "blood bath", "R_SHIFT_UP": "breakout",
-                        "R_SHIFT_DOWN": "cap down"}.get(st, "")
-                parts.append(f"moved {way} {n} strike{'s' if n != 1 else ''} to {_fmt_k(k)} at {t}"
-                             + (f" ({what})" if what else ""))
-            elif st and st.endswith("_X"):
-                lean = "WTB" if st in ("S_BLOOD_BATH_X", "R_CAP_DOWN_X") else "WTT"
-                strike = e.get("down_strike") if lean == "WTB" else e.get("up_strike")
-                parts.append(f"{lean} again at {_fmt_k(strike)} at {t} ({STATES[st][1].lower()}, level {lvl})")
-            elif st in ("S_RECOVERY", "R_RECOVERY"):
-                parts.append(f"recovered (WTT) at {t}")
-            elif st in ("S_RELAPSE", "R_RELAPSE"):
-                parts.append(f"relapsed (WTB) at {t}")
-            elif st in ("S_WTB", "R_WTB"):
-                parts.append(f"WTB at {t} ({_fmt_k(e.get('down_strike'))} at {e.get('down_pct') or 0:.0f}%)")
-            elif st in ("S_WTT", "R_WTT"):
-                parts.append(f"WTT at {t} ({_fmt_k(e.get('up_strike'))} at {e.get('up_pct') or 0:.0f}%)")
-            elif st in ("S_BOTH", "R_BOTH"):
-                parts.append(f"contested at {t}")
-            elif st in ("S_STRONG", "R_STRONG"):
-                parts.append(f"strong again at {t}")
+                up = k > prev_strike
+                parts.append(f"moved {'up' if up else 'down'} {n} strike{'s' if n != 1 else ''} to {_fmt_k(k)} at {t} "
+                             f"({'bottom to top' if up else 'top to bottom'})")
+            elif st.endswith("_WTT"):
+                again = " again" if st.endswith("SHIFT_UP_WTT") else ""
+                parts.append(f"WTT{again} at {t} ({_fmt_k(e.get('up_strike'))} at {e.get('up_pct') or 0:.0f}%)")
+            elif st.endswith("_WTB"):
+                again = " again" if st.endswith("SHIFT_DOWN_WTB") else ""
+                parts.append(f"WTB{again} at {t} ({_fmt_k(e.get('down_strike'))} at {e.get('down_pct') or 0:.0f}%)")
+            elif st.endswith("_STRONG"):
+                parts.append(f"strong at {t}")
             prev_strike, prev_state = k, st
         if parts:
             sentences.append(f"{name} " + ", ".join(parts[-6:]))

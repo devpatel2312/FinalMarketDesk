@@ -1,5 +1,6 @@
 import { AlertTriangle, Inbox, RefreshCw, X } from "lucide-react";
-import { type ReactNode, useEffect } from "react";
+import { type ReactNode, useEffect, useRef } from "react";
+import { createPortal } from "react-dom";
 
 export function Skeleton({ className = "", rows = 0 }: { className?: string; rows?: number }) {
   if (rows) return <div className="space-y-2">{Array.from({ length: rows }, (_, i) => <div key={i} className={`skeleton h-11 ${className}`} />)}</div>;
@@ -67,17 +68,25 @@ export function Select({ value, onChange, options, label, className = "" }:
 /** Side panel on desktop, bottom sheet on mobile. */
 export function Sheet({ open, onClose, title, children, side = "right", wide = false }:
   { open: boolean; onClose: () => void; title: string; children: ReactNode; side?: "right" | "bottom"; wide?: boolean }) {
+  // Escape closes. The listener is registered once per opening and calls the latest onClose through
+  // a ref: re-registering it on every render could drop the very Escape press that triggered a
+  // synchronous re-render elsewhere (a listener removed mid-dispatch never fires).
+  const closeRef = useRef(onClose);
+  closeRef.current = onClose;
   useEffect(() => {
     if (!open) return;
-    const k = (e: KeyboardEvent) => e.key === "Escape" && onClose();
+    const k = (e: KeyboardEvent) => { if (e.key === "Escape") closeRef.current(); };
     window.addEventListener("keydown", k);
     return () => window.removeEventListener("keydown", k);
-  }, [open, onClose]);
+  }, [open]);
   if (!open) return null;
   const pos = side === "bottom"
     ? "inset-x-0 bottom-0 max-h-[85vh] rounded-t-[18px]"
     : `inset-x-0 bottom-0 max-h-[88vh] rounded-t-[18px] md:inset-y-0 md:right-0 md:left-auto md:max-h-none md:rounded-none md:rounded-l-[18px] ${wide ? "md:w-[720px]" : "md:w-[440px]"}`;
-  return (
+  // Portalled to <body>: the page wrapper (<main class="page-in">) keeps a transform animation filled,
+  // which makes it the containing block for position:fixed - the sheet would be placed relative to the
+  // whole (tall, scrolled) page instead of the viewport and end up off-screen.
+  return createPortal(
     <div className="fixed inset-0 z-50" role="dialog" aria-modal="true" aria-label={title}>
       <div className="absolute inset-0 bg-black/50" onClick={onClose} />
       <div className={`page-in absolute flex flex-col overflow-hidden border border-line bg-surface shadow-2xl ${pos}`}>
@@ -85,9 +94,10 @@ export function Sheet({ open, onClose, title, children, side = "right", wide = f
           <h2 className="text-[16px] font-semibold">{title}</h2>
           <button className="icon-btn" onClick={onClose} aria-label="Close"><X className="h-5 w-5" /></button>
         </div>
-        <div className="flex-1 overflow-y-auto p-5">{children}</div>
+        <div className="min-h-0 flex-1 overflow-y-auto p-5">{children}</div>
       </div>
-    </div>
+    </div>,
+    document.body,
   );
 }
 

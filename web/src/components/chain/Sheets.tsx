@@ -1,62 +1,13 @@
 import { useQuery } from "@tanstack/react-query";
-import { ArrowDown, ArrowUp, RotateCcw } from "lucide-react";
 import { useMemo, useState } from "react";
 import { api, fetchInWorker, qs } from "../../lib/api";
 import { indian, signed } from "../../lib/format";
-import { DEFAULT_CALL_COLUMNS, usePrefs } from "../../lib/store";
 import type { Chain } from "../../lib/types";
 import { CandleChart } from "../chart/CandleChart";
 import { MiniBars, MiniLine } from "../chart/Mini";
 import { Ladder } from "../depth/Depth";
 import { ErrorState, Segmented, Sheet, Skeleton } from "../ui";
-import { COL, COLUMNS } from "./columns";
 
-export function ColumnsSheet({ open, onClose }: { open: boolean; onClose: () => void }) {
-  const { columns, set, baseline } = usePrefs();
-  const move = (i: number, d: number) => {
-    const c = [...columns];
-    const j = i + d;
-    if (j < 0 || j >= c.length) return;
-    [c[i], c[j]] = [c[j], c[i]];
-    set({ columns: c });
-  };
-  const groups = [...new Set(COLUMNS.map((c) => c.group))];
-  return (
-    <Sheet open={open} onClose={onClose} title="Columns">
-      <div className="mb-4 flex items-center justify-between gap-3">
-        <span className="text-[13px] font-semibold text-muted">Greek-change baseline</span>
-        <Segmented label="Baseline" value={baseline} onChange={(v) => set({ baseline: v })}
-          options={[{ value: "open", label: "Day open" }, { value: "prev", label: "Previous close" }]} />
-      </div>
-      <h3 className="mb-2 text-[13px] font-semibold uppercase tracking-wide text-muted">Shown (call side, outward → strike; puts mirror)</h3>
-      <ol className="mb-5 space-y-1.5">
-        {columns.map((id, i) => (
-          <li key={id} className="raised flex items-center gap-2 px-3 py-2">
-            <span className="flex-1 text-[14px] font-medium">{COL[id]?.label ?? id}</span>
-            <button className="icon-btn" aria-label={`Move ${COL[id]?.label} up`} onClick={() => move(i, -1)}><ArrowUp className="h-4 w-4" /></button>
-            <button className="icon-btn" aria-label={`Move ${COL[id]?.label} down`} onClick={() => move(i, 1)}><ArrowDown className="h-4 w-4" /></button>
-            <button className="btn-ghost" onClick={() => set({ columns: columns.filter((c) => c !== id) })}>Remove</button>
-          </li>
-        ))}
-      </ol>
-      {groups.map((g) => (
-        <div key={g} className="mb-4">
-          <h3 className="mb-2 text-[13px] font-semibold uppercase tracking-wide text-muted">{g}</h3>
-          <div className="flex flex-wrap gap-2">
-            {COLUMNS.filter((c) => c.group === g).map((c) => {
-              const on = columns.includes(c.id);
-              return (
-                <button key={c.id} className="chip" aria-pressed={on}
-                  onClick={() => set({ columns: on ? columns.filter((x) => x !== c.id) : [...columns, c.id] })}>{c.label}</button>
-              );
-            })}
-          </div>
-        </div>
-      ))}
-      <button className="btn-ghost" onClick={() => set({ columns: DEFAULT_CALL_COLUMNS })}><RotateCcw className="h-4 w-4" /> Reset to default</button>
-    </Sheet>
-  );
-}
 
 export function IvSheet({ open, onClose, chain }: { open: boolean; onClose: () => void; chain: Chain }) {
   return (

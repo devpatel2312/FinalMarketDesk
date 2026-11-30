@@ -16,7 +16,7 @@ from .anchors import FROM_FEED, RECONSTRUCTED
 from .chain import nearest_future, options_of, spot_id
 from .settings import IST
 from .sr_engine import SRConfig, SREngine
-from .sr_states import ALERT_STATES
+from .sr_states import ALERT_STATES, STATES
 from .sr_story import build_story, hhmm
 
 log = logging.getLogger("sr")
@@ -27,14 +27,21 @@ class SRManager:
         self.rec = rec
         self.cfg = SRConfig.from_dict(rec.s.c("sr", default={}))
         self.default_basis = rec.s.c("sr", "basis", default="spot")
-        self.alert_kinds = set(rec.s.c("sr", "alerts", default=["blood_bath", "extreme_blood_bath", "recovery",
-                                                                 "rally", "confusion"]))
+        self.alert_kinds = set(rec.s.c("sr", "alerts", default=["support_shift_down", "support_shift_up",
+                                                                 "resistance_shift_up", "resistance_shift_down",
+                                                                 "confusion"]))
         self.engines: dict[str, SREngine] = {}
         self.opts: dict[str, list] = {}
+        self._opts_master = None        # the master.items dict the cache was built from
         self.pending_events: list[dict] = []
         self.pending_samples: list[dict] = []
         self.alerts: dict[str, deque] = {}
         self._seeding: set[str] = set()
+        # USE_MOCK only: scripted walk through every state (docs/SR_SPEC.md section 2)
+        self.scenario = None
+        if rec.s.use_mock:
+            from .sr_scenario import ScenarioPlayer
+            self.scenario = ScenarioPlayer(rec.env)
 
     @staticmethod
     def key(symbol: str, expiry: str, basis: str) -> str:
@@ -42,9 +49,17 @@ class SRManager:
 
     # ------------------------------------------------------------- data from live state
     def _instruments(self, symbol: str, expiry: str) -> list:
+        # The master is replaced when it (re)loads - e.g. Nubra comes up after crypto at startup, or the
+        # daily reload - so the cache follows it. An empty result is never cached: an early request
+        # (before Nubra's instruments arrive) must not pin "no options" for the rest of the day.
+        if self._opts_master is not self.rec.master.items:
+            self.opts, self._opts_master = {}, self.rec.master.items
         k = f"{symbol}|{expiry}"
         if k not in self.opts:
-            self.opts[k] = options_of(self.rec.master, symbol, date.fromisoformat(expiry))
+            got = options_of(self.rec.master, symbol, date.fromisoformat(expiry))
+            if not got:
+                return []
+            self.opts[k] = got
         return self.opts[k]
 
     def _vals(self, symbol: str, expiry: str, get) -> tuple[dict, dict]:
@@ -72,7 +87,9 @@ class SRManager:
             return []
         indices = self.rec.s.c("india", "indices", default=[])
         out = [(sym, e, self.default_basis) for sym in indices for e in u.active_expiries.get(sym, [])]
-        out += [(k.split("|")[0], k.split("|")[1], k.split("|")[2]) for k in self.engines if k.split("|")[2] != self.default_basis]
+        # plus every engine created on demand (crypto chains, the other basis) so they keep updating
+        seen = {self.key(*t) for t in out}
+        out += [tuple(k.split("|")) for k in self.engines if k not in seen]
         return out
 
     async def engine(self, symbol: str, expiry: str, basis: str) -> SREngine | None:
@@ -80,10 +97,13 @@ class SRManager:
         e = self.engines.get(k)
         if e is not None or k in self._seeding:
             return e
+        insts = self._instruments(symbol, expiry)
+        if not insts:
+            return None     # instruments not loaded yet: create the engine once they are (not a dead one now)
         self._seeding.add(k)
         try:
             e = SREngine(symbol, expiry, basis, self.rec.env, self.cfg)
-            e.set_step([o.strike for o in self._instruments(symbol, expiry)])
+            e.set_step([o.strike for o in insts])
             today = datetime.now(IST).date().isoformat()
             stored = await self.rec.store.sr_events(self.rec.env, symbol, expiry, today) if basis == self.default_basis else []
             if stored:
@@ -115,6 +135,8 @@ class SRManager:
 
     # ------------------------------------------------------------- every second
     async def tick(self) -> None:
+        if self.scenario is not None:
+            self.scenario.tick()
         now = int(time.time() * 1000)
         today = datetime.now(IST).date().isoformat()
         get = self.rec.live.snapshot
@@ -144,7 +166,7 @@ class SRManager:
             if not kind or kind not in self.alert_kinds:
                 continue
             label = "Confusion started" if ev["kind"] == "CONFUSION_START" else "Confusion ended" \
-                if ev["kind"] == "CONFUSION_END" else ev["state_code"].replace("S_", "").replace("_", " ").title()
+                if ev["kind"] == "CONFUSION_END" else STATES[ev["state_code"]][1]
             text = f"{e.symbol} {e.expiry}: {label}" + (f" at {ev['strike']:,.0f}" if ev.get("strike") else "") \
                 + (f" (level {ev['level']})" if ev.get("level", 0) > 1 else "") + f" - {hhmm(ev['ts'])}"
             k = self.key(e.symbol, e.expiry, e.basis)

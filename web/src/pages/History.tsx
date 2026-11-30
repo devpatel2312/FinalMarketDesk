@@ -109,7 +109,7 @@ export default function HistoryPage() {
               </div>
               {(h.gaps ?? []).length > 0 && <div className="mt-2 text-[12px] text-down">{h.gaps.length} recording gap(s) in this window (red marks)</div>}
             </div>
-            {chain && <ChainTable chain={chain} rows={chain.rows} columns={p.columns.concat(["d_iv", "d_vega"].filter((c) => !p.columns.includes(c)))}
+            {chain && <ChainTable chain={chain} rows={chain.rows} columns={p.columns.concat([`${p.baseline === "prev" ? "dprev" : "dopen"}_iv`, `${p.baseline === "prev" ? "dprev" : "dopen"}_vega`].filter((c) => !p.columns.includes(c)))}
               flash={new Map()} flashSeq={0} onStrike={() => {}} />}
           </>
         )}

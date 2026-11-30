@@ -8,6 +8,9 @@ from .anchors import AnchorBook, changes, oi_weighted_totals
 from .models import Instrument
 
 LEG_KEYS = ("ltp", "volume", "oi", "bid", "ask", "bq", "aq", "iv", "delta", "gamma", "theta", "vega")
+# leg keys built below (anchor records, derived values) - a raw state field must not overwrite them
+LEG_RESERVED = {"prev_close", "day_open", "chg_from_open", "chg_from_prev", "chg", "chg_pct", "oi_chg", "oi_chg_pct",
+                "intrinsic", "time_value", "prev_close_px", "id"}
 
 
 def spot_id(master, symbol: str) -> str | None:
@@ -20,7 +23,8 @@ def spot_id(master, symbol: str) -> str | None:
 def nearest_future(master, symbol: str, on: date) -> Instrument | None:
     futs = [i for i in master.items.values()
             if i.kind in ("future", "perp") and i.underlying == symbol and (i.expiry is None or i.expiry >= on)]
-    futs.sort(key=lambda i: (i.expiry or date.max))
+    # crypto chains keep using the perpetual even now that quarterly futures are loaded too
+    futs.sort(key=lambda i: (i.kind != "perp", i.expiry or date.max))
     return futs[0] if futs else None
 
 
@@ -37,6 +41,11 @@ def _leg(inst: Instrument, st: dict | None, anchors: AnchorBook | None, basis_pr
     if st is None:
         return None
     leg = {k: st.get(k) for k in LEG_KEYS}
+    # every other numeric field the feeds delivered (fields.json: open/high/low, mark, bid/ask IV, depth
+    # totals, trades, ...; unknown new fields as nubra_* / binance_*) - the Columns panel offers them all
+    for k, v in st.items():
+        if k not in leg and k not in LEG_RESERVED and isinstance(v, (int, float)) and not isinstance(v, bool):
+            leg[k] = v
     leg["id"] = inst.instrument_id
     pc = (anchors.prev_close.get(inst.instrument_id) if anchors else None) or base_override
     po = anchors.day_open.get(inst.instrument_id) if anchors else None
@@ -44,6 +53,7 @@ def _leg(inst: Instrument, st: dict | None, anchors: AnchorBook | None, basis_pr
     prev_ltp = (pc or {}).get("ltp") or st.get("prev_close")
     leg["oi_chg"] = (leg["oi"] - prev_oi) if leg["oi"] is not None and prev_oi else None
     leg["oi_chg_pct"] = (leg["oi_chg"] / prev_oi * 100) if leg["oi_chg"] is not None and prev_oi else None
+    leg["prev_close_px"] = prev_ltp
     leg["chg"] = (leg["ltp"] - prev_ltp) if leg["ltp"] is not None and prev_ltp else None
     leg["chg_pct"] = (leg["chg"] / prev_ltp * 100) if leg["chg"] is not None and prev_ltp else None
     if basis_price is not None and inst.strike is not None and leg["ltp"] is not None:

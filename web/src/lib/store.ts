@@ -1,11 +1,16 @@
 /** Preferences (localStorage only - never market data) and connection status. */
 import { create } from "zustand";
 import { persist } from "zustand/middleware";
+import { DEFAULT_COLUMNS, migrateColumns } from "../components/chain/columns";
 
 export type Theme = "system" | "dark" | "light";
 export type Baseline = "open" | "prev";
 
-export const DEFAULT_CALL_COLUMNS = ["delta", "iv", "oi_chg", "oi", "volume"];
+/** call side, outward -> strike (CE OI Chg | CE OI | CE Volume | CE LTP | Strike | ...mirrored) */
+export const DEFAULT_CALL_COLUMNS = DEFAULT_COLUMNS;
+const OLD_DEFAULT = ["delta", "iv", "oi_chg", "oi", "volume"];
+
+export interface ColumnPreset { id: string; name: string; columns: string[] }
 
 export interface Prefs {
   theme: Theme;
@@ -16,6 +21,7 @@ export interface Prefs {
   colorMax: string;
   colorNear: string;
   columns: string[];               // call side, left -> strike; put side mirrors it
+  columnPresets: ColumnPreset[];   // named presets saved from the Columns panel
   baseline: Baseline;
   basis: "spot" | "future";
   tz: string;
@@ -29,14 +35,20 @@ export const usePrefs = create<Prefs>()(
   persist(
     (set) => ({
       theme: "system", threshold: 75, highlightOn: true, maxOn: true, nearOn: true,
-      colorMax: "#3B7BFF", colorNear: "#FFD23F", columns: DEFAULT_CALL_COLUMNS, baseline: "open",
+      colorMax: "#3B7BFF", colorNear: "#FFD23F", columns: DEFAULT_CALL_COLUMNS, columnPresets: [], baseline: "open",
       basis: "spot", tz: "Asia/Kolkata", strikesAround: 0, dockCollapsed: false, chartPalette: "classic",
       set: (p) => set(p),
     }),
     {
-      name: "prefs", version: 2,
-      // v2: S-Reversal column removed - strip it from columns saved by older versions
-      migrate: (state: any) => ({ ...state, columns: (state?.columns ?? DEFAULT_CALL_COLUMNS).filter((c: string) => c !== "s_rev") }),
+      name: "prefs", version: 3,
+      // v2: S-Reversal column removed. v3 (TASK 5): column registry from fields.json - d_* ids become
+      // dopen_* / dprev_* (they followed the baseline setting), the untouched old default becomes the new one.
+      migrate: (state: any) => {
+        const cols: string[] = state?.columns ?? DEFAULT_CALL_COLUMNS;
+        const same = cols.length === OLD_DEFAULT.length && cols.every((c, i) => c === OLD_DEFAULT[i]);
+        return { ...state, columnPresets: state?.columnPresets ?? [],
+          columns: same ? DEFAULT_CALL_COLUMNS : migrateColumns(cols, state?.baseline === "prev" ? "prev" : "open") };
+      },
     },
   ),
 );

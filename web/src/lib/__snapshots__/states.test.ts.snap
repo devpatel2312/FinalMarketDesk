@@ -1,0 +1,20 @@
+// Vitest Snapshot v1, https://vitest.dev/guide/snapshot.html
+
+exports[`state -> colour table (SR_SPEC section 2) > matches the agreed table (snapshot) 1`] = `
+{
+  "R_SHIFT_DOWN": "R1 #DC2626/#FFFFFF down",
+  "R_SHIFT_DOWN_WTB": "R2 #7F1D1D/#FFFFFF x2 down",
+  "R_SHIFT_UP": "G2 #15803D/#FFFFFF x2 up",
+  "R_SHIFT_UP_WTT": "G3 #14532D/#FFFFFF x3 up",
+  "R_STRONG": "R0 #FECACA/#7F1D1D",
+  "R_WTB": "R0 #FECACA/#7F1D1D",
+  "R_WTT": "G1 #22C55E/#052E16",
+  "S_SHIFT_DOWN": "R1 #DC2626/#FFFFFF down",
+  "S_SHIFT_DOWN_WTB": "R2 #7F1D1D/#FFFFFF x2 down",
+  "S_SHIFT_UP": "G2 #15803D/#FFFFFF x2 up",
+  "S_SHIFT_UP_WTT": "G3 #14532D/#FFFFFF x3 up",
+  "S_STRONG": "G0 #BBF7D0/#14532D",
+  "S_WTB": "R0 #FECACA/#7F1D1D",
+  "S_WTT": "G1 #22C55E/#052E16",
+}
+`;

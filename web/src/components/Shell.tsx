@@ -1,6 +1,6 @@
 import { useQueryClient } from "@tanstack/react-query";
 import {
-  Bitcoin, CandlestickChart, ChevronsLeft, ChevronsRight, History, House, Layers, LayoutGrid, RadioTower,
+  Bitcoin, CandlestickChart, ChevronsLeft, ChevronsRight, GitCompare, History, House, Layers, LayoutGrid, RadioTower,
   Search, Settings, WifiOff,
 } from "lucide-react";
 import { type ReactNode, useEffect, useMemo, useRef, useState } from "react";
@@ -14,6 +14,7 @@ export const APPS = [
   { to: "/crypto/chain", name: "Crypto Option Chain", icon: Bitcoin },
   { to: "/charts", name: "Charts", icon: CandlestickChart },
   { to: "/crypto/charts", name: "Crypto Charts", icon: CandlestickChart },
+  { to: "/compare", name: "Compare", icon: GitCompare },
   { to: "/depth", name: "Market Depth", icon: Layers },
   { to: "/crypto/depth", name: "Crypto Market Depth", icon: Layers },
   { to: "/history", name: "History", icon: History },

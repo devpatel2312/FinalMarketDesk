@@ -1,4 +1,5 @@
-"""Support/resistance engine v2 - every scenario in docs/sr-engine-spec.md section 15."""
+"""Support/resistance engine - windows, guards, challengers, confusion, baseline/restore, samples.
+State transitions (docs/SR_SPEC.md section 2) are tested in test_sr_states.py."""
 import pytest
 
 from app.sr_engine import FLAG_RECONSTRUCTED, SRConfig, SREngine, confusion_tier, pick_candidate, window
@@ -81,60 +82,14 @@ def test_support_wtb_is_bearish_and_wtt_bullish():
     assert e2.current(clk2.t)["support"]["state"]["code"] == "S_WTT"
 
 
-def test_both_when_challengers_tie():
-    e, clk = eng(), Clock()
-    step(e, clk, puts={23900: (1000, 1000), 23950: (800, 800), 23850: (820, 820)})
-    assert e.sides["S"].lean == "BOTH" and e.sides["S"].state == "S_BOTH"
 
 
-def test_wtb_then_shift_down_is_blood_bath_with_override():
-    e, clk = eng(), Clock()
-    step(e, clk, puts={23900: (1000, 1000), 23800: (820, 820)})
-    ev = step(e, clk, puts={23900: (1000, 1000), 23800: (1100, 1100)})
-    assert any(x["kind"] == "LEADER_CHANGE" and x["strike"] == 23800 for x in ev)
-    s = e.sides["S"]
-    assert s.state == "S_BLOOD_BATH" and s.level == 1
-    b = e.overall_bias(clk.t)
-    assert b["override"] == "blood_bath" and b["label"] == "Blood bath (level 1)"
 
 
-def test_shift_down_then_wtb_again_is_extreme_level_2():
-    e, clk = eng(), Clock()
-    step(e, clk, puts={23900: (1000, 1000)})
-    step(e, clk, puts={23900: (1000, 1000), 23800: (1100, 1100)})                  # shift down
-    step(e, clk, puts={23900: (500, 500), 23800: (1100, 1100), 23700: (900, 900)}, secs=61)  # settled, old leader decayed, WTB again
-    s = e.sides["S"]
-    assert s.state == "S_BLOOD_BATH_X" and s.level == 2
-    # a further shift down + WTB -> level 3
-    step(e, clk, puts={23900: (500, 500), 23800: (1100, 1100), 23700: (1300, 1300)})
-    assert s.state == "S_BLOOD_BATH" and s.level == 2
-    step(e, clk, puts={23900: (500, 500), 23800: (300, 300), 23700: (1300, 1300), 23600: (1000, 1000)}, secs=61)
-    assert s.state == "S_BLOOD_BATH_X" and s.level == 3
 
 
-def test_recovery_after_shift_down_same_and_different_strike():
-    e, clk = eng(), Clock()
-    step(e, clk, puts={23900: (1000, 1000)})
-    step(e, clk, puts={23900: (1000, 1000), 23800: (1100, 1100)})
-    # same leader strike (23800), the old leader above still >= 75% -> WTT -> recovery
-    step(e, clk, puts={23900: (1000, 1000), 23800: (1100, 1100)}, secs=61)
-    assert e.sides["S"].state == "S_RECOVERY" and e.sides["S"].level == 0
-    e2, clk2 = eng(), Clock()
-    step(e2, clk2, puts={23900: (1000, 1000)})
-    step(e2, clk2, puts={23900: (1000, 1000), 23800: (1100, 1100)})
-    step(e2, clk2, puts={23900: (200, 200), 23800: (1100, 1100), 23850: (950, 950)}, secs=61)   # a different strike leads the lean
-    assert e2.sides["S"].state == "S_RECOVERY" and e2.sides["S"].lean_info["up_strike"] == 23850
 
 
-def test_rally_extreme_rally_and_relapse():
-    e, clk = eng(), Clock()
-    step(e, clk, puts={23800: (1000, 1000)})
-    step(e, clk, puts={23800: (1000, 1000), 23900: (1100, 1100)})                # shift up
-    assert e.sides["S"].state == "S_SHIFT_UP" and e.current(clk.t)["support"]["state"]["score"] == 3
-    step(e, clk, puts={23800: (300, 300), 23900: (1100, 1100), 23950: (900, 900)}, secs=61)  # settled, WTT again
-    assert e.sides["S"].state == "S_RALLY_X" and e.sides["S"].level == 2
-    step(e, clk, puts={23800: (900, 900), 23900: (1100, 1100), 23950: (100, 100)})  # WTB
-    assert e.sides["S"].state == "S_RELAPSE"
 
 
 def test_resistance_wtt_bullish_breakout_and_cap_down():
@@ -179,14 +134,6 @@ def test_guards_disabled_with_zero():
     assert e.sides["S"].leader == 23850
 
 
-def test_settle_window_keeps_shift_state():
-    e, clk = eng(), Clock()                                                      # settle_s default 60
-    step(e, clk, puts={23900: (1000, 1000)})
-    step(e, clk, puts={23900: (1000, 1000), 23800: (1100, 1100)})
-    step(e, clk, puts={23900: (500, 500), 23800: (1100, 1100), 23700: (900, 900)}, secs=30)   # WTB but settling
-    assert e.sides["S"].state == "S_BLOOD_BATH" and e.current(clk.t)["support"]["settling"]
-    step(e, clk, puts={23900: (500, 500), 23800: (1100, 1100), 23700: (900, 900)}, secs=31)
-    assert e.sides["S"].state == "S_BLOOD_BATH_X"
 
 
 # ------------------------------------------------------------------ challenger dynamics
@@ -248,13 +195,13 @@ def test_baseline_from_prev_close_and_restore():
     ev = e.seed_baseline(c, p, PRICE, T0, DAY, reconstructed=True)
     assert {x["side"] for x in ev} == {"S", "R"} and all(x["flags"] & FLAG_RECONSTRUCTED for x in ev)
     assert e.sides["S"].state == "S_WTB"
-    # live run to blood bath, then a fresh engine restores from the logged events
+    # live run to a shift down, then a fresh engine restores from the logged events
     clk = Clock()
     log = list(ev)
     log += step(e, clk, {23900: (1000, 1000), 23800: (1100, 1100)}, {24200: (1000, 1000)})
     r = eng()
     r.restore(log)
-    assert r.sides["S"].leader == 23800 and r.sides["S"].state == "S_BLOOD_BATH" and r.sides["S"].level == 1
+    assert r.sides["S"].leader == 23800 and r.sides["S"].state == "S_SHIFT_DOWN"
     assert r.sides["R"].leader == 24200
 
 

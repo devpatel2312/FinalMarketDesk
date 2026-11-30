@@ -18,6 +18,10 @@ Mock generator (USE_MOCK=1)              ─┘        │                     �
 
 ## Quick start (no credentials): mock mode
 
+> **On the Windows development PC** use [docs/run-locally-windows.md](docs/run-locally-windows.md)
+> (one command: `.\scripts\run-local.ps1`). The virtual-environment steps below are for
+> Linux/macOS; on that PC Windows Smart App Control blocks packages inside `.venv`.
+
 ```bash
 python -m venv .venv && source .venv/bin/activate      # Windows: .venv\Scripts\activate
 pip install -r requirements.txt
@@ -84,15 +88,16 @@ reports an auth error. Each login tries 3 times with backoff (2 s, 6 s), then al
 
 ## Nubra session rules the recorder is built around
 
-- **Depth: max 20 levels per side**, and **10,000 depth instruments per session**. The universe
+- **Depth: 20 levels per side documented**, and **10,000 depth instruments per session**. At startup
+  the app asks Nubra once for a deeper book (`depth.probe_levels`) and uses whatever Nubra returns if
+  it is more than 20. The universe
   counts depth subscriptions. Above 90% it warns. Above the limit it trims the lowest-priority
   contracts (far OTM, far expiry) and alerts, or refuses if `depth.on_overflow = "refuse"`.
 - **Subscriptions are fixed per session.** The full set is computed first. When it changes (08:30
   rebuild, a new expiry), the recorder makes an **overlap reconnect**: it opens a new generation of
   sockets, waits until every shard delivers data, switches, then closes the old generation. Only
   one generation's events pass at a time, so there are no duplicates.
-- Depth level is per connection, so shards are grouped by level (20 / 5) and split at 2,500
-  instruments.
+- Depth level is per connection, so shards are grouped by level and split at 2,500 instruments.
 - Index and stock data are **~1 s snapshots** (`kind=snapshot`). Futures and options are per update
   (`kind=tick`). The UI labels this; stock data is never described as tick-by-tick.
 - Pre-open and post-market are not streamed. Recording follows the schedule window (default 09:15-15:30).
@@ -102,17 +107,21 @@ reports an auth error. Each login tries 3 times with backoff (2 s, 6 s), then al
 
 ## Universe (rebuilt 08:30 on trading days)
 
-Indices NIFTY, SENSEX (BSE), BANKNIFTY, FINNIFTY; every Nifty 50 ∪ Bank Nifty stock; current and
-next futures; **all** index option strikes for active expiries; stock options at the nearest expiry,
+Indices NIFTY, SENSEX (BSE), BANKNIFTY, FINNIFTY; every Nifty 50 ∪ Bank Nifty stock; current, next
+and far futures (`futures_expiries = 3`; the resolved keys are logged at every universe rebuild as
+`futures NIFTY: NSE:NIFTY:FUT:… ref=…`, and listed with last tick times at `/debug/futures`); **all** index option strikes for active expiries; stock options at the nearest expiry,
 ATM ±10. **Active expiries** are every expiry in the current month not yet finished (expiry ends
 15:30). On the month's last expiry day, next month's are added too (`roll_on = last_expiry_day`;
-`after_last_expiry` waits a day). Crypto: spot and perp for BTC/ETH/BNB/SOL, plus Binance options for
+`after_last_expiry` waits a day). Crypto: spot, perp and the USD-M quarterly futures (current + next quarter) for BTC/ETH/BNB/SOL, plus Binance options for
 BTC/ETH (nearest 3 expiries). Constituent names missing from the instrument master are logged and skipped.
 
-**Depth levels** (`[depth]`): 20 levels for futures, stocks and index options ATM ±20 of the 2
-nearest expiries; 5 levels for everything else. Set `all_20 = true` to record 20 levels everywhere.
-This roughly quadruples depth storage and bandwidth for the far strikes; check
-`/api/stats` before and after.
+**Depth levels.** Nubra (`[depth]`): every subscribed contract gets the full depth Nubra provides
+(`all_levels = true`; `max_levels` = 20, raised automatically by the startup probe). Set
+`all_levels = false` for the old tiers (20 near the money, 5 elsewhere) to save bandwidth and storage.
+Binance (`[crypto]`): the **full order book** is kept live from a REST snapshot plus the diff-depth
+stream (`app/feeds/orderbook.py`; thousands of levels for BTC/ETH spot); storage keeps the top
+`record_depth_levels` (1,000) per side at most every `record_depth_every_ms` (1 s). Depth quantities
+are stored as `Float64` (crypto sizes are fractional).
 
 ## Storage (ClickHouse)
 
@@ -159,11 +168,44 @@ These are **stubs** in `app/analytics.py`. They return placeholders and the UI s
 Implemented and tested: max pain, PCR (OI and volume, by strike, over time), support (max put
 OI) and resistance (max call OI). The frontend formatter is `web/src/lib/analytics.ts`.
 
+## Chain columns
+
+Every field the feeds deliver can be shown as a chain column: **Columns** in the chain toolbar
+(India and crypto). The catalogue `web/src/lib/fields.json` is shared by the backend (`app/fields.py`
+maps every raw Nubra `OptionData` / `OrderBookWrapper` / `IndexDataWrapper` and Binance options
+ticker / mark / open-interest / WebSocket field onto it) and the web app (column registry: label, type,
+formatter, footer total, highlight). A field a feed adds later reaches the chain as `nubra_*` /
+`binance_*` and appears under **Other** without code changes; add it to `fields.json` to give it a
+proper name and group. Selection, order and named presets are stored in the browser (localStorage).
+
+## Compare chart
+
+`/compare` (also from a futures chip on the option chain, the **Compare** button on Charts, or the
+nav): up to 6 series - any future expiry, a continuous future (`CONT:NSE:NIFTY:FUT`, back-adjusted at
+each expiry so a roll never shows as a jump), index, stock, option, crypto spot / perpetual / quarterly.
+Lines or candles (first series); absolute, % change from start, or rebased to 100; difference A − B
+(points or %) or ratio A ÷ B in a pane below with a zero (or 1.0) line. Range presets (Today, 2D, 5D,
+1W, 1M, 3M) or custom dates, an optional intraday window (IST), timeframes 1m-1w. Series are aligned on
+one time grid; a missing bar is carried forward for at most one bar and marked "filled". Panning left
+loads older data; the last candle follows the live feed. Presets are stored in the browser.
+
+Data is fetched **on demand** (`GET /api/compare/candles`) and never stored: Nubra historical (shares
+the backfill's 60 requests / minute limiter), Binance klines, or the mock; a short in-memory LRU cache
+avoids repeat calls. `GET /api/compare/limits` lists the limits below. A timeframe a source lacks is
+built from a smaller one (Binance has no 2m); a range a source cannot serve is refused with the reason.
+
+| Source | Intervals | History | Rate / size |
+|---|---|---|---|
+| Nubra historical | 1s 1m 2m 3m 5m 15m 30m 1h 1d 1w 1mth | intraday about 3 months; 1d+ up to 10 years (stocks, indices); 1s a short recent window; expired options 3 months; expired futures not documented | 60 requests / min; 5 symbols / request; UTC dates, ns timestamps, paise |
+| Binance spot klines | 1s 1m 3m 5m 15m 30m 1h 2h 4h 6h 8h 12h 1d 3d 1w 1M | since listing | max 1000 / request |
+| Binance USD-M klines | as spot, without 1s | since listing | max 1500 / request (weight 5 at ≤ 1000) |
+
 ## API
 
 `GET /api/universe · /api/expiries?symbol=&date= · /api/dates?symbol= · /api/search?q=`
 `GET /api/chain/live?symbol=&expiry=&basis=spot|future · /api/crypto/chain/live?underlying=&expiry=`
 `GET /api/analytics/chain?symbol=&expiry=`
+`GET /api/futures/summary?symbol=` every active future of an index / stock / crypto base: `price`, `change`, `change_pct`, `basis_points` (future − index), `basis_pct`, `days_to_expiry`, `last_tick_ts`, and `missing` (`not subscribed` / `no tick yet` / `market closed`) when there is no price · `GET /api/futures/debug` (page: `/debug/futures`)
 `GET /api/candles?instrument=&tf=&from=&to=` (≤ 5,000 candles, columnar, brotli)
 `GET /api/depth/snapshot?instrument= · /api/depth/history?instrument=&from=&to=` (≤ 10 min, NDJSON chunks)
 `GET /api/history/chain?symbol=&expiry=&date=&from=&to=&res=60|1[&strikes=N]` (1 s: ≤ 10 min all strikes, ≤ 30 min with `strikes`)

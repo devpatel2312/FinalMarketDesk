@@ -48,7 +48,7 @@ def build_india(master: list[Instrument], cfg: dict, now: datetime, spot: dict[s
     india = cfg
     indices = list(india.get("indices", []))
     stocks = sorted(set(india.get("nifty50", [])) | set(india.get("banknifty", [])))
-    n_fut = int(india.get("futures_expiries", 2))
+    n_fut = int(india.get("futures_expiries", 3))
     n_stock_exp = int(india.get("stock_option_expiries", 1))
     stock_k = int(india.get("stock_option_strikes", 10))
     roll_on = india.get("roll_on", "last_expiry_day")
@@ -68,7 +68,7 @@ def build_india(master: list[Instrument], cfg: dict, now: datetime, spot: dict[s
     chosen += [i for i in by_kind.get("index", []) if i.underlying in indices]
     chosen += [i for i in by_kind.get("stock", []) if i.underlying in stock_set]
 
-    # futures: current + next for indices and stocks
+    # futures: current + next + far for indices and stocks
     futs: dict[str, list[Instrument]] = {}
     for f in by_kind.get("future", []):
         if (f.underlying in indices or f.underlying in stock_set) and f.expiry >= now.date():
@@ -112,14 +112,18 @@ def depth_priority(i: Instrument, atm_rank: int | None, exp_rank: int | None) ->
 
 
 def assign_depth(u: Universe, depth_cfg: dict, spot: dict[str, float]) -> None:
-    full = int(depth_cfg.get("full_levels", 20))
+    # all_levels (default): every subscribed contract gets the deepest book Nubra provides (`max_levels`,
+    # 20 documented, raised automatically when the startup probe sees deeper books). all_levels = false
+    # restores the old tiers: full_levels near the money, reduced_levels elsewhere.
+    cap = int(depth_cfg.get("max_levels", 20))
+    all20 = bool(depth_cfg.get("all_levels", depth_cfg.get("all_20", False)))
+    full = cap if all20 else int(depth_cfg.get("full_levels", cap))
     reduced = int(depth_cfg.get("reduced_levels", 5))
-    all20 = bool(depth_cfg.get("all_20", False))
     atm_n = int(depth_cfg.get("full_atm_strikes", 20))
     near_n = int(depth_cfg.get("full_nearest_expiries", 2))
     limit = int(depth_cfg.get("max_instruments", 10000))
     on_overflow = depth_cfg.get("on_overflow", "trim")
-    full, reduced = min(full, 20), min(reduced, 20)       # 20 is the Nubra maximum
+    full, reduced = min(full, cap), min(reduced, cap)
 
     # ranks for options: distance from ATM in strikes, and expiry order
     groups: dict[str, list[Instrument]] = {}

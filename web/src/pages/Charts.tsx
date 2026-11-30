@@ -1,6 +1,6 @@
-import { Search } from "lucide-react";
+import { GitCompare, Search } from "lucide-react";
 import { useEffect, useState } from "react";
-import { useSearchParams } from "react-router-dom";
+import { useNavigate, useSearchParams } from "react-router-dom";
 import { CandleChart, type Indicator } from "../components/chart/CandleChart";
 import { PageTitle, Segmented } from "../components/ui";
 import { api } from "../lib/api";
@@ -48,6 +48,7 @@ export default function ChartsPage({ crypto = false }: { crypto?: boolean }) {
   const [params, setParams] = useSearchParams();
   const first = params.get("i") ?? (crypto ? "BINANCE:SPOT:BTCUSDT" : "NSE:NIFTY");
   const [layout, setLayout] = useState<"1" | "2" | "4">("1");
+  const nav = useNavigate();
   const [ids, setIds] = useState<string[]>([first, crypto ? "BINANCE:PERP:BTCUSDT" : "NSE:BANKNIFTY", crypto ? "BINANCE:SPOT:ETHUSDT" : "BSE:SENSEX", crypto ? "BINANCE:SPOT:SOLUSDT" : "NSE:FINNIFTY"]);
   const [active, setActive] = useState(0);
   const [tf, setTf] = useState("1m");
@@ -65,6 +66,10 @@ export default function ChartsPage({ crypto = false }: { crypto?: boolean }) {
           setIds((x) => x.map((v, i) => (i === active ? id : v)));
           if (active === 0) setParams({ i: id });
         }} />
+        <button className="btn py-1.5" data-testid="charts-compare" title="Compare this instrument with others"
+          onClick={() => nav(`/compare?${new URLSearchParams({ s: ids.slice(0, n).join(","), range: "today", tf: "1m" })}`)}>
+          <GitCompare className="h-4 w-4" /> Compare
+        </button>
         <div className="flex flex-wrap gap-1" role="radiogroup" aria-label="Timeframe">
           {TFS.map((t) => <button key={t} role="radio" aria-checked={tf === t} className="chip" aria-pressed={tf === t} onClick={() => setTf(t)}>{t}</button>)}
         </div>

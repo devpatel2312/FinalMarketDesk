@@ -1,5 +1,5 @@
 import { useQuery } from "@tanstack/react-query";
-import { Maximize2, Minimize2 } from "lucide-react";
+import { Columns3, Maximize2, Minimize2 } from "lucide-react";
 import { lazy, Suspense, useCallback, useEffect, useLayoutEffect, useMemo, useRef, useState } from "react";
 import { useSearchParams } from "react-router-dom";
 import { ChainTable, fmtNum } from "../components/chain/ChainTable";
@@ -10,7 +10,12 @@ import { api, qs, useConfig, useExpiries, usePollingInterval } from "../lib/api"
 import { applyChainDiff } from "../lib/chainDiff";
 import { useLive } from "../lib/live";
 import { usePrefs, useView } from "../lib/store";
-import { findLevels, type Level, levelLabel } from "../lib/levels";
+import { ColumnsPanel } from "../components/chain/ColumnsPanel";
+import { FuturesRow } from "../components/FuturesRow";
+import { LevelCard } from "../components/sr/LevelCard";
+import { SRDrawer } from "../components/sr/SRDrawer";
+import { restartSRScenario, useSR, useSRScenario } from "../lib/sr";
+import { Play, RotateCcw, Square } from "lucide-react";
 import type { Chain, Row } from "../lib/types";
 import { WEAK_COLOR } from "../components/chain/ChainTable";
 
@@ -23,6 +28,19 @@ function usePullToRefresh(onRefresh: () => void) {
       start.current = null;
     },
   };
+}
+
+const PHONE_MQ = "(max-width: 767.98px)";
+/** true below Tailwind's md breakpoint (768 px) - follows resizes / rotation */
+function usePhone(): boolean {
+  const [m, setM] = useState(() => typeof window !== "undefined" && window.matchMedia(PHONE_MQ).matches);
+  useEffect(() => {
+    const q = window.matchMedia(PHONE_MQ);
+    const on = () => setM(q.matches);
+    q.addEventListener("change", on);
+    return () => q.removeEventListener("change", on);
+  }, []);
+  return m;
 }
 
 function window_(all: Row[], atm: number | null, n: number): Row[] {
@@ -42,6 +60,7 @@ export default function OptionChainPage({ crypto = false }: { crypto?: boolean }
   const symbol = params.get("s") ?? symbols[0] ?? (crypto ? "BTC" : "NIFTY");
   const exps = useExpiries(crypto ? "" : symbol);
   const [strike, setStrike] = useState<number | null>(null);
+  const [colsOpen, setColsOpen] = useState(false);
   const basis = crypto ? "spot" : p.basis;
 
   const q = useQuery({
@@ -77,8 +96,16 @@ export default function OptionChainPage({ crypto = false }: { crypto?: boolean }
   const pull = usePullToRefresh(() => q.refetch());
   const grouping = crypto ? "intl" : "indian";
   const dataTs = chain?.data_ts ?? null;
-  const lv = useMemo(() => (chain ? findLevels(chain.rows, chain.atm, p.threshold) : null), [chain, p.threshold]);
+  // support / resistance: one level, one metric (docs/SR_SPEC.md section 1) from the S/R engine
+  const sr = useSR(symbol, expiry, basis, !!expiry);
   const fk = (n: number) => fmtNum(n, 0, grouping);
+  const srStatus = sr.isLoading ? "loading…" : sr.error ? "not available yet" : undefined;
+  // USE_MOCK: scenario player walks both sides through every state (SR_SPEC section 2)
+  const [playing, setPlaying] = useState(false);
+  const scen = useSRScenario(!!cfg.data?.mock && playing);
+  const srShown = playing && scen.data ? scen.data : sr.data;
+  // S/R history drawer (SR_SPEC section 3): opened from the cards or the S/R chips in the chain
+  const [srSide, setSrSide] = useState<"S" | "R" | null>(null);
 
   // full option-chain view (hides app chrome; real browser fullscreen where allowed)
   const { full, setFull } = useView();
@@ -95,7 +122,8 @@ export default function OptionChainPage({ crypto = false }: { crypto?: boolean }
   };
   useEffect(() => {
     const onFs = () => { if (!document.fullscreenElement) setFull(false); };
-    const onKey = (e: KeyboardEvent) => { if (e.key === "Escape") setFull(false); };
+    // only when full view is on: an unconditional state update here re-renders mid-keypress and can swallow other Escape handlers
+    const onKey = (e: KeyboardEvent) => { if (e.key === "Escape" && useView.getState().full) setFull(false); };
     document.addEventListener("fullscreenchange", onFs);
     window.addEventListener("keydown", onKey);
     return () => { document.removeEventListener("fullscreenchange", onFs); window.removeEventListener("keydown", onKey); setFull(false); };
@@ -116,27 +144,35 @@ export default function OptionChainPage({ crypto = false }: { crypto?: boolean }
     return () => { meta.setAttribute("content", original); window.scrollTo({ left: 0 }); };
   }, [full]);
 
-  // the top block (selectors, levels, legend) sticks; the column header sticks right under it
+  // the top block (selectors, futures, levels, legend) sticks on desktop/tablet; on phones only the
+  // futures row sticks (the whole block would cover the table). The column header sticks right under.
+  const phone = usePhone();
   const topRef = useRef<HTMLDivElement>(null);
+  const futRef = useRef<HTMLDivElement>(null);
   const [topH, setTopH] = useState(0);
   useLayoutEffect(() => {
-    const el = topRef.current;
-    if (!el) return;
     let raf = 0;
-    const measure = () => setTopH(getComputedStyle(el).position === "sticky" ? el.offsetHeight : 0);
+    const h = (el: HTMLElement | null) => (el && getComputedStyle(el).position === "sticky" ? el.offsetHeight : 0);
+    const measure = () => setTopH(h(topRef.current) + h(futRef.current));
     const schedule = () => { if (!raf) raf = requestAnimationFrame(() => { raf = 0; measure(); }); };
     measure();
     const ro = new ResizeObserver(schedule);
-    ro.observe(el);
+    for (const el of [topRef.current, futRef.current]) if (el) ro.observe(el);
     window.addEventListener("resize", schedule);
     return () => { ro.disconnect(); window.removeEventListener("resize", schedule); cancelAnimationFrame(raf); };
-  }, []);
+  }, [phone]);
 
   const setSymbol = (s: string) => setParams({ s });
   const setExpiry = (e: string) => setParams({ s: symbol, e });
 
   return (
     <div {...pull}>
+      {/* phones: the futures row is pinned to the top of the screen, always visible */}
+      {phone && (
+        <div ref={futRef} className="sticky top-0 z-30 -mx-3 bg-bg px-3 pt-2" data-testid="futures-sticky">
+          <FuturesRow symbol={symbol} crypto={crypto} grouping={grouping} />
+        </div>
+      )}
       {/* sticky top block: control bar + levels + legend (desktop/tablet; on phones it would cover the table) */}
       <div ref={topRef} className={`z-30 -mx-3 bg-bg px-3 pt-3 md:sticky md:top-0 ${full ? "md:-mx-3 md:px-3" : "md:-mx-6 md:px-6 md:pt-6"}`}>
       {/* a) control bar */}
@@ -147,37 +183,47 @@ export default function OptionChainPage({ crypto = false }: { crypto?: boolean }
           aria-label={full ? "Close full option chain view" : "Full option chain view"} title={full ? "Close full view (Esc)" : "Full view"}>
           {full ? <Minimize2 className="h-4 w-4" aria-hidden /> : <Maximize2 className="h-4 w-4" aria-hidden />}
         </button>
+        <button type="button" onClick={() => setColsOpen(true)} data-testid="columns-button"
+          className="raised flex h-[38px] items-center gap-1.5 px-3 text-[14px] font-semibold text-muted hover:text-ink"
+          aria-label={`Columns: ${p.columns.length} shown. Add or remove columns`} title="Add / remove columns">
+          <Columns3 className="h-4 w-4" aria-hidden /> Columns <span className="num rounded bg-raised px-1.5 text-[12px]">{p.columns.length}</span>
+        </button>
         <div className="ml-auto flex items-center gap-2 text-[14px]" aria-live="polite">
           <span className="text-muted">Data as of</span>
           <span className="num font-semibold">{dataTs ? fmtDataTime(dataTs) : "—"}</span>
         </div>
       </div>
 
+      {/* a2) futures: every active expiry with its difference vs the index (TASK 4) */}
+      {!phone && <FuturesRow symbol={symbol} crypto={crypto} grouping={grouping} />}
+
       {/* b) summary strip */}
       {chain && (
         <div className="mb-3 grid gap-3 md:grid-cols-[1fr_auto_1fr]">
-          <div className="panel flex flex-col gap-1.5 border-up/40 bg-up/10 px-4 py-3">
-            <LevelLine title="Resistance" by="OI" l={lv?.resistance.oi ?? null} fk={fk} tone="up" />
-            <LevelLine title="Resistance" by="Vol" l={lv?.resistance.volume ?? null} fk={fk} tone="up" />
-          </div>
+          <LevelCard title="Resistance" side={srShown?.resistance} fmt={fk} tone="up" status={srStatus} onOpen={() => setSrSide("R")} />
           <div className="panel flex flex-wrap items-center justify-center gap-x-5 gap-y-1 px-4 py-3 text-[14px]">
             <span>Spot <b className="num">{fmtNum(chain.spot, 2, grouping)}</b></span>
-            <span>{futLabel(chain.future_id)} <b className="num">{fmtNum(chain.future, 2, grouping)}</b></span>
-            {(() => {
-              const d = chain.spot !== null && chain.future !== null ? chain.future - chain.spot : null;
-              const tone = d === null ? "" : d >= 0 ? "text-up" : "text-down";
-              return (
-                <span title="Future − Spot">Diff <b className={`num ${tone}`}>{d === null ? "—" : `${d >= 0 ? "+" : ""}${fmtNum(d, 2, grouping)}`}</b>
-                  {d !== null && chain.spot ? <span className={`num ml-1 text-[12px] ${tone}`}>({d >= 0 ? "+" : ""}{((d / chain.spot) * 100).toFixed(2)}%)</span> : null}
-                </span>
-              );
-            })()}
             <span>Lot <b className="num">{chain.lot_size}</b></span>
           </div>
-          <div className="panel flex flex-col gap-1.5 border-down/40 bg-down/10 px-4 py-3 md:items-end">
-            <LevelLine title="Support" by="OI" l={lv?.support.oi ?? null} fk={fk} tone="down" />
-            <LevelLine title="Support" by="Vol" l={lv?.support.volume ?? null} fk={fk} tone="down" />
-          </div>
+          <LevelCard title="Support" side={srShown?.support} fmt={fk} tone="down" align="end" status={srStatus} onOpen={() => setSrSide("S")} />
+          {cfg.data?.mock && (
+            <div className="flex flex-wrap items-center gap-2 text-[13px] md:col-span-3" data-testid="sr-scenario">
+              <button type="button" className="chip" aria-pressed={playing} onClick={() => setPlaying((x) => !x)}>
+                {playing ? <Square className="h-3.5 w-3.5" aria-hidden /> : <Play className="h-3.5 w-3.5" aria-hidden />}
+                {playing ? "Stop scenario player" : "Scenario player (mock)"}
+              </button>
+              {playing && scen.data && (
+                <>
+                  <span className="font-semibold" data-testid="sr-scenario-step">Step {scen.data.scenario.step}/{scen.data.scenario.steps}:</span>
+                  <span>{scen.data.scenario.title}</span>
+                  <span className="num text-muted">· next in {Math.ceil(scen.data.scenario.next_in)}s</span>
+                  <button type="button" className="icon-btn" aria-label="Restart scenario" title="Restart from step 1"
+                    onClick={() => restartSRScenario().then(() => scen.refetch())}><RotateCcw className="h-4 w-4" /></button>
+                  <span className="text-muted">Scripted demo levels (strikes 24,000-26,000), not the chain below.</span>
+                </>
+              )}
+            </div>
+          )}
         </div>
       )}
 
@@ -194,9 +240,13 @@ export default function OptionChainPage({ crypto = false }: { crypto?: boolean }
 
       {/* c) table */}
       {q.isLoading || (!chain && !q.error) ? <Skeleton rows={10} /> : q.error && !chain ? <ErrorState error={q.error} onRetry={() => q.refetch()} /> : chain && (
-        <ChainTable chain={chain} rows={rows} columns={p.columns} flash={flash.m} flashSeq={flash.seq} onStrike={setStrike} grouping={grouping} stickyTop={topH} centerKey={full ? "full" : "normal"} />
+        <ChainTable chain={chain} rows={rows} columns={p.columns} flash={flash.m} flashSeq={flash.seq} onStrike={setStrike} grouping={grouping} stickyTop={topH} centerKey={full ? "full" : "normal"} onSR={setSrSide} />
       )}
 
+      <ColumnsPanel open={colsOpen} onClose={() => setColsOpen(false)} rows={chain?.rows} />
+
+      <SRDrawer open={srSide !== null} onClose={() => setSrSide(null)} side={srSide ?? "S"} onSide={setSrSide}
+        symbol={symbol} expiry={expiry} scenario={playing && !!cfg.data?.mock} current={srShown} fmt={fk} />
       {chain && strike !== null && (
         <Suspense fallback={null}><StrikePanel chain={chain} strike={strike} onClose={() => setStrike(null)} crypto={crypto} /></Suspense>
       )}
@@ -204,32 +254,6 @@ export default function OptionChainPage({ crypto = false }: { crypto?: boolean }
   );
 }
 
-function LevelLine({ title, by, l, fk, tone }: { title: string; by: string; l: Level | null; fk: (n: number) => string; tone: "up" | "down" }) {
-  const label = levelLabel(l, fk);
-  const strong = l?.type === "strong";
-  return (
-    <span className="flex flex-wrap items-center gap-2 text-[14px]">
-      <span>{title} <span className="text-[12px] text-muted">({by})</span> <b className="num">{l ? fk(l.strike) : "—"}</b></span>
-      {l && (
-        <span className={`num rounded-full px-2.5 py-0.5 text-[12px] font-bold ${strong ? (tone === "up" ? "bg-up/20 text-up" : "bg-down/20 text-down") : "text-[#1a1400]"}`}
-          style={strong ? undefined : { background: WEAK_COLOR }}
-          title={strong ? "No other strike in range reaches the threshold" : `2nd highest ${l.weakPct?.toFixed(2)}% of the level`}>
-          {label}{!strong && l.weakPct !== null ? ` · ${l.weakPct.toFixed(1)}%` : ""}
-        </span>
-      )}
-    </span>
-  );
-}
-
-/** "FUT 29 Dec" from "NSE:NIFTY:FUT:2026-12-29"; crypto perpetuals have no expiry. */
-function futLabel(id: string | null): string {
-  if (!id) return "FUT";
-  if (id.includes(":PERP:")) return "Perp";
-  const m = id.match(/:FUT:(\d{4}-\d{2}-\d{2})$/);
-  if (!m) return "FUT";
-  const d = new Date(`${m[1]}T00:00:00+05:30`);
-  return `FUT ${d.toLocaleDateString("en-IN", { day: "2-digit", month: "short", timeZone: "Asia/Kolkata" })}`;
-}
 
 /** "28-11-2026 15:31:34" in IST. Formatters are created once - building Intl formatters is slow. */
 const DATE_FMT = new Intl.DateTimeFormat("en-GB", { timeZone: "Asia/Kolkata", day: "2-digit", month: "2-digit", year: "numeric" });

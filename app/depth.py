@@ -5,7 +5,8 @@ Level = tuple[float, float, int]        # price, quantity, orders
 
 
 def trim(levels, n: int) -> list[Level]:
-    return [(float(p), float(q), int(o or 0)) for p, q, o in levels[:n] if p]
+    """The best n levels (n = 0: all of them) as (price, qty, orders)."""
+    return [(float(p), float(q), int(o or 0)) for p, q, o in (levels[:n] if n else levels) if p]
 
 
 class ChangeFilter:
@@ -30,10 +31,11 @@ class ChangeFilter:
 
 
 def to_arrays(bids: list[Level], asks: list[Level]) -> dict:
-    """Columnar form stored in ClickHouse (Array(Float32) / Array(UInt32) / Array(UInt16))."""
-    return {"bid_px": [b[0] for b in bids], "bid_qty": [int(b[1]) for b in bids],
+    """Columnar form stored in ClickHouse (prices Array(Float32), quantities Array(Float64) - crypto sizes
+    are fractional - and order counts Array(UInt16))."""
+    return {"bid_px": [b[0] for b in bids], "bid_qty": [float(b[1]) for b in bids],
             "bid_n": [min(int(b[2]), 65535) for b in bids],
-            "ask_px": [a[0] for a in asks], "ask_qty": [int(a[1]) for a in asks],
+            "ask_px": [a[0] for a in asks], "ask_qty": [float(a[1]) for a in asks],
             "ask_n": [min(int(a[2]), 65535) for a in asks]}
 
 

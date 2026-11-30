@@ -33,10 +33,14 @@ def ddl(db: str, retention: dict) -> list[str]:
         f"""CREATE TABLE IF NOT EXISTS {db}.depth (
             instrument_id LowCardinality(String), env LowCardinality(String),
             ts DateTime64(3, 'UTC') CODEC(DoubleDelta, ZSTD(1)),
-            bid_px Array(Float32) CODEC(ZSTD(3)), bid_qty Array(UInt32) CODEC(ZSTD(3)), bid_n Array(UInt16) CODEC(ZSTD(3)),
-            ask_px Array(Float32) CODEC(ZSTD(3)), ask_qty Array(UInt32) CODEC(ZSTD(3)), ask_n Array(UInt16) CODEC(ZSTD(3)),
+            bid_px Array(Float32) CODEC(ZSTD(3)), bid_qty Array(Float64) CODEC(ZSTD(3)), bid_n Array(UInt16) CODEC(ZSTD(3)),
+            ask_px Array(Float32) CODEC(ZSTD(3)), ask_qty Array(Float64) CODEC(ZSTD(3)), ask_n Array(UInt16) CODEC(ZSTD(3)),
             ltp Float64 CODEC(Gorilla, ZSTD(1)), volume Float64 CODEC(DoubleDelta, ZSTD(1))
         ) ENGINE = MergeTree PARTITION BY toYYYYMMDD(ts) ORDER BY (env, instrument_id, ts) {t_depth}""",
+        # depth quantities are fractional for crypto (0.005 BTC): tables created by older versions stored
+        # whole numbers (UInt32) and truncated them to 0 - widen in place (a no-op once done)
+        f"ALTER TABLE {db}.depth MODIFY COLUMN IF EXISTS bid_qty Array(Float64) CODEC(ZSTD(3))",
+        f"ALTER TABLE {db}.depth MODIFY COLUMN IF EXISTS ask_qty Array(Float64) CODEC(ZSTD(3))",
         f"""CREATE TABLE IF NOT EXISTS {db}.anchors (
             trade_date Date, env LowCardinality(String), instrument_id LowCardinality(String),
             kind Enum8('prev_close'=1, 'day_open'=2), ts DateTime64(3, 'UTC'),

@@ -77,23 +77,65 @@ def from_nubra_rows(rows: list[dict], indices: dict[str, str]) -> list[Instrumen
     return out
 
 
+def complete(items: list[Instrument]) -> bool:
+    """A usable India master has option contracts. Nubra returned only the (config) indices for a
+    download just after midnight (2026-11-30 00:34): saved as "today's list", that emptied every option
+    chain for the whole day."""
+    return any(i.kind == "option" and i.exchange != "BINANCE" for i in items)
+
+
 class InstrumentMaster:
-    def __init__(self, settings, loader):
-        """loader() -> list[Instrument] (network call; Nubra or mock)."""
+    def __init__(self, settings, loader, extra=None):
+        """loader() -> list[Instrument] (network call; Nubra or mock) - cached for the day.
+        extra() -> list[Instrument] merged in on every load and never cached (Binance: its contract
+        list is fetched fresh at startup, so a same-day cache must not freeze an older one)."""
         self.s = settings
         self.loader = loader
+        self.extra = extra or (lambda: [])
         self.path = Path(settings.data_dir) / "instruments.json"
         self.items: dict[str, Instrument] = {}
         self.by_ref: dict[int, Instrument] = {}
         self.built_date = ""
+        self.incomplete = False         # True: the last download had no option contracts (retry later)
+        self.note = ""
+        self.provisional = ""           # set by the loader: the list is an earlier day's (do not cache, retry)
 
     def load(self, force: bool = False) -> None:
-        cached = None if force else load_cache(self.path, self.s.env)
-        if cached and cached[1] == date.today().isoformat():
-            items = cached[0]
+        """Today's cached list, else a fresh download. A download without option contracts is never
+        cached and never replaces a complete list: the last complete one (in memory, else the file on
+        disk, even from an earlier day - expired contracts are filtered by expiry everywhere) stays in
+        use and `incomplete` is set so the recorder retries."""
+        cached = load_cache(self.path, self.s.env)
+        today = date.today().isoformat()
+        if not force and cached and cached[1] == today and complete(cached[0]):
+            items, self.incomplete, self.note = cached[0], False, ""
         else:
-            items = self.loader()
-            save_cache(self.path, self.s.env, items)
+            self.provisional = ""
+            fresh = self.loader()
+            prov, self.provisional = self.provisional, ""
+            if complete(fresh) and prov:
+                # an earlier day's list: usable now, but not cached as today's - keep checking for today's
+                items, self.incomplete, self.note = fresh, True, prov
+                log.warning(prov)
+            elif complete(fresh):
+                items, self.incomplete, self.note = fresh, False, ""
+                save_cache(self.path, self.s.env, fresh)
+            else:
+                n = sum(1 for i in fresh if i.ref_id is not None)
+                current = [i for i in self.items.values() if i.exchange != "BINANCE"]
+                if complete(current):
+                    items, src = current, "the list already loaded"
+                elif cached and complete(cached[0]):
+                    items, src = cached[0], f"the saved list from {cached[1]}"
+                else:
+                    items, src = fresh, "nothing (no complete list saved yet)"
+                self.incomplete = True
+                self.note = (f"Nubra instrument download had no option contracts ({n} rows); using {src}. "
+                             "Retrying every 10 minutes.")
+                log.warning(self.note)
+        extra = list(self.extra())
+        if extra:   # the fresh crypto list wins over any crypto in an older same-day cache
+            items = [i for i in items if i.exchange != "BINANCE"] + extra
         self.set(items)
 
     def set(self, items: list[Instrument]) -> None:

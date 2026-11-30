@@ -5,7 +5,7 @@ import asyncio
 import logging
 import time
 from contextlib import asynccontextmanager
-from datetime import date, datetime, time as dtime
+from datetime import date, datetime, time as dtime, timezone
 from pathlib import Path
 
 import orjson
@@ -19,6 +19,8 @@ from .candles import MAX_CANDLES, TIMEFRAMES, columnar
 from .chain import options_of, spot_id
 from .core import Recorder
 from .depth import cumulative, stats as depth_stats
+from .compare import COMPARE_TF, LIMITS as COMPARE_LIMITS, CompareService, Unsupported
+from .futures import active_futures, spot_instrument, summary as futures_summary_of
 from .schedules import Schedule
 from .security import COOKIE, ApiMiddleware, key_ok, supplied_key
 from .settings import IST, ROOT
@@ -143,6 +145,59 @@ def create_app(s: settings_mod.Settings | None = None, store=None) -> FastAPI:
         return {"name": name, "id": iid, "ltp": ltp, "prev_close": pc,
                 "chg": (ltp - pc) if ltp and pc else None, "chg_pct": ((ltp - pc) / pc * 100) if ltp and pc else None}
 
+    # ------------------------------------------------------------ futures (docs: app/futures.py)
+    def _fut_symbol(symbol: str) -> tuple[str, bool]:
+        sym = symbol.upper().strip()
+        base = sym.removesuffix("USDT")
+        if rec.master.get(f"BINANCE:SPOT:{base}USDT") and not rec.master.get(f"NSE:{sym}") and not rec.master.get(f"BSE:{sym}"):
+            return base, True
+        return sym, False
+
+    def _fut_ctx(crypto: bool):
+        subs = rec.universe.ids() if rec.universe else set()
+        today_ = datetime.now(timezone.utc).date() if crypto else today()
+        return subs, today_, (True if crypto else rec.india_open())
+
+    def _prev_close(iid: str):
+        return (rec.anchors.prev_close.get(iid) or {}).get("ltp")
+
+    @app.get("/api/futures/summary")
+    async def futures_summary(symbol: str = Query(..., min_length=1, max_length=40)):
+        """Every active future of `symbol` (index, stock or crypto base) with price, day change,
+        difference vs the index/spot (basis_points = future - index, basis_pct) and days to expiry."""
+        sym, crypto = _fut_symbol(symbol)
+        subs, d, open_ = _fut_ctx(crypto)
+        n = int(s.c("india", "futures_expiries", default=3))
+        out = futures_summary_of(sym, rec.master.items.values(), rec.live.snapshot, _prev_close, subs, d, open_, n)
+        if out["spot"] is None and not out["futures"]:
+            raise HTTPException(404, f"no index/spot or futures for {sym}")
+        return {**out, "crypto": crypto, "market_open": open_, "server_ts": int(time.time() * 1000)}
+
+    @app.get("/api/futures/debug")
+    async def futures_debug():
+        """Resolved futures instrument keys per symbol with subscription status and last tick time
+        (shown on the /debug/futures page)."""
+        ind, stocks, crypto = rec.futures_symbols()
+        n = int(s.c("india", "futures_expiries", default=3))
+        items = list(rec.master.items.values())
+        subs = rec.universe.ids() if rec.universe else set()
+
+        def row(i):
+            st = rec.live.snapshot(i.instrument_id) or {}
+            return {"id": i.instrument_id, "kind": i.kind, "source": i.source, "ref_id": i.ref_id,
+                    "expiry": i.expiry.isoformat() if i.expiry else None, "subscribed": i.instrument_id in subs,
+                    "depth_levels": i.depth_levels, "ltp": st.get("ltp"), "last_tick_ts": st.get("ts")}
+
+        groups = []
+        for grp, syms, is_crypto in (("index", ind, False), ("crypto", crypto, True), ("stock", stocks, False)):
+            d = datetime.now(timezone.utc).date() if is_crypto else today()
+            for sym in syms:
+                sp = spot_instrument(items, sym)
+                groups.append({"group": grp, "symbol": sym, "spot": row(sp) if sp else None,
+                               "futures": [row(f) for f in active_futures(items, sym, d, n)]})
+        return {"server_ts": int(time.time() * 1000), "india_open": rec.india_open(), "mock": s.use_mock, "futures_expiries": n,
+                "groups": groups}
+
     # ------------------------------------------------------------ universe / instruments
     @app.get("/api/universe")
     async def universe():
@@ -183,7 +238,8 @@ def create_app(s: settings_mod.Settings | None = None, store=None) -> FastAPI:
             return parse_date(expiry)
         exps = rec.expiries(symbol)
         if not exps:
-            raise HTTPException(404, f"no active expiries for {symbol}")
+            raise HTTPException(503 if rec.master.incomplete else 404, f"no active expiries for {symbol}"
+                                + (f" - {rec.master.note}" if rec.master.incomplete else ""))
         return date.fromisoformat(exps[0])
 
     @app.get("/api/chain/live")
@@ -222,6 +278,27 @@ def create_app(s: settings_mod.Settings | None = None, store=None) -> FastAPI:
             raise HTTPException(503, "support/resistance not available yet (waiting for chain data)")
         return cur
 
+    @app.get("/api/sr/scenario")
+    async def sr_scenario():
+        """USE_MOCK only: the scripted scenario player (every support and resistance state in turn)."""
+        if rec.sr.scenario is None:
+            raise HTTPException(404, "the scenario player runs only with USE_MOCK=1")
+        return rec.sr.scenario.current()
+
+    @app.get("/api/sr/scenario/story")
+    async def sr_scenario_story():
+        """USE_MOCK only: the S/R story (events, path, samples) of the scenario player."""
+        if rec.sr.scenario is None:
+            raise HTTPException(404, "the scenario player runs only with USE_MOCK=1")
+        return rec.sr.scenario.story()
+
+    @app.post("/api/sr/scenario/restart")
+    async def sr_scenario_restart():
+        if rec.sr.scenario is None:
+            raise HTTPException(404, "the scenario player runs only with USE_MOCK=1")
+        rec.sr.scenario.restart()
+        return {"ok": True}
+
     @app.get("/api/sr/story")
     async def sr_story(symbol: str, expiry: str | None = None, date: str | None = None):
         sym = symbol.upper()
@@ -244,6 +321,33 @@ def create_app(s: settings_mod.Settings | None = None, store=None) -> FastAPI:
         body = {"instrument": instrument, "tf": tf, **columnar(rows, bf), "more": len(rows) >= MAX_CANDLES}
         return immutable(body) if completed(to) else body
 
+    # ------------------------------------------------------------ compare chart (on demand, never stored)
+    compare = CompareService(rec)
+    app.state.compare = compare
+
+    @app.get("/api/compare/limits")
+    async def compare_limits():
+        return {"timeframes": list(COMPARE_TF), "sources": COMPARE_LIMITS, "max_bars": 5000, "status": compare.status()}
+
+    @app.get("/api/compare/candles")
+    async def compare_candles(instrument: str = Query(..., max_length=120), tf: str = "5m",
+                              frm: int = Query(..., alias="from"), to: int = Query(...)):
+        """OHLC for one compare series, fetched from Nubra historical / Binance klines (or the mock) on
+        demand, cached in memory for a short time. 422 with a reason when the interval / range is unsupported."""
+        try:
+            b = await compare.candles(instrument, tf, frm, to)
+        except KeyError:
+            raise HTTPException(404, f"unknown instrument {instrument}")
+        except Unsupported as e:
+            raise HTTPException(422, str(e))
+        except Exception as e:
+            log.warning("compare %s %s: %s", instrument, tf, e)
+            raise HTTPException(502, f"could not load {instrument}: {str(e)[:200]}")
+        cs = b["candles"]
+        return {**{k: v for k, v in b.items() if k != "candles"},
+                "t": [c["t"] for c in cs], "o": [c["o"] for c in cs], "h": [c["h"] for c in cs],
+                "l": [c["l"] for c in cs], "c": [c["c"] for c in cs], "v": [c.get("v") or 0 for c in cs]}
+
     @app.get("/api/depth/snapshot")
     async def depth_snapshot(instrument: str):
         inst = inst_or_404(instrument)
@@ -252,7 +356,9 @@ def create_app(s: settings_mod.Settings | None = None, store=None) -> FastAPI:
             b = rec.mock.book(instrument, int(time.time() * 1000))
         if b is None:
             raise HTTPException(404, "no depth received yet for this instrument")
-        return {**b, "levels": inst.depth_levels or 20, "max_levels": 20,
+        live_n, rec_n, _ = rec.live.policy(instrument)
+        return {**b, "levels": max(len(b["bids"]), len(b["asks"])), "max_levels": live_n or None,
+                "recorded_levels": rec_n or None,
                 "stats": depth_stats(b["bids"], b["asks"]), "cumulative": cumulative(b["bids"], b["asks"])}
 
     @app.get("/api/depth/history")

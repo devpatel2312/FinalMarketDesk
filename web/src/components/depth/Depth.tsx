@@ -1,3 +1,4 @@
+import { useVirtualizer } from "@tanstack/react-virtual";
 import { useEffect, useRef } from "react";
 import { barWidths, cumulative, heatmapGrid, type Level, scale } from "../../lib/depth";
 import { indian } from "../../lib/format";
@@ -5,10 +6,16 @@ import { indian } from "../../lib/format";
 const fmtP = (p: number, crypto: boolean) => (crypto ? p.toLocaleString("en-US", { maximumFractionDigits: 4 }) : indian(p, 2));
 const fmtQ = (q: number, crypto: boolean) => (crypto ? q.toLocaleString("en-US", { maximumFractionDigits: 4 }) : indian(q));
 
-export function Ladder({ bids, asks, crypto, levels }: { bids: Level[]; asks: Level[]; crypto: boolean; levels: number }) {
+const LADDER_ROW = 41;
+
+/** Order book ladder. Only the rows in view are drawn, so a full Binance book (thousands of levels per
+ *  side) scrolls as smoothly as a 20-level Nubra one. */
+export function Ladder({ bids, asks, crypto, levels, recorded }: { bids: Level[]; asks: Level[]; crypto: boolean; levels: number; recorded?: number | null }) {
   const n = Math.max(bids.length, asks.length, 1);
   const w = barWidths(bids, asks);
   const showOrders = !crypto;
+  const scrollRef = useRef<HTMLDivElement>(null);
+  const virt = useVirtualizer({ count: n, getScrollElement: () => scrollRef.current, estimateSize: () => LADDER_ROW, overscan: 12 });
   return (
     <div className="panel overflow-hidden" role="table" aria-label="Order book ladder">
       <div className="grid grid-cols-2 border-b border-line bg-raised text-[13px] font-semibold">
@@ -19,11 +26,14 @@ export function Ladder({ bids, asks, crypto, levels }: { bids: Level[]; asks: Le
           <span>Ask</span><span className="text-right">Qty</span>{showOrders && <span className="text-right">Orders</span>}
         </div>
       </div>
-      <div className="max-h-[min(70vh,1000px)] overflow-y-auto">
-        {Array.from({ length: n }, (_, i) => {
+      <div ref={scrollRef} className="max-h-[min(70vh,1000px)] overflow-y-auto" data-testid="depth-ladder">
+        <div style={{ height: virt.getTotalSize(), position: "relative" }}>
+        {virt.getVirtualItems().map((vi) => {
+          const i = vi.index;
           const b = bids[i], a = asks[i];
           return (
-            <div key={i} role="row" className="grid grid-cols-2 border-b border-line/60 text-[15px]">
+            <div key={i} role="row" className="absolute inset-x-0 grid grid-cols-2 border-b border-line/60 text-[15px]"
+              style={{ top: 0, height: LADDER_ROW, transform: `translateY(${vi.start}px)` }} data-testid="depth-row">
               <div className="relative px-3 py-2">
                 {b && <div aria-hidden className="absolute inset-y-0 right-0 bg-up/15" style={{ width: `${w.bids[i] * 100}%` }} />}
                 <div className={`num relative grid ${showOrders ? "grid-cols-3" : "grid-cols-2"}`}>
@@ -43,9 +53,12 @@ export function Ladder({ bids, asks, crypto, levels }: { bids: Level[]; asks: Le
             </div>
           );
         })}
+        </div>
       </div>
-      <div className="border-t border-line px-3 py-2 text-[12px] text-muted">
-        Showing {levels} levels per side{!crypto && " · 20 levels is the exchange (Nubra) maximum"}
+      <div className="border-t border-line px-3 py-2 text-[12px] text-muted" data-testid="depth-levels">
+        Showing {levels.toLocaleString("en-US")} levels per side ({bids.length.toLocaleString("en-US")} bids, {asks.length.toLocaleString("en-US")} asks)
+        {crypto ? " · the full Binance order book" : " · every level Nubra sends for this contract"}
+        {recorded ? ` · recorded: top ${recorded.toLocaleString("en-US")}${crypto ? " per side, once per second" : ""}` : ""}
       </div>
     </div>
   );

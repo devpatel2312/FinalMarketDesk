@@ -19,6 +19,7 @@ import time
 from ..auth import looks_like_auth_error
 from ..models import Event
 from ..universe import Shard
+from ..fields import map_payload
 from .base import GapTracker, GenerationGate, now_ms, to_ms
 
 log = logging.getLogger("nubra.feed")
@@ -57,8 +58,8 @@ class _ShardConn:
         inst = self.feed.by_symbol.get((str(ex).upper(), name)) or self.feed.by_symbol.get(("NSE", name))
         if inst is None:
             return
-        self._emit(inst.instrument_id, to_ms(d.timestamp), "snapshot",
-                   {"ltp": _px(d.index_value), "volume": d.volume, "prev_close": _px(d.prev_close)})
+        # every IndexDataWrapper field (fields.json sources['nubra.index']): ltp, high, low, volume, prev_close, ...
+        self._emit(inst.instrument_id, to_ms(d.timestamp), "snapshot", map_payload("nubra.index", d))
 
     def on_orderbook(self, d):
         inst = self.feed.by_ref.get(d.ref_id)
@@ -67,8 +68,7 @@ class _ShardConn:
         bids = [(_px(b.price), b.quantity, b.num_orders) for b in (d.bids or []) if b.price]
         asks = [(_px(a.price), a.quantity, a.num_orders) for a in (d.asks or []) if a.price]
         self._emit(inst.instrument_id, to_ms(d.timestamp), "depth",
-                   {"bids": bids, "asks": asks, "ltp": _px(d.last_traded_price), "ltq": d.last_traded_quantity,
-                    "volume": d.volume})
+                   {**map_payload("nubra.orderbook", d), "bids": bids, "asks": asks})
 
     def _option(self, o):
         inst = self.feed.by_ref.get(o.ref_id)
@@ -78,10 +78,8 @@ class _ShardConn:
         if self._last_chain.get(o.ref_id) == key:      # chain stream resends whole chains
             return
         self._last_chain[o.ref_id] = key
-        self._emit(inst.instrument_id, to_ms(o.timestamp), "greeks",
-                   {"ltp": _px(o.last_traded_price), "iv": iv_pct(o.iv), "delta": o.delta, "gamma": o.gamma,
-                    "theta": o.theta, "vega": o.vega, "oi": o.open_interest, "prev_oi": o.previous_open_interest,
-                    "volume": o.volume})
+        # every OptionData field (fields.json sources['nubra.option']), not only the ones the UI used to show
+        self._emit(inst.instrument_id, to_ms(o.timestamp), "greeks", map_payload("nubra.option", o))
 
     def on_greeks(self, o):
         self._option(o)
@@ -125,7 +123,7 @@ class _ShardConn:
             for k in range(0, len(s.greeks_ref_ids), 500):
                 self.sock.subscribe([str(r) for r in s.greeks_ref_ids[k:k + 500]], data_type="greeks")
         if s.orderbook_ref_ids:
-            self.sock.change_orderbook_depth(min(20, s.depth_levels))
+            self.sock.change_orderbook_depth(s.depth_levels)      # as deep as the universe asks (no fixed cap)
             for k in range(0, len(s.orderbook_ref_ids), 500):
                 self.sock.subscribe([str(r) for r in s.orderbook_ref_ids[k:k + 500]], data_type="orderbook")
         self.last_msg = time.time()

@@ -16,6 +16,8 @@ const Depth = lazy(() => import("./pages/Depth"));
 const History = lazy(() => import("./pages/History"));
 const Recorder = lazy(() => import("./pages/Recorder"));
 const Settings = lazy(() => import("./pages/Settings"));
+const DebugFutures = lazy(() => import("./pages/DebugFutures"));
+const Compare = lazy(() => import("./pages/Compare"));
 
 function AuthGate() {
   const [need, setNeed] = useState(false);
@@ -68,6 +70,8 @@ function App() {
             <Route path="/history" element={<History />} />
             <Route path="/recorder" element={<Recorder />} />
             <Route path="/settings" element={<Settings />} />
+            <Route path="/debug/futures" element={<DebugFutures />} />
+            <Route path="/compare" element={<Compare />} />
             <Route path="*" element={<DesktopPage />} />
           </Routes>
         </Suspense>
