@@ -1,3 +1,4 @@
+// Updated by Codex
 import { useWindowVirtualizer } from "@tanstack/react-virtual";
 import { memo, useEffect, useLayoutEffect, useMemo, useRef, useState } from "react";
 import { fmtPill } from "../../lib/analytics";
@@ -205,7 +206,8 @@ export function ChainTable({ chain, rows, columns, flash, flashSeq, onStrike, gr
               return (
                 <div key="spot" role="row" aria-label={`Spot ${spot}`} style={{ ...style, gridTemplateColumns: template }} className="relative grid items-center">
                   <div aria-hidden className="pointer-events-none absolute inset-x-0 top-1/2 h-[2px] -translate-y-1/2 bg-down" />
-                  <div className="relative flex items-center px-2" style={{ gridColumn: `1 / span ${Math.max(1, callDefs.length)}` }}>
+                  {callDefs.length > 1 && <div aria-hidden style={{ gridColumn: `1 / span ${callDefs.length - 1}` }} />}
+                  <div className="relative flex items-center justify-end px-1" style={{ gridColumn: callDefs.length }}>
                     <span className="rounded-full bg-down px-2 py-0.5 text-[11px] font-bold text-white">WTT {fmtPill(chain.analytics?.wtt)}</span>
                   </div>
                   <div style={strikeCol} className="sticky left-0 right-0 z-10 flex justify-center px-1.5">
@@ -213,9 +215,10 @@ export function ChainTable({ chain, rows, columns, flash, flashSeq, onStrike, gr
                       {chain.basis === "future" ? "FUT" : "SPOT"} {spot?.toFixed(2)}
                     </span>
                   </div>
-                  <div className="relative flex items-center justify-end px-2" style={{ gridColumn: `${nC + 2} / span ${Math.max(1, putDefs.length)}` }}>
+                  <div className="relative flex items-center px-1" style={{ gridColumn: callDefs.length + 2 }}>
                     <span className="rounded-full bg-down px-2 py-0.5 text-[11px] font-bold text-white">WTB {fmtPill(chain.analytics?.wtb)}</span>
                   </div>
+                  {putDefs.length > 1 && <div aria-hidden style={{ gridColumn: `${callDefs.length + 3} / span ${putDefs.length - 1}` }} />}
                 </div>
               );
             }

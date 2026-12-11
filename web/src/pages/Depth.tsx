@@ -1,7 +1,8 @@
+// Updated by Codex
 import { useQuery } from "@tanstack/react-query";
 import { useEffect, useRef, useState } from "react";
 import { useSearchParams } from "react-router-dom";
-import { DepthArea, Heatmap, Ladder } from "../components/depth/Depth";
+import { DepthArea, fmtFunds, fmtFundsCompact, Heatmap, Ladder } from "../components/depth/Depth";
 import { ErrorState, PageTitle, Skeleton, Stat } from "../components/ui";
 import { api, qs, usePollingInterval } from "../lib/api";
 import { depthStats, type Level } from "../lib/depth";
@@ -69,19 +70,22 @@ export default function DepthPage({ crypto = false }: { crypto?: boolean }) {
       </PageTitle>
       {snap.isLoading && !book ? <Skeleton rows={8} /> : snap.error && !book ? <ErrorState error={snap.error} onRetry={() => snap.refetch()} /> : book && st && (
         <>
-          <div className="mb-3 grid grid-cols-2 gap-3 md:grid-cols-5">
+          <div className="mb-2 grid grid-cols-2 gap-3 md:grid-cols-4 xl:grid-cols-7">
             <Stat label="Best bid" value={f(st.bestBid)} tone="up" />
             <Stat label="Best ask" value={f(st.bestAsk)} tone="down" />
             <Stat label="Spread" value={f(st.spread, 2)} sub={st.spreadBps !== null ? `${st.spreadBps.toFixed(2)} bps` : undefined} />
-            <Stat label="Imbalance" value={`${st.imbalancePct.toFixed(1)}%`} tone={st.imbalancePct >= 0 ? "up" : "down"} sub="bid vs ask displayed qty" />
+            <Stat label="Bid funds" value={fmtFundsCompact(st.bidNotional, crypto)} sub={`${fmtFunds(st.bidNotional, crypto)} notional`} tone="up" />
+            <Stat label="Ask funds" value={fmtFundsCompact(st.askNotional, crypto)} sub={`${fmtFunds(st.askNotional, crypto)} notional`} tone="down" />
+            <Stat label="Funds imbalance" value={`${st.notionalImbalancePct.toFixed(1)}%`} tone={st.notionalImbalancePct >= 0 ? "up" : "down"} sub="bid vs ask estimated value" />
             <Stat label="LTP" value={f(book.ltp)} />
           </div>
+          <p className="mb-3 text-[12px] text-muted">Estimated notional = displayed price × quantity. Derivative notional is exposure, not margin or cash required to trade.</p>
           <div className="grid gap-3 xl:grid-cols-[minmax(0,1fr)_minmax(0,1.2fr)]">
             <Ladder bids={book.bids} asks={book.asks} crypto={crypto} levels={Math.max(book.bids.length, book.asks.length)}
               recorded={snap.data?.recorded_levels} />
             <div className="space-y-3">
-              <div className="panel p-3"><h2 className="mb-2 text-[14px] font-semibold">Cumulative depth</h2><DepthArea bids={book.bids} asks={book.asks} crypto={crypto} /></div>
-              <div className="panel p-3"><h2 className="mb-2 text-[14px] font-semibold">Depth heatmap · last 10 minutes</h2>
+              <div className="panel p-3"><h2 className="mb-2 text-[14px] font-semibold">Cumulative profile · estimated funds by price</h2><DepthArea bids={book.bids} asks={book.asks} crypto={crypto} /></div>
+              <div className="panel p-3"><h2 className="mb-2 text-[14px] font-semibold">Funds heatmap · last 10 minutes</h2>
                 {hist.length ? <Heatmap snaps={hist} crypto={crypto} /> : <Skeleton className="h-[260px]" />}</div>
             </div>
           </div>

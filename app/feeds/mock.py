@@ -4,6 +4,7 @@ Every value is a deterministic function of (instrument, time), so the live strea
 History page and the Charts page all agree, and any past day can be "played back" offline.
 Mock rows are tagged env=MOCK and only ever go to the in-memory store.
 """
+# Updated by Codex
 from __future__ import annotations
 
 import asyncio
@@ -14,6 +15,7 @@ import zlib
 from datetime import date, datetime, timedelta, timezone
 
 from ..candles import TIMEFRAMES, bucket_start, tz_offset_ms
+from ..black_scholes import price_option
 from ..models import Event, Instrument, future_id, option_id
 from ..settings import IST
 
@@ -37,31 +39,6 @@ def smooth(key: str, t: float, period: float) -> float:
     f = s - i
     f = f * f * (3 - 2 * f)
     return hr(key, i) * (1 - f) + hr(key, i + 1) * f
-
-
-def ncdf(x):
-    return 0.5 * (1 + math.erf(x / math.sqrt(2)))
-
-
-def npdf(x):
-    return math.exp(-0.5 * x * x) / math.sqrt(2 * math.pi)
-
-
-def bs(S, K, T, sigma, ce: bool):
-    T = max(T, 1e-5)
-    sq = sigma * math.sqrt(T)
-    d1 = (math.log(S / K) + (R + 0.5 * sigma * sigma) * T) / sq
-    d2 = d1 - sq
-    disc = math.exp(-R * T)
-    if ce:
-        price = S * ncdf(d1) - K * disc * ncdf(d2)
-        delta = ncdf(d1)
-        theta = (-S * npdf(d1) * sigma / (2 * math.sqrt(T)) - R * K * disc * ncdf(d2)) / 365
-    else:
-        price = K * disc * ncdf(-d2) - S * ncdf(-d1)
-        delta = ncdf(d1) - 1
-        theta = (-S * npdf(d1) * sigma / (2 * math.sqrt(T)) + R * K * disc * ncdf(-d2)) / 365
-    return max(price, 0.05), delta, npdf(d1) / (S * sq), theta, S * npdf(d1) * math.sqrt(T) / 100
 
 
 def last_weekday(y, m, wd):
@@ -236,7 +213,12 @@ class MockMarket:
         skew = 1 + 16 * m * m - 0.35 * m                    # smile with a put-side skew
         iv = base_iv * skew * (1 + 0.06 * smooth(inst.underlying + "iv", t_ms / 1000, 1800))
         iv = max(iv, 0.05)
-        price, delta, gamma, theta, vega = bs(S, K, T, iv, ce)
+        greeks = price_option(S, K, T, iv, R, option_type="call" if ce else "put")
+        price = greeks["price"]
+        delta = greeks["delta"]
+        gamma = greeks["gamma"]
+        theta = greeks["theta_per_day"]
+        vega = greeks["vega_per_1pct"]
         moneyness = abs(m) / max(base_iv * math.sqrt(max(T, 1 / 365)), 1e-3)
         scale = 300 if inst.exchange == "BINANCE" else 4e6        # BTC/ETH options trade in single contracts
         oi_base = scale * math.exp(-0.5 * moneyness * moneyness) * (1.2 + hr("oi", inst.instrument_id))
