@@ -1,0 +1,38 @@
+# Market events for the smart expiry selector (docs/SPEC.md "SMART EXPIRY SELECTION").
+# event_bonus goes to the first expiry ON or AFTER `date` for every underlying the event applies to.
+#
+# EVERY DATE BELOW IS MARKED verify: true. They are best estimates written on 2026-12-12 from each
+# institution's usual calendar, NOT confirmed announcements. Check each one against the official
+# source, then set verify: false. The selector logs a warning for events still marked verify: true.
+#
+# Fields:
+#   date        YYYY-MM-DD (local date of the decision / release)
+#   name        free text, shown in the UI next to the expiry score
+#   market      india | crypto | all
+#   underlyings all, or a list (e.g. [RELIANCE]) for company events
+#   segments    all, or a list of INDEX | STOCK | COMMODITY | CRYPTO | METAL
+#   bonus       0..1 multiplier of w_evt (1 = full bonus)
+#   source      where to verify
+
+events:
+  # ------------------------------------------------------------------ India
+  - {date: 2027-02-01, name: "Union Budget 2027-28", market: india, underlyings: all, segments: [INDEX, STOCK], bonus: 1.0,
+     verify: true, source: "Ministry of Finance / PIB (Budget is normally 1 Feb)"}
+  - {date: 2027-02-05, name: "RBI MPC decision", market: india, underlyings: all, segments: [INDEX, STOCK], bonus: 0.6,
+     verify: true, source: "rbi.org.in - MPC meeting schedule for 2026-27"}
+  - {date: 2027-04-07, name: "RBI MPC decision", market: india, underlyings: all, segments: [INDEX, STOCK], bonus: 0.6,
+     verify: true, source: "rbi.org.in - MPC meeting schedule for 2027-28 (published ~March)"}
+  # State election results (early 2027: UP, Punjab, Uttarakhand, Goa, Manipur) - add once ECI announces:
+  # - {date: 2027-03-10, name: "State election results", market: india, underlyings: all, segments: [INDEX, STOCK], bonus: 0.8, verify: true, source: "eci.gov.in"}
+  # Company results for stock options - example format:
+  # - {date: 2027-01-16, name: "RELIANCE Q3 results", market: india, underlyings: [RELIANCE], bonus: 1.0, verify: true, source: "NSE corporate announcements"}
+
+  # ------------------------------------------------------------------ Crypto (US macro)
+  - {date: 2027-01-13, name: "US CPI (Dec)", market: crypto, underlyings: all, bonus: 0.5,
+     verify: true, source: "bls.gov/schedule/news_release/cpi.htm"}
+  - {date: 2027-01-27, name: "FOMC decision", market: crypto, underlyings: all, bonus: 0.8,
+     verify: true, source: "federalreserve.gov/monetarypolicy/fomccalendars.htm"}
+  - {date: 2027-02-10, name: "US CPI (Jan)", market: crypto, underlyings: all, bonus: 0.5,
+     verify: true, source: "bls.gov/schedule/news_release/cpi.htm"}
+  - {date: 2027-03-17, name: "FOMC decision", market: crypto, underlyings: all, bonus: 0.8,
+     verify: true, source: "federalreserve.gov/monetarypolicy/fomccalendars.htm"}

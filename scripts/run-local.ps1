@@ -29,7 +29,7 @@ if ($env:VIRTUAL_ENV) {
     exit 1
 }
 $py = "python"
-& $py -c "import uvicorn, fastapi, nubra_python_sdk, msgspec, orjson, zstandard, brotli, pyotp" 2>$null
+& $py -c "import uvicorn, fastapi, nubra_python_sdk, msgspec, orjson, zstandard, brotli, pyotp, numpy, scipy, yaml" 2>$null
 if ($LASTEXITCODE -ne 0) {
     Write-Host "Python packages missing. Installing with: python -m pip install -r requirements.txt" -ForegroundColor Yellow
     & $py -m pip install -r requirements.txt

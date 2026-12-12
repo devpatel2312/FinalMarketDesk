@@ -1,5 +1,6 @@
 import { useQuery } from "@tanstack/react-query";
 import { useMemo, useState } from "react";
+import { Link } from "react-router-dom";
 import { api, fetchInWorker, qs } from "../../lib/api";
 import { indian, signed } from "../../lib/format";
 import type { Chain } from "../../lib/types";
@@ -71,6 +72,8 @@ export function StrikePanel({ chain, strike, onClose, crypto }: { chain: Chain; 
   const greekRows = ["ltp", "oi", "iv", "delta", "gamma", "theta", "vega"];
   return (
     <Sheet open={strike !== null} onClose={onClose} title={`${chain.symbol} ${chain.expiry} · ${strike}`} wide>
+      <Link to={`${crypto ? "/crypto" : ""}/orderflow?s=${encodeURIComponent(chain.symbol)}&e=${encodeURIComponent(chain.expiry)}&k=${strike}`}
+        className="raised mb-3 inline-flex items-center gap-1.5 px-3 py-1.5 text-[13px] font-semibold text-accent">Show on order-flow chart →</Link>
       <div className="mb-4"><Segmented label="Side" value={side} onChange={setSide} options={[{ value: "ce", label: "Call (CE)" }, { value: "pe", label: "Put (PE)" }]} /></div>
       {!leg ? <div className="text-muted">No contract on this side.</div> : <>
         <div className="panel mb-4 p-2"><CandleChart instrument={leg.id} tf="1m" height={300} compact /></div>

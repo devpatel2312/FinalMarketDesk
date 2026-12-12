@@ -1,0 +1,679 @@
+{
+  "underlyings": [
+    "NIFTY:NSE",
+    "BANKNIFTY:NSE",
+    "SENSEX:BSE",
+    "RELIANCE:NSE",
+    "CRUDEOIL:MCX"
+  ],
+  "depth_levels": 20,
+  "depth_strikes_per_side": 5,
+  "depth_expiries": 2,
+  "newest_depth_ts_ist": "2026-12-11T23:54:59.997593+05:30",
+  "market_state": "MARKET_CLOSED",
+  "units": "prices/strikes in paise; timestamps epoch ns; qty/volume in units (not lots)",
+  "venue": "nubra",
+  "captured_at_ist": "2026-12-12T01:55:09.352148+05:30",
+  "files": [
+    {
+      "file": "instruments_NIFTY.json.gz",
+      "request": "SDK refdata (DF_REF_DATA), filtered"
+    },
+    {
+      "file": "price_NIFTY.json.gz",
+      "request": "GET optionchains/NIFTY/price"
+    },
+    {
+      "file": "chain_NIFTY_20261215.json.gz",
+      "request": "GET optionchains/NIFTY?&expiry=20261215"
+    },
+    {
+      "file": "depth_NIFTY_20261215_ce_2590000_1885099.json.gz",
+      "request": "GET orderbooks/1885099?levels=20"
+    },
+    {
+      "file": "depth_NIFTY_20261215_ce_2585000_1885097.json.gz",
+      "request": "GET orderbooks/1885097?levels=20"
+    },
+    {
+      "file": "depth_NIFTY_20261215_ce_2595000_1885101.json.gz",
+      "request": "GET orderbooks/1885101?levels=20"
+    },
+    {
+      "file": "depth_NIFTY_20261215_ce_2580000_1885095.json.gz",
+      "request": "GET orderbooks/1885095?levels=20"
+    },
+    {
+      "file": "depth_NIFTY_20261215_ce_2600000_1885103.json.gz",
+      "request": "GET orderbooks/1885103?levels=20"
+    },
+    {
+      "file": "depth_NIFTY_20261215_pe_2590000_1885100.json.gz",
+      "request": "GET orderbooks/1885100?levels=20"
+    },
+    {
+      "file": "depth_NIFTY_20261215_pe_2585000_1885098.json.gz",
+      "request": "GET orderbooks/1885098?levels=20"
+    },
+    {
+      "file": "depth_NIFTY_20261215_pe_2595000_1885102.json.gz",
+      "request": "GET orderbooks/1885102?levels=20"
+    },
+    {
+      "file": "depth_NIFTY_20261215_pe_2580000_1885096.json.gz",
+      "request": "GET orderbooks/1885096?levels=20"
+    },
+    {
+      "file": "depth_NIFTY_20261215_pe_2600000_1885104.json.gz",
+      "request": "GET orderbooks/1885104?levels=20"
+    },
+    {
+      "file": "chain_NIFTY_20261222.json.gz",
+      "request": "GET optionchains/NIFTY?&expiry=20261222"
+    },
+    {
+      "file": "depth_NIFTY_20261222_ce_2590000_1897103.json.gz",
+      "request": "GET orderbooks/1897103?levels=20"
+    },
+    {
+      "file": "depth_NIFTY_20261222_ce_2585000_1897101.json.gz",
+      "request": "GET orderbooks/1897101?levels=20"
+    },
+    {
+      "file": "depth_NIFTY_20261222_ce_2595000_1897105.json.gz",
+      "request": "GET orderbooks/1897105?levels=20"
+    },
+    {
+      "file": "depth_NIFTY_20261222_ce_2580000_1897099.json.gz",
+      "request": "GET orderbooks/1897099?levels=20"
+    },
+    {
+      "file": "depth_NIFTY_20261222_ce_2600000_1897107.json.gz",
+      "request": "GET orderbooks/1897107?levels=20"
+    },
+    {
+      "file": "depth_NIFTY_20261222_pe_2590000_1897104.json.gz",
+      "request": "GET orderbooks/1897104?levels=20"
+    },
+    {
+      "file": "depth_NIFTY_20261222_pe_2585000_1897102.json.gz",
+      "request": "GET orderbooks/1897102?levels=20"
+    },
+    {
+      "file": "depth_NIFTY_20261222_pe_2595000_1897106.json.gz",
+      "request": "GET orderbooks/1897106?levels=20"
+    },
+    {
+      "file": "depth_NIFTY_20261222_pe_2580000_1897100.json.gz",
+      "request": "GET orderbooks/1897100?levels=20"
+    },
+    {
+      "file": "depth_NIFTY_20261222_pe_2600000_1897108.json.gz",
+      "request": "GET orderbooks/1897108?levels=20"
+    },
+    {
+      "file": "chain_NIFTY_20261229.json.gz",
+      "request": "GET optionchains/NIFTY?&expiry=20261229"
+    },
+    {
+      "file": "chain_NIFTY_20270105.json.gz",
+      "request": "GET optionchains/NIFTY?&expiry=20270105"
+    },
+    {
+      "file": "chain_NIFTY_20270112.json.gz",
+      "request": "GET optionchains/NIFTY?&expiry=20270112"
+    },
+    {
+      "file": "chain_NIFTY_20270125.json.gz",
+      "request": "GET optionchains/NIFTY?&expiry=20270125"
+    },
+    {
+      "file": "chain_NIFTY_20270223.json.gz",
+      "request": "GET optionchains/NIFTY?&expiry=20270223"
+    },
+    {
+      "file": "chain_NIFTY_20270330.json.gz",
+      "request": "GET optionchains/NIFTY?&expiry=20270330"
+    },
+    {
+      "file": "chain_NIFTY_20270629.json.gz",
+      "request": "GET optionchains/NIFTY?&expiry=20270629"
+    },
+    {
+      "file": "chain_NIFTY_20270928.json.gz",
+      "request": "GET optionchains/NIFTY?&expiry=20270928"
+    },
+    {
+      "file": "chain_NIFTY_20271228.json.gz",
+      "request": "GET optionchains/NIFTY?&expiry=20271228"
+    },
+    {
+      "file": "chain_NIFTY_20280627.json.gz",
+      "request": "GET optionchains/NIFTY?&expiry=20280627"
+    },
+    {
+      "file": "chain_NIFTY_20281226.json.gz",
+      "request": "GET optionchains/NIFTY?&expiry=20281226"
+    },
+    {
+      "file": "chain_NIFTY_20290626.json.gz",
+      "request": "GET optionchains/NIFTY?&expiry=20290626"
+    },
+    {
+      "file": "chain_NIFTY_20291224.json.gz",
+      "request": "GET optionchains/NIFTY?&expiry=20291224"
+    },
+    {
+      "file": "chain_NIFTY_20300625.json.gz",
+      "request": "GET optionchains/NIFTY?&expiry=20300625"
+    },
+    {
+      "file": "chain_NIFTY_20301231.json.gz",
+      "request": "GET optionchains/NIFTY?&expiry=20301231"
+    },
+    {
+      "file": "chain_NIFTY_20310624.json.gz",
+      "request": "GET optionchains/NIFTY?&expiry=20310624"
+    },
+    {
+      "file": "candles_NIFTY_1m.json.gz",
+      "request": "POST charts/timeseries {\"exchange\": \"NSE\", \"type\": \"INDEX\", \"values\": [\"NIFTY\"], \"fields\": [\"open\", \"high\", \"low\", \"close\", \"cumulative_volume\"], \"startDate\": \"2026-12-06T20:24:33.000Z\", \"endDate\": \"2026-12-11T20:24:33.000Z\", \"interval\": \"1m\", \"intraDay\": false, \"realTime\": false}"
+    },
+    {
+      "file": "instruments_BANKNIFTY.json.gz",
+      "request": "SDK refdata (DF_REF_DATA), filtered"
+    },
+    {
+      "file": "price_BANKNIFTY.json.gz",
+      "request": "GET optionchains/BANKNIFTY/price"
+    },
+    {
+      "file": "chain_BANKNIFTY_20261229.json.gz",
+      "request": "GET optionchains/BANKNIFTY?&expiry=20261229"
+    },
+    {
+      "file": "depth_BANKNIFTY_20261229_ce_6460000_1747186.json.gz",
+      "request": "GET orderbooks/1747186?levels=20"
+    },
+    {
+      "file": "depth_BANKNIFTY_20261229_ce_6450000_1133912.json.gz",
+      "request": "GET orderbooks/1133912?levels=20"
+    },
+    {
+      "file": "depth_BANKNIFTY_20261229_ce_6470000_1747188.json.gz",
+      "request": "GET orderbooks/1747188?levels=20"
+    },
+    {
+      "file": "depth_BANKNIFTY_20261229_ce_6440000_1747184.json.gz",
+      "request": "GET orderbooks/1747184?levels=20"
+    },
+    {
+      "file": "depth_BANKNIFTY_20261229_ce_6480000_1747190.json.gz",
+      "request": "GET orderbooks/1747190?levels=20"
+    },
+    {
+      "file": "depth_BANKNIFTY_20261229_pe_6460000_1747187.json.gz",
+      "request": "GET orderbooks/1747187?levels=20"
+    },
+    {
+      "file": "depth_BANKNIFTY_20261229_pe_6450000_1133913.json.gz",
+      "request": "GET orderbooks/1133913?levels=20"
+    },
+    {
+      "file": "depth_BANKNIFTY_20261229_pe_6470000_1747189.json.gz",
+      "request": "GET orderbooks/1747189?levels=20"
+    },
+    {
+      "file": "depth_BANKNIFTY_20261229_pe_6440000_1747185.json.gz",
+      "request": "GET orderbooks/1747185?levels=20"
+    },
+    {
+      "file": "depth_BANKNIFTY_20261229_pe_6480000_1747191.json.gz",
+      "request": "GET orderbooks/1747191?levels=20"
+    },
+    {
+      "file": "chain_BANKNIFTY_20270125.json.gz",
+      "request": "GET optionchains/BANKNIFTY?&expiry=20270125"
+    },
+    {
+      "file": "depth_BANKNIFTY_20270125_ce_6460000_1805038.json.gz",
+      "request": "GET orderbooks/1805038?levels=20"
+    },
+    {
+      "file": "depth_BANKNIFTY_20270125_ce_6450000_1805036.json.gz",
+      "request": "GET orderbooks/1805036?levels=20"
+    },
+    {
+      "file": "depth_BANKNIFTY_20270125_ce_6470000_1805040.json.gz",
+      "request": "GET orderbooks/1805040?levels=20"
+    },
+    {
+      "file": "depth_BANKNIFTY_20270125_ce_6440000_1805034.json.gz",
+      "request": "GET orderbooks/1805034?levels=20"
+    },
+    {
+      "file": "depth_BANKNIFTY_20270125_ce_6480000_1805042.json.gz",
+      "request": "GET orderbooks/1805042?levels=20"
+    },
+    {
+      "file": "depth_BANKNIFTY_20270125_pe_6460000_1805039.json.gz",
+      "request": "GET orderbooks/1805039?levels=20"
+    },
+    {
+      "file": "depth_BANKNIFTY_20270125_pe_6450000_1805037.json.gz",
+      "request": "GET orderbooks/1805037?levels=20"
+    },
+    {
+      "file": "depth_BANKNIFTY_20270125_pe_6470000_1805041.json.gz",
+      "request": "GET orderbooks/1805041?levels=20"
+    },
+    {
+      "file": "depth_BANKNIFTY_20270125_pe_6440000_1805035.json.gz",
+      "request": "GET orderbooks/1805035?levels=20"
+    },
+    {
+      "file": "depth_BANKNIFTY_20270125_pe_6480000_1805043.json.gz",
+      "request": "GET orderbooks/1805043?levels=20"
+    },
+    {
+      "file": "chain_BANKNIFTY_20270223.json.gz",
+      "request": "GET optionchains/BANKNIFTY?&expiry=20270223"
+    },
+    {
+      "file": "chain_BANKNIFTY_20270330.json.gz",
+      "request": "GET optionchains/BANKNIFTY?&expiry=20270330"
+    },
+    {
+      "file": "chain_BANKNIFTY_20270629.json.gz",
+      "request": "GET optionchains/BANKNIFTY?&expiry=20270629"
+    },
+    {
+      "file": "chain_BANKNIFTY_20270928.json.gz",
+      "request": "GET optionchains/BANKNIFTY?&expiry=20270928"
+    },
+    {
+      "file": "candles_BANKNIFTY_1m.json.gz",
+      "request": "POST charts/timeseries {\"exchange\": \"NSE\", \"type\": \"INDEX\", \"values\": [\"BANKNIFTY\"], \"fields\": [\"open\", \"high\", \"low\", \"close\", \"cumulative_volume\"], \"startDate\": \"2026-12-06T20:24:42.000Z\", \"endDate\": \"2026-12-11T20:24:42.000Z\", \"interval\": \"1m\", \"intraDay\": false, \"realTime\": false}"
+    },
+    {
+      "file": "instruments_SENSEX.json.gz",
+      "request": "SDK refdata (DF_REF_DATA), filtered"
+    },
+    {
+      "file": "price_SENSEX.json.gz",
+      "request": "GET optionchains/SENSEX/price"
+    },
+    {
+      "file": "chain_SENSEX_20261217.json.gz",
+      "request": "GET optionchains/SENSEX?exchange=BSE&expiry=20261217"
+    },
+    {
+      "file": "depth_SENSEX_20261217_ce_8460000_1880569.json.gz",
+      "request": "GET orderbooks/1880569?levels=20"
+    },
+    {
+      "file": "depth_SENSEX_20261217_ce_8450000_1880568.json.gz",
+      "request": "GET orderbooks/1880568?levels=20"
+    },
+    {
+      "file": "depth_SENSEX_20261217_ce_8470000_1880570.json.gz",
+      "request": "GET orderbooks/1880570?levels=20"
+    },
+    {
+      "file": "depth_SENSEX_20261217_ce_8440000_1880567.json.gz",
+      "request": "GET orderbooks/1880567?levels=20"
+    },
+    {
+      "file": "depth_SENSEX_20261217_ce_8480000_1880571.json.gz",
+      "request": "GET orderbooks/1880571?levels=20"
+    },
+    {
+      "file": "depth_SENSEX_20261217_pe_8460000_1880589.json.gz",
+      "request": "GET orderbooks/1880589?levels=20"
+    },
+    {
+      "file": "depth_SENSEX_20261217_pe_8450000_1880588.json.gz",
+      "request": "GET orderbooks/1880588?levels=20"
+    },
+    {
+      "file": "depth_SENSEX_20261217_pe_8470000_1880590.json.gz",
+      "request": "GET orderbooks/1880590?levels=20"
+    },
+    {
+      "file": "depth_SENSEX_20261217_pe_8440000_1880587.json.gz",
+      "request": "GET orderbooks/1880587?levels=20"
+    },
+    {
+      "file": "depth_SENSEX_20261217_pe_8480000_1880591.json.gz",
+      "request": "GET orderbooks/1880591?levels=20"
+    },
+    {
+      "file": "chain_SENSEX_20261224.json.gz",
+      "request": "GET optionchains/SENSEX?exchange=BSE&expiry=20261224"
+    },
+    {
+      "file": "depth_SENSEX_20261224_ce_8460000_1880770.json.gz",
+      "request": "GET orderbooks/1880770?levels=20"
+    },
+    {
+      "file": "depth_SENSEX_20261224_ce_8450000_1880769.json.gz",
+      "request": "GET orderbooks/1880769?levels=20"
+    },
+    {
+      "file": "depth_SENSEX_20261224_ce_8470000_1880771.json.gz",
+      "request": "GET orderbooks/1880771?levels=20"
+    },
+    {
+      "file": "depth_SENSEX_20261224_ce_8440000_1880768.json.gz",
+      "request": "GET orderbooks/1880768?levels=20"
+    },
+    {
+      "file": "depth_SENSEX_20261224_ce_8480000_1880772.json.gz",
+      "request": "GET orderbooks/1880772?levels=20"
+    },
+    {
+      "file": "depth_SENSEX_20261224_pe_8460000_1880911.json.gz",
+      "request": "GET orderbooks/1880911?levels=20"
+    },
+    {
+      "file": "depth_SENSEX_20261224_pe_8450000_1880910.json.gz",
+      "request": "GET orderbooks/1880910?levels=20"
+    },
+    {
+      "file": "depth_SENSEX_20261224_pe_8470000_1880912.json.gz",
+      "request": "GET orderbooks/1880912?levels=20"
+    },
+    {
+      "file": "depth_SENSEX_20261224_pe_8440000_1880909.json.gz",
+      "request": "GET orderbooks/1880909?levels=20"
+    },
+    {
+      "file": "depth_SENSEX_20261224_pe_8480000_1880913.json.gz",
+      "request": "GET orderbooks/1880913?levels=20"
+    },
+    {
+      "file": "chain_SENSEX_20261231.json.gz",
+      "request": "GET optionchains/SENSEX?exchange=BSE&expiry=20261231"
+    },
+    {
+      "file": "chain_SENSEX_20270107.json.gz",
+      "request": "GET optionchains/SENSEX?exchange=BSE&expiry=20270107"
+    },
+    {
+      "file": "chain_SENSEX_20270114.json.gz",
+      "request": "GET optionchains/SENSEX?exchange=BSE&expiry=20270114"
+    },
+    {
+      "file": "chain_SENSEX_20270121.json.gz",
+      "request": "GET optionchains/SENSEX?exchange=BSE&expiry=20270121"
+    },
+    {
+      "file": "chain_SENSEX_20270128.json.gz",
+      "request": "GET optionchains/SENSEX?exchange=BSE&expiry=20270128"
+    },
+    {
+      "file": "chain_SENSEX_20270225.json.gz",
+      "request": "GET optionchains/SENSEX?exchange=BSE&expiry=20270225"
+    },
+    {
+      "file": "chain_SENSEX_20270325.json.gz",
+      "request": "GET optionchains/SENSEX?exchange=BSE&expiry=20270325"
+    },
+    {
+      "file": "chain_SENSEX_20270624.json.gz",
+      "request": "GET optionchains/SENSEX?exchange=BSE&expiry=20270624"
+    },
+    {
+      "file": "chain_SENSEX_20270930.json.gz",
+      "request": "GET optionchains/SENSEX?exchange=BSE&expiry=20270930"
+    },
+    {
+      "file": "chain_SENSEX_20271230.json.gz",
+      "request": "GET optionchains/SENSEX?exchange=BSE&expiry=20271230"
+    },
+    {
+      "file": "chain_SENSEX_20280629.json.gz",
+      "request": "GET optionchains/SENSEX?exchange=BSE&expiry=20280629"
+    },
+    {
+      "file": "chain_SENSEX_20281228.json.gz",
+      "request": "GET optionchains/SENSEX?exchange=BSE&expiry=20281228"
+    },
+    {
+      "file": "chain_SENSEX_20290628.json.gz",
+      "request": "GET optionchains/SENSEX?exchange=BSE&expiry=20290628"
+    },
+    {
+      "file": "chain_SENSEX_20291227.json.gz",
+      "request": "GET optionchains/SENSEX?exchange=BSE&expiry=20291227"
+    },
+    {
+      "file": "chain_SENSEX_20300627.json.gz",
+      "request": "GET optionchains/SENSEX?exchange=BSE&expiry=20300627"
+    },
+    {
+      "file": "chain_SENSEX_20301226.json.gz",
+      "request": "GET optionchains/SENSEX?exchange=BSE&expiry=20301226"
+    },
+    {
+      "file": "chain_SENSEX_20310626.json.gz",
+      "request": "GET optionchains/SENSEX?exchange=BSE&expiry=20310626"
+    },
+    {
+      "file": "candles_SENSEX_1m.json.gz",
+      "request": "POST charts/timeseries {\"exchange\": \"BSE\", \"type\": \"INDEX\", \"values\": [\"SENSEX\"], \"fields\": [\"open\", \"high\", \"low\", \"close\", \"cumulative_volume\"], \"startDate\": \"2026-12-06T20:24:54.000Z\", \"endDate\": \"2026-12-11T20:24:54.000Z\", \"interval\": \"1m\", \"intraDay\": false, \"realTime\": false}"
+    },
+    {
+      "file": "instruments_RELIANCE.json.gz",
+      "request": "SDK refdata (DF_REF_DATA), filtered"
+    },
+    {
+      "file": "price_RELIANCE.json.gz",
+      "request": "GET optionchains/RELIANCE/price"
+    },
+    {
+      "file": "chain_RELIANCE_20261229.json.gz",
+      "request": "GET optionchains/RELIANCE?&expiry=20261229"
+    },
+    {
+      "file": "depth_RELIANCE_20261229_ce_128000_1774525.json.gz",
+      "request": "GET orderbooks/1774525?levels=20"
+    },
+    {
+      "file": "depth_RELIANCE_20261229_ce_127000_1828712.json.gz",
+      "request": "GET orderbooks/1828712?levels=20"
+    },
+    {
+      "file": "depth_RELIANCE_20261229_ce_129000_1828714.json.gz",
+      "request": "GET orderbooks/1828714?levels=20"
+    },
+    {
+      "file": "depth_RELIANCE_20261229_ce_126000_1774523.json.gz",
+      "request": "GET orderbooks/1774523?levels=20"
+    },
+    {
+      "file": "depth_RELIANCE_20261229_ce_130000_1774527.json.gz",
+      "request": "GET orderbooks/1774527?levels=20"
+    },
+    {
+      "file": "depth_RELIANCE_20261229_pe_128000_1774526.json.gz",
+      "request": "GET orderbooks/1774526?levels=20"
+    },
+    {
+      "file": "depth_RELIANCE_20261229_pe_127000_1828713.json.gz",
+      "request": "GET orderbooks/1828713?levels=20"
+    },
+    {
+      "file": "depth_RELIANCE_20261229_pe_129000_1828715.json.gz",
+      "request": "GET orderbooks/1828715?levels=20"
+    },
+    {
+      "file": "depth_RELIANCE_20261229_pe_126000_1774524.json.gz",
+      "request": "GET orderbooks/1774524?levels=20"
+    },
+    {
+      "file": "depth_RELIANCE_20261229_pe_130000_1774528.json.gz",
+      "request": "GET orderbooks/1774528?levels=20"
+    },
+    {
+      "file": "chain_RELIANCE_20270125.json.gz",
+      "request": "GET optionchains/RELIANCE?&expiry=20270125"
+    },
+    {
+      "file": "depth_RELIANCE_20270125_ce_128000_1828806.json.gz",
+      "request": "GET orderbooks/1828806?levels=20"
+    },
+    {
+      "file": "depth_RELIANCE_20270125_ce_127000_1933044.json.gz",
+      "request": "GET orderbooks/1933044?levels=20"
+    },
+    {
+      "file": "depth_RELIANCE_20270125_ce_129000_1933046.json.gz",
+      "request": "GET orderbooks/1933046?levels=20"
+    },
+    {
+      "file": "depth_RELIANCE_20270125_ce_126000_1828804.json.gz",
+      "request": "GET orderbooks/1828804?levels=20"
+    },
+    {
+      "file": "depth_RELIANCE_20270125_ce_130000_1828808.json.gz",
+      "request": "GET orderbooks/1828808?levels=20"
+    },
+    {
+      "file": "depth_RELIANCE_20270125_pe_128000_1828807.json.gz",
+      "request": "GET orderbooks/1828807?levels=20"
+    },
+    {
+      "file": "depth_RELIANCE_20270125_pe_127000_1933045.json.gz",
+      "request": "GET orderbooks/1933045?levels=20"
+    },
+    {
+      "file": "depth_RELIANCE_20270125_pe_129000_1933047.json.gz",
+      "request": "GET orderbooks/1933047?levels=20"
+    },
+    {
+      "file": "depth_RELIANCE_20270125_pe_126000_1828805.json.gz",
+      "request": "GET orderbooks/1828805?levels=20"
+    },
+    {
+      "file": "depth_RELIANCE_20270125_pe_130000_1828809.json.gz",
+      "request": "GET orderbooks/1828809?levels=20"
+    },
+    {
+      "file": "chain_RELIANCE_20270223.json.gz",
+      "request": "GET optionchains/RELIANCE?&expiry=20270223"
+    },
+    {
+      "file": "candles_RELIANCE_1m.json.gz",
+      "request": "POST charts/timeseries {\"exchange\": \"NSE\", \"type\": \"STOCK\", \"values\": [\"RELIANCE\"], \"fields\": [\"open\", \"high\", \"low\", \"close\", \"cumulative_volume\"], \"startDate\": \"2026-12-06T20:25:01.000Z\", \"endDate\": \"2026-12-11T20:25:01.000Z\", \"interval\": \"1m\", \"intraDay\": false, \"realTime\": false}"
+    },
+    {
+      "file": "instruments_CRUDEOIL.json.gz",
+      "request": "SDK refdata (DF_REF_DATA), filtered"
+    },
+    {
+      "file": "chain_CRUDEOIL_20261216.json.gz",
+      "request": "GET optionchains/CRUDEOIL?exchange=MCX&expiry=20261216"
+    },
+    {
+      "file": "depth_CRUDEOIL_20261216_ce_715000_1734094.json.gz",
+      "request": "GET orderbooks/1734094?levels=20"
+    },
+    {
+      "file": "depth_CRUDEOIL_20261216_ce_710000_1734093.json.gz",
+      "request": "GET orderbooks/1734093?levels=20"
+    },
+    {
+      "file": "depth_CRUDEOIL_20261216_ce_720000_1734095.json.gz",
+      "request": "GET orderbooks/1734095?levels=20"
+    },
+    {
+      "file": "depth_CRUDEOIL_20261216_ce_705000_1734092.json.gz",
+      "request": "GET orderbooks/1734092?levels=20"
+    },
+    {
+      "file": "depth_CRUDEOIL_20261216_ce_725000_1734096.json.gz",
+      "request": "GET orderbooks/1734096?levels=20"
+    },
+    {
+      "file": "depth_CRUDEOIL_20261216_pe_715000_1733944.json.gz",
+      "request": "GET orderbooks/1733944?levels=20"
+    },
+    {
+      "file": "depth_CRUDEOIL_20261216_pe_710000_1733943.json.gz",
+      "request": "GET orderbooks/1733943?levels=20"
+    },
+    {
+      "file": "depth_CRUDEOIL_20261216_pe_720000_1733945.json.gz",
+      "request": "GET orderbooks/1733945?levels=20"
+    },
+    {
+      "file": "depth_CRUDEOIL_20261216_pe_705000_1733942.json.gz",
+      "request": "GET orderbooks/1733942?levels=20"
+    },
+    {
+      "file": "depth_CRUDEOIL_20261216_pe_725000_1733946.json.gz",
+      "request": "GET orderbooks/1733946?levels=20"
+    },
+    {
+      "file": "chain_CRUDEOIL_20270115.json.gz",
+      "request": "GET optionchains/CRUDEOIL?exchange=MCX&expiry=20270115"
+    },
+    {
+      "file": "depth_CRUDEOIL_20270115_ce_710000_1796763.json.gz",
+      "request": "GET orderbooks/1796763?levels=20"
+    },
+    {
+      "file": "depth_CRUDEOIL_20270115_ce_700000_1796761.json.gz",
+      "request": "GET orderbooks/1796761?levels=20"
+    },
+    {
+      "file": "depth_CRUDEOIL_20270115_ce_720000_1796765.json.gz",
+      "request": "GET orderbooks/1796765?levels=20"
+    },
+    {
+      "file": "depth_CRUDEOIL_20270115_ce_730000_1796767.json.gz",
+      "request": "GET orderbooks/1796767?levels=20"
+    },
+    {
+      "file": "depth_CRUDEOIL_20270115_ce_735000_1796768.json.gz",
+      "request": "GET orderbooks/1796768?levels=20"
+    },
+    {
+      "file": "depth_CRUDEOIL_20270115_pe_700000_1796609.json.gz",
+      "request": "GET orderbooks/1796609?levels=20"
+    },
+    {
+      "file": "depth_CRUDEOIL_20270115_pe_720000_1796613.json.gz",
+      "request": "GET orderbooks/1796613?levels=20"
+    },
+    {
+      "file": "depth_CRUDEOIL_20270115_pe_695000_1796608.json.gz",
+      "request": "GET orderbooks/1796608?levels=20"
+    },
+    {
+      "file": "depth_CRUDEOIL_20270115_pe_725000_1796614.json.gz",
+      "request": "GET orderbooks/1796614?levels=20"
+    },
+    {
+      "file": "depth_CRUDEOIL_20270115_pe_690000_1796607.json.gz",
+      "request": "GET orderbooks/1796607?levels=20"
+    },
+    {
+      "file": "chain_CRUDEOIL_20270217.json.gz",
+      "request": "GET optionchains/CRUDEOIL?exchange=MCX&expiry=20270217"
+    },
+    {
+      "file": "hist1s_NIFTY_index.json.gz",
+      "request": "POST charts/timeseries {\"exchange\": \"NSE\", \"type\": \"INDEX\", \"values\": [\"NIFTY\"], \"fields\": [\"close\"], \"startDate\": \"2026-12-11T05:00:00.000Z\", \"endDate\": \"2026-12-11T05:20:00.000Z\", \"interval\": \"1s\", \"intraDay\": false, \"realTime\": false}"
+    },
+    {
+      "file": "hist1s_NIFTY26D1525900CE.json.gz",
+      "request": "POST charts/timeseries {\"exchange\": \"NSE\", \"type\": \"OPT\", \"values\": [\"NIFTY26D1525900CE\"], \"fields\": [\"close\", \"l1bid\", \"l1ask\", \"tick_volume\", \"iv_mid\", \"delta\", \"cumulative_volume\"], \"startDate\": \"2026-12-11T05:00:00.000Z\", \"endDate\": \"2026-12-11T05:20:00.000Z\", \"interval\": \"1s\", \"intraDay\": false, \"realTime\": false}"
+    },
+    {
+      "file": "hist1s_NIFTY26D1525900PE.json.gz",
+      "request": "POST charts/timeseries {\"exchange\": \"NSE\", \"type\": \"OPT\", \"values\": [\"NIFTY26D1525900PE\"], \"fields\": [\"close\", \"l1bid\", \"l1ask\", \"tick_volume\", \"iv_mid\", \"delta\", \"cumulative_volume\"], \"startDate\": \"2026-12-11T05:00:00.000Z\", \"endDate\": \"2026-12-11T05:20:00.000Z\", \"interval\": \"1s\", \"intraDay\": false, \"realTime\": false}"
+    }
+  ]
+}

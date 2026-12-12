@@ -7,6 +7,12 @@ import pytest
 sys.path.insert(0, str(Path(__file__).resolve().parent.parent))
 
 
+@pytest.fixture(autouse=True)
+def _no_live_orderflow(monkeypatch):
+    """App tests must not open live Nubra/Binance connections for the order-flow chart."""
+    monkeypatch.setenv("ORDERFLOW_MARKETS", "")
+
+
 @pytest.fixture
 def mock_settings(tmp_path, monkeypatch):
     monkeypatch.setenv("DATA_DIR", str(tmp_path))

@@ -1,0 +1,233 @@
+"""Footprint: executed delta-weighted volume per candle per price bucket, split by index direction
+(docs/SPEC.md "FOOTPRINT", "TRADE / CONSUMPTION DETECTION", "CANDLE PROFILE" §3).
+
+Per cell: bearish (sell-aggressor as seen by the index - CE bid / PE ask traded, RED, left column) and
+bullish (CE ask / PE bid traded, GREEN, right) quantity x |delta| (lots x |delta| by default), the raw
+quantity, trade count, the 50/50-split share, consumed ask/bid order counts, cancelled quantity, the CE vs
+PE split and the top contributing options (expiry / strike / type) for the tooltip.
+
+Cells are kept per expiry as well as combined, so the expiry filter applies to the footprint exactly as it
+does to the ladder and the candle profile (`CandleFlow.view(expiries)`). Candles we never captured are
+reported as "no_orderflow".
+"""
+from __future__ import annotations
+
+from dataclasses import dataclass, field
+from datetime import datetime, timezone
+from zoneinfo import ZoneInfo
+
+from .candles import bucket_start
+
+CAPTURED, NO_ORDERFLOW, APPROX = "captured", "no_orderflow", "approx"
+TOP_CONTRIB = 5
+
+
+@dataclass(slots=True)
+class Cell:
+    bear_dq: float = 0.0
+    bull_dq: float = 0.0
+    bear_qty: float = 0.0
+    bull_qty: float = 0.0
+    trades: int = 0
+    unknown_dq: float = 0.0          # part of bear/bull that came from a 50/50 split (flagged)
+    ask_orders_consumed: float = 0.0
+    bid_orders_consumed: float = 0.0
+    cancelled_qty: float = 0.0
+    cancelled_dq: float = 0.0
+    ce_bull: float = 0.0             # CE vs PE split of bull / bear dq
+    ce_bear: float = 0.0
+    pe_bull: float = 0.0
+    pe_bear: float = 0.0
+    contrib: dict = field(default_factory=dict)   # "YYYY-MM-DD strike CE|PE" -> dq
+
+    @property
+    def total(self) -> float:
+        return self.bear_dq + self.bull_dq
+
+    def merge(self, o: "Cell") -> None:
+        for f in ("bear_dq", "bull_dq", "bear_qty", "bull_qty", "trades", "unknown_dq", "ask_orders_consumed",
+                  "bid_orders_consumed", "cancelled_qty", "cancelled_dq", "ce_bull", "ce_bear", "pe_bull", "pe_bear"):
+            setattr(self, f, getattr(self, f) + getattr(o, f))
+        for k, v in o.contrib.items():
+            self.contrib[k] = self.contrib.get(k, 0.0) + v
+
+    def imbalance(self, ratio: float, min_dq: float = 0.0) -> str | None:
+        """'bull' / 'bear' when one side is >= ratio x the other (and above min_dq)."""
+        if self.bull_dq > min_dq and self.bull_dq >= ratio * self.bear_dq and self.bull_dq > 0:
+            return "bull"
+        if self.bear_dq > min_dq and self.bear_dq >= ratio * self.bull_dq and self.bear_dq > 0:
+            return "bear"
+        return None
+
+    def to_dict(self, ratio: float, min_dq: float = 0.0) -> dict:
+        top = sorted(self.contrib.items(), key=lambda kv: -kv[1])[:TOP_CONTRIB]
+        return {"bear": round(self.bear_dq, 3), "bull": round(self.bull_dq, 3), "bear_qty": self.bear_qty,
+                "bull_qty": self.bull_qty, "trades": self.trades, "unknown": round(self.unknown_dq, 3),
+                "ask_orders": round(self.ask_orders_consumed, 2), "bid_orders": round(self.bid_orders_consumed, 2),
+                "cancel_qty": self.cancelled_qty, "cancel_dq": round(self.cancelled_dq, 3),
+                "ce": {"bull": round(self.ce_bull, 3), "bear": round(self.ce_bear, 3)},
+                "pe": {"bull": round(self.pe_bull, 3), "bear": round(self.pe_bear, 3)},
+                "top": [[k, round(v, 3)] for k, v in top],
+                "imb": self.imbalance(ratio, min_dq)}
+
+
+@dataclass
+class CandleFlow:
+    ts_ms: int
+    tf: str
+    cells: dict[float, Cell] = field(default_factory=dict)            # all expiries
+    by_exp: dict[str, dict[float, Cell]] = field(default_factory=dict)  # expiry (ISO) -> cells
+    open: float | None = None
+    high: float | None = None
+    low: float | None = None
+    close: float | None = None
+    status: str = CAPTURED
+    filtered: bool = True             # False when per-expiry cells are unknown (older cached approx data)
+
+    def cell(self, px: float, expiry: str | None = None) -> Cell:
+        c = self.cells.get(px)
+        if c is None:
+            c = self.cells[px] = Cell()
+        return c
+
+    def exp_cell(self, px: float, expiry: str) -> Cell:
+        d = self.by_exp.setdefault(expiry, {})
+        c = d.get(px)
+        if c is None:
+            c = d[px] = Cell()
+        return c
+
+    def tick(self, px: float) -> None:
+        if self.open is None:
+            self.open = self.high = self.low = px
+        self.high, self.low, self.close = max(self.high, px), min(self.low, px), px
+
+    def view(self, expiries=None) -> "CandleFlow":
+        """This candle restricted to the given expiries (dates or ISO strings); itself when None."""
+        if not expiries:
+            return self
+        want = {e if isinstance(e, str) else e.isoformat() for e in expiries}
+        if not self.by_exp and self.cells:            # no per-expiry data recorded: cannot filter
+            v = CandleFlow(self.ts_ms, self.tf, self.cells, {}, self.open, self.high, self.low, self.close, self.status)
+            v.filtered = False
+            return v
+        cells: dict[float, Cell] = {}
+        for e, d in self.by_exp.items():
+            if e not in want:
+                continue
+            for px, c in d.items():
+                cells.setdefault(px, Cell()).merge(c)
+        return CandleFlow(self.ts_ms, self.tf, cells, {}, self.open, self.high, self.low, self.close, self.status)
+
+    @property
+    def volume(self) -> float:
+        return sum(c.total for c in self.cells.values())
+
+    @property
+    def delta(self) -> float:
+        return sum(c.bull_dq - c.bear_dq for c in self.cells.values())
+
+    @property
+    def poc(self) -> float | None:
+        traded = [(c.total, px) for px, c in self.cells.items() if c.total > 0]
+        return max(traded)[1] if traded else None
+
+    def to_dict(self, ratio: float, min_dq: float = 0.0) -> dict:
+        d = {"t": self.ts_ms, "tf": self.tf, "status": self.status,
+             "o": self.open, "h": self.high, "l": self.low, "c": self.close,
+             "volume": round(self.volume, 3), "delta": round(self.delta, 3), "poc": self.poc,
+             "cells": {str(px): c.to_dict(ratio, min_dq) for px, c in sorted(self.cells.items())}}
+        if not self.filtered:
+            d["expiry_filter"] = "unavailable"
+        return d
+
+
+class FootprintStore:
+    """Footprint candles for one underlying, every configured timeframe at once."""
+
+    def __init__(self, timeframes: list[str], imbalance_ratio: float, imbalance_min_dq: float = 0.0,
+                 session_tz: str = "Asia/Kolkata"):
+        self.tfs = list(timeframes)
+        self.ratio, self.min_dq = imbalance_ratio, imbalance_min_dq
+        self.candles: dict[str, dict[int, CandleFlow]] = {tf: {} for tf in self.tfs}
+        self.tz = ZoneInfo(session_tz)
+        self.session_delta: dict[str, float] = {}       # session date (local) -> net aggressor delta
+        self.dirty: set[tuple[str, int]] = set()          # (tf, candle ts) changed since last take_dirty()
+
+    def _candles(self, ts_ms: int):
+        for tf in self.tfs:
+            b = bucket_start(ts_ms, tf)
+            c = self.candles[tf].get(b)
+            if c is None:
+                c = self.candles[tf][b] = CandleFlow(b, tf)
+            self.dirty.add((tf, b))
+            yield c
+
+    def session_key(self, ts_ms: int) -> str:
+        return datetime.fromtimestamp(ts_ms / 1000, timezone.utc).astimezone(self.tz).date().isoformat()
+
+    # ---------------------------------------------------------------------------------- writes
+    @staticmethod
+    def _add(cell: Cell, direction: int, dq: float, qty: float, ask_orders: float, bid_orders: float,
+             opt: str | None, contrib: str | None) -> None:
+        if direction > 0:
+            cell.bull_dq += dq; cell.bull_qty += qty
+        elif direction < 0:
+            cell.bear_dq += dq; cell.bear_qty += qty
+        else:
+            cell.bull_dq += dq / 2; cell.bear_dq += dq / 2
+            cell.bull_qty += qty / 2; cell.bear_qty += qty / 2
+            cell.unknown_dq += dq
+        bull = dq if direction > 0 else dq / 2 if direction == 0 else 0.0
+        bear = dq if direction < 0 else dq / 2 if direction == 0 else 0.0
+        if opt == "CE":
+            cell.ce_bull += bull; cell.ce_bear += bear
+        elif opt == "PE":
+            cell.pe_bull += bull; cell.pe_bear += bear
+        if contrib:
+            cell.contrib[contrib] = cell.contrib.get(contrib, 0.0) + dq
+        cell.trades += 1
+        cell.ask_orders_consumed += ask_orders
+        cell.bid_orders_consumed += bid_orders
+
+    def on_price(self, ts_ms: int, px: float) -> None:
+        for c in self._candles(ts_ms):
+            c.tick(px)
+
+    def add_trade(self, ts_ms: int, bucket_px: float, direction: int, dq: float, qty: float,
+                  ask_orders: float = 0.0, bid_orders: float = 0.0, expiry: str | None = None,
+                  opt: str | None = None, contrib: str | None = None) -> None:
+        """direction +1 bullish, -1 bearish, 0 unknown (split 50/50 between both columns, flagged)."""
+        for c in self._candles(ts_ms):
+            self._add(c.cell(bucket_px), direction, dq, qty, ask_orders, bid_orders, opt, contrib)
+            if expiry:
+                self._add(c.exp_cell(bucket_px, expiry), direction, dq, qty, ask_orders, bid_orders, opt, contrib)
+        if direction:
+            k = self.session_key(ts_ms)
+            self.session_delta[k] = self.session_delta.get(k, 0.0) + direction * dq
+
+    def add_cancel(self, ts_ms: int, bucket_px: float, qty: float, dq: float, expiry: str | None = None) -> None:
+        for c in self._candles(ts_ms):
+            for cell in (c.cell(bucket_px), c.exp_cell(bucket_px, expiry) if expiry else None):
+                if cell is not None:
+                    cell.cancelled_qty += qty
+                    cell.cancelled_dq += dq
+
+    # ----------------------------------------------------------------------------------- reads
+    def candle(self, tf: str, ts_ms: int) -> CandleFlow | None:
+        return self.candles[tf].get(bucket_start(ts_ms, tf))
+
+    def series(self, tf: str, start_ms: int = 0, end_ms: int | None = None) -> list[CandleFlow]:
+        return [c for t, c in sorted(self.candles[tf].items()) if t >= start_ms and (end_ms is None or t <= end_ms)]
+
+    def status(self, tf: str, candle_ts: list[int]) -> dict[int, str]:
+        """captured / approx for candles we hold, no_orderflow for every other candle."""
+        have = self.candles[tf]
+        return {t: (have[t].status if t in have else NO_ORDERFLOW) for t in candle_ts}
+
+    def net_delta(self, ts_ms: int) -> float:
+        return self.session_delta.get(self.session_key(ts_ms), 0.0)
+
+    def take_dirty(self) -> set[tuple[str, int]]:
+        d, self.dirty = self.dirty, set()
+        return d

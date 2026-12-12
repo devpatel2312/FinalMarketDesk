@@ -310,3 +310,81 @@ web/src/        pages/ (Desktop, OptionChain, Charts, Depth, History, Recorder, 
 config/         recorder.toml, holidays.json
 deploy/ scripts/ Dockerfile docker-compose.yml
 ```
+
+## Options Order-Flow Chart
+
+Turns the option order books of NSE/BSE/MCX (Nubra) and Binance options into an index-equivalent
+**liquidity ladder** and per-candle **footprint**. Spec: [docs/SPEC.md](docs/SPEC.md). API:
+[docs/WS_PROTOCOL.md](docs/WS_PROTOCOL.md). Venue facts: [docs/NUBRA_API_NOTES.md](docs/NUBRA_API_NOTES.md),
+[docs/BINANCE_API_NOTES.md](docs/BINANCE_API_NOTES.md). Code: `app/orderflow/`. Settings:
+`config/settings.yaml`, events (check the dates!): `config/events.yaml`.
+
+**Run.** It starts with the app (`python run.py`) under `/api/orderflow`. It shares the app's Nubra login
+and never logs in a second time. `ORDERFLOW_MARKETS=india,crypto` (default) picks the markets. With
+`USE_MOCK=1` it starts no markets, because order flow runs on real data only. Standalone:
+
+```bash
+python -m app.orderflow --source nubra --underlying NIFTY BANKNIFTY      # console: expiry scores, ladder, footprint
+python -m app.orderflow --source all --serve --port 8010                 # API + WebSocket, both markets
+python -m app.orderflow --source replay --market india --date 2026-12-15 --speed 20 --serve
+python scripts/bench_pricing.py                                          # pricing benchmark on real data
+python scripts/capture_fixtures.py                                       # refresh real test fixtures
+```
+
+**Market closed.** Nubra's WebSocket is silent outside market hours. The app then loads the last
+session's books over REST (ATM ± 25 strikes per selected expiry, about 4 requests/s) and caches them in
+`data/<ENV>/orderflow/snapshots/`, so restarts are instant. It shows a static ladder with the
+"Market closed – last session snapshot" state (`MARKET_CLOSED` + time). Trade detection idles until ticks move.
+
+**Recording and replay.** Every normalised event, the instrument lists, the expiry selections and a
+per-second ladder/stats snapshot are written to `data/<ENV>/orderflow/rec/<india|crypto>/<YYYY-MM-DD>.sqlite`.
+- Storage is **SQLite in WAL mode**. It's built into Python (Parquet would need pyarrow), allows one
+  writer plus concurrent readers (the API can read a day while it's still recording), and makes
+  replay and seek simple indexed range scans.
+- A bounded queue feeds a writer thread, so recording never blocks the live path. Overflow drops
+  the oldest rows and counts them in `/api/orderflow/status`.
+- Replay sends a day through the same pipeline at 1x/5x/20x/max, with pause, speed and seek. A seek
+  rebuilds the state exactly.
+
+**Historical approximation (India).** For past days with no recording, `POST /api/orderflow/approx/{symbol}?date=`
+rebuilds an *approximate* footprint from Nubra's 1-second option history: per-second volume against the
+previous second's bid/ask. It runs at 30 requests/min, so a NIFTY day (127 requests) takes about 4 min,
+and is cached in `data/<ENV>/orderflow/approx/`. Candles are marked `approx` and are never mixed with
+recorded ones. Only expiries still listed in Nubra's instrument master can be backfilled.
+
+**Per-venue source switch.** `config/settings.yaml` → `sources.india: nubra|replay`, `sources.crypto: binance|replay`,
+`sources.replay_date`. You can override these per run:
+
+```bash
+python run.py --orderflow-india replay --orderflow-date 2026-12-15     # India charts show the recorded day
+```
+
+**UI.** Open **Order Flow** in the side navigation, or use the **Order-Flow Chart** button on the option
+chain. The page has:
+- tabs and a symbol search; the 1m/3m/5m/15m timeframes; Implied/Strike mapping; ladder and footprint
+  toggles;
+- expiry chips showing scores (click a chip to pin or unpin), and a per-expiry filter;
+- "Backfill approx." with progress (India); and Live/Replay with a replay bar.
+
+**Resilience.** If Binance's public options WebSocket is unreachable for 30 s, depth and trades are polled
+over REST (about 200 weight/min, under the 400/min IP limit) until the socket is back. Inside the app, Nubra
+history calls share the recorder's 60/min limiter.
+
+**Candle profile.** Click any candle (or keep the panel on "live") to see CE / PE / TOTAL:
+- ask-, bid- and inside-spread-traded lots, with orders consumed and cancels;
+- the resting book at open vs close;
+- OI opening / closing / transfer and the build-up label;
+- bull vs bear money flow (premium vs margin) and MTM P&L;
+- delta / cumulative delta / POC, the BUYERS PUSH / SELLERS PUSH / ABSORPTION / BALANCED verdict, and the
+  top strikes.
+
+History: `GET /api/orderflow/profile/{symbol}`. Writer margin is estimated (`profile.margin_pct`) until
+`profile.margin_source: api` is enabled; see docs/NUBRA_API_NOTES.md §9. Quantities on the chart are now
+in lots × |delta| (`orderflow.quantity_unit`).
+
+**Verification.** [docs/VERIFICATION.md](docs/VERIFICATION.md) lists every spec item with its status, the
+code that implements it, and the measured numbers (server CPU, message rates, replay speed, render fps).
+
+Tests: `python -m pytest tests/orderflow` (backend) and `cd web && npx vitest run` (frontend). Both use
+real captured Nubra/Binance responses, a real Binance recording and WebSocket messages from its replay.
+There's no generated data anywhere.

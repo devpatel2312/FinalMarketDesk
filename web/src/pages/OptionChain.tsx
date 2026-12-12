@@ -1,7 +1,7 @@
 import { useQuery } from "@tanstack/react-query";
-import { Columns3, Maximize2, Minimize2 } from "lucide-react";
+import { Activity, Columns3, Maximize2, Minimize2 } from "lucide-react";
 import { lazy, Suspense, useCallback, useEffect, useLayoutEffect, useMemo, useRef, useState } from "react";
-import { useSearchParams } from "react-router-dom";
+import { Link, useSearchParams } from "react-router-dom";
 import { ChainTable, fmtNum } from "../components/chain/ChainTable";
 // the strike panel pulls in the chart + depth code (~180 KB) - load it only when a strike is tapped
 const StrikePanel = lazy(() => import("../components/chain/Sheets").then((m) => ({ default: m.StrikePanel })));
@@ -188,6 +188,10 @@ export default function OptionChainPage({ crypto = false }: { crypto?: boolean }
           aria-label={`Columns: ${p.columns.length} shown. Add or remove columns`} title="Add / remove columns">
           <Columns3 className="h-4 w-4" aria-hidden /> Columns <span className="num rounded bg-raised px-1.5 text-[12px]">{p.columns.length}</span>
         </button>
+        <Link to={`${crypto ? "/crypto" : ""}/orderflow?${qs({ s: symbol, e: expiry })}`}
+          className="btn h-[38px] gap-1.5" title="Open the options order-flow chart (liquidity ladder + footprint) for this symbol and expiry">
+          <Activity className="h-4 w-4" aria-hidden /> Order-Flow Chart
+        </Link>
         <div className="ml-auto flex items-center gap-2 text-[14px]" aria-live="polite">
           <span className="text-muted">Data as of</span>
           <span className="num font-semibold">{dataTs ? fmtDataTime(dataTs) : "—"}</span>

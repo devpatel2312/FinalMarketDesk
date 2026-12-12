@@ -98,3 +98,19 @@ input[type="range"] { accent-color: #3b7bff; }
 .chip { display: inline-flex; align-items: center; gap: .35rem; padding: .4rem .75rem; border-radius: 999px; border: 1px solid var(--line); background: var(--raised); font-size: 12.5px; font-weight: 700; letter-spacing: .02em; color: var(--text); white-space: nowrap; }
 .chip[aria-pressed="true"] { background: #3b7bff; border-color: #3b7bff; color: #fff; }
 .field { background: var(--raised); border: 1px solid var(--line); border-radius: 10px; padding: .45rem .7rem; font-size: 14px; color: var(--text); }
+
+/* options order-flow chart */
+.of-tip { position: absolute; z-index: 20; pointer-events: none; max-width: 460px; padding: 10px 12px; border-radius: 10px;
+  background: var(--surface); border: 1px solid var(--line); box-shadow: 0 8px 24px rgba(0,0,0,.25);
+  font: 13px/1.5 "JetBrains Mono", ui-monospace, monospace; color: var(--text); }
+.of-tip .of-tip-h { font-size: 14px; font-weight: 800; margin-bottom: 5px; }
+.of-tip .m { color: var(--muted); }
+.of-tip table { margin-top: 6px; border-collapse: collapse; }
+.of-tip td { padding: 2px 7px 2px 0; white-space: nowrap; }
+.of-tip tr.hl td { background: rgba(245,158,11,.2); }
+
+/* candle profile: a live value that changed flashes green (up) / red (down) */
+@keyframes of-up { from { background: rgba(34,197,94,.45); } to { background: transparent; } }
+@keyframes of-down { from { background: rgba(239,68,68,.45); } to { background: transparent; } }
+.of-flash-up { animation: of-up .9s ease-out; }
+.of-flash-down { animation: of-down .9s ease-out; }

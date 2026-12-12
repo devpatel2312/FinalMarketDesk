@@ -8,6 +8,7 @@ export default defineConfig({
   plugins: [react(), tailwindcss()],
   server: {
     proxy: {
+      "/api/orderflow/stream": { target: api.replace(/^http/, "ws"), ws: true },
       "/api": api,
       "/metrics": api,
       "/live": { target: api.replace(/^http/, "ws"), ws: true },

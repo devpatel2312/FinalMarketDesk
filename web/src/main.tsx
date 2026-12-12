@@ -18,6 +18,7 @@ const Recorder = lazy(() => import("./pages/Recorder"));
 const Settings = lazy(() => import("./pages/Settings"));
 const DebugFutures = lazy(() => import("./pages/DebugFutures"));
 const Compare = lazy(() => import("./pages/Compare"));
+const OrderFlow = lazy(() => import("./pages/OrderFlow"));
 
 function AuthGate() {
   const [need, setNeed] = useState(false);
@@ -63,6 +64,8 @@ function App() {
             <Route path="/" element={<DesktopPage />} />
             <Route path="/chain" element={<OptionChain />} />
             <Route path="/crypto/chain" element={<OptionChain crypto />} />
+            <Route path="/orderflow" element={<OrderFlow />} />
+            <Route path="/crypto/orderflow" element={<OrderFlow crypto />} />
             <Route path="/charts" element={<Charts />} />
             <Route path="/crypto/charts" element={<Charts crypto />} />
             <Route path="/depth" element={<Depth />} />

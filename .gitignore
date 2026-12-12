@@ -9,3 +9,6 @@ backups/
 auth_data.db*
 web/node_modules/
 web/dist/
+.env.*
+!.env.example
+data/*/orderflow/

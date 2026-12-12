@@ -3,6 +3,7 @@ from __future__ import annotations
 
 import asyncio
 import logging
+import os
 import time
 from contextlib import asynccontextmanager
 from datetime import date, datetime, time as dtime, timezone
@@ -57,10 +58,21 @@ def create_app(s: settings_mod.Settings | None = None, store=None) -> FastAPI:
     s = s or settings_mod.load()
     rec = Recorder(s, store=store)
 
+    # Options order-flow chart (docs/SPEC.md): shares the recorder's Nubra session, never logs in again
+    from .orderflow.api import make_router as orderflow_router
+    from .orderflow.config import load_settings as orderflow_settings
+    from .orderflow.service import OrderFlowService
+    # markets: ORDERFLOW_MARKETS (default "india,crypto"); none in mock mode (order flow is real data only)
+    of_markets = tuple(m for m in os.getenv("ORDERFLOW_MARKETS", "" if s.use_mock else "india,crypto").split(",")
+                       if m in ("india", "crypto"))
+    orderflow = OrderFlowService(orderflow_settings(), app_settings=s, rec=rec, markets=of_markets)
+
     @asynccontextmanager
     async def lifespan(app):
         await rec.start()
+        await orderflow.start()
         yield
+        await orderflow.stop()
         await rec.stop()
 
     app = FastAPI(title="Market Recorder", lifespan=lifespan, default_response_class=JSON)
@@ -523,6 +535,9 @@ def create_app(s: settings_mod.Settings | None = None, store=None) -> FastAPI:
         finally:
             task.cancel()
             rec.hub.remove(c)
+
+    app.state.orderflow = orderflow
+    app.include_router(orderflow_router(orderflow))    # before the SPA catch-all below
 
     # ------------------------------------------------------------ web app
     @app.get("/{path:path}", include_in_schema=False)
