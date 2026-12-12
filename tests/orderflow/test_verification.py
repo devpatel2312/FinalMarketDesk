@@ -84,9 +84,11 @@ def test_binance_rest_fallback_on_real_responses(binance_fx, monkeypatch):
         raise AssertionError(path)
 
     monkeypatch.setattr(BinanceSource, "_get", fake_get)
+    lim = S.limits.model_copy(update={"binance": S.limits.binance.model_copy(update={"live_trades": True})})
+    s_trades = S.model_copy(update={"limits": lim})                # trade polling is opt-in (limits.binance.live_trades)
 
     async def go():
-        src = BinanceSource(S)
+        src = BinanceSource(s_trades)
         src.store = InstrumentStore(Venue.BINANCE).load(insts.values())
         old = time.time() - 120
         dead = lambda n: _Conn(n, "wss://x", created=old, errors=["HTTP 404"])

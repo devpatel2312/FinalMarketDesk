@@ -119,6 +119,7 @@ limits:
     reconnect_before_hours: 23
     recentre_every_s: 30
     ticker_cache_s: 10
+    live_trades: false                   # live trade executions (footprint / aggression); off = lighter, book + OI only
   reconnect: {initial_s: 1, max_s: 30}
   stale_after_s: {india_live: 15, crypto: 10}
 
@@ -130,11 +131,11 @@ ui:
   footprint_min_text_px: 9
   theme: dark
   colors:
-    resistance: "#ef4444"                # resting CE ask + PE bid (red)
-    support: "#22c55e"                   # resting CE bid + PE ask (green)
-    bearish: "#ef4444"                   # footprint sell-aggressor column
-    bullish: "#22c55e"                   # footprint buy-aggressor column
-    imbalance_outline: "#facc15"
+    resistance: "#e11d48"                # resting CE ask + PE bid (red)
+    support: "#10b981"                   # resting CE bid + PE ask (green)
+    bearish: "#e11d48"                   # footprint sell-aggressor column
+    bullish: "#10b981"                   # footprint buy-aggressor column
+    imbalance_outline: "#f59e0b"           # amber: significant imbalances
     approx_opacity: 0.45                 # approximate (historical) footprint cells
     no_data_marker: "#6b7280"
 

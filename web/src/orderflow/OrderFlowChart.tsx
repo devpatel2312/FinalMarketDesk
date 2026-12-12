@@ -1,12 +1,15 @@
 // Candle chart + footprint + liquidity ladder. React only mounts it; all updates flow through a
 // requestAnimationFrame loop that reads OrderFlowState version counters (no React render per tick).
 import {
-  CandlestickSeries, ColorType, createChart, CrosshairMode, type IChartApi, type ISeriesApi, type UTCTimestamp,
+  CandlestickSeries, ColorType, createChart, CrosshairMode, HistogramSeries, LineSeries, type IChartApi, type ISeriesApi, type UTCTimestamp,
 } from "lightweight-charts";
-import { useEffect, useRef } from "react";
+import { Crosshair, Maximize, Minus, Plus } from "lucide-react";
+import { useEffect, useRef, useState } from "react";
+import { CandleCard } from "./CandleCard";
 import { api, qs } from "../lib/api";
 import { usePrefs } from "../lib/store";
-import { FootprintPrimitive, LadderPrimitive, ladderWidth, type Colors } from "./primitives";
+import { cumulativeDelta } from "./analytics";
+import { FootprintPrimitive, LadderPrimitive, ladderWidth, ProfilePrimitive, type Colors } from "./primitives";
 import { compact, type OrderFlowState } from "./state";
 import type { BreakdownRow, OfConfig } from "./types";
 
@@ -17,34 +20,47 @@ function tzOffsetMs(tz: string, at = Date.now()): number {
   return new Date(d.toLocaleString("en-US", { timeZone: tz })).getTime() - new Date(d.toLocaleString("en-US", { timeZone: "UTC" })).getTime();
 }
 
-export interface ChartToggles { ladder: boolean; footprint: boolean; highlightStrike: number | null }
+export interface ChartToggles { ladder: boolean; footprint: boolean; highlightStrike: number | null; vp: boolean; zones: boolean; dpoc: boolean; delta: boolean }
+
+/** Terminal palette (dark): near-black navy, subtle grid. */
+const TERMINAL = { bg: "#070b14", grid: "#141b2b", line: "#1e2738" };
 
 const ANIM_FRAME_MS = 50;
 
 declare global { interface Window { __of?: { fps: number; frames: number; draws: number; candles: number; cellsMode: boolean } } }
 
-export function OrderFlowChart({ st, cfg, toggles, symbol, mode, expiries, onPickCandle, onHoverCandle }:
-  { st: OrderFlowState; cfg: OfConfig; toggles: ChartToggles; symbol: string; mode: "live" | "replay"; expiries: string[] | null;
+export function OrderFlowChart({ st, cfg, toggles, symbol, mode, expiries, tf, onPickCandle, onHoverCandle }:
+  { st: OrderFlowState; cfg: OfConfig; toggles: ChartToggles; symbol: string; mode: "live" | "replay"; expiries: string[] | null; tf: string;
     onPickCandle?: (t: number | null) => void; onHoverCandle?: (t: number | null) => void }) {
   const el = useRef<HTMLDivElement>(null);
   const tip = useRef<HTMLDivElement>(null);
-  const prims = useRef<{ fp: FootprintPrimitive; lad: LadderPrimitive } | null>(null);
+  const prims = useRef<{ fp: FootprintPrimitive; lad: LadderPrimitive; prof: ProfilePrimitive; chart: IChartApi; setDelta: (on: boolean) => void } | null>(null);
   const tz = usePrefs((p) => p.tz);
+  // candle card: follows the hovered candle (mouse) or stays on the tapped one (touch) until closed
+  const [card, setCard] = useState<{ t: number; x: number; pinned: boolean } | null>(null);
+  const cardRef = useRef(card);
+  cardRef.current = card;
   const theme = usePrefs((p) => p.theme);
   const props = useRef({ cfg, symbol, mode, expiries, toggles, onPickCandle, onHoverCandle });
   props.current = { cfg, symbol, mode, expiries, toggles, onPickCandle, onHoverCandle };
 
   useEffect(() => {
     if (!el.current) return;
-    const colors = (): Colors => ({ ...props.current.cfg.ui.colors, text: css("--text"), muted: css("--muted"), line: css("--line"), bg: css("--surface") });
+    const dark = document.documentElement.classList.contains("dark");
+    const colors = (): Colors => ({ ...props.current.cfg.ui.colors, text: css("--text"), muted: css("--muted"),
+      line: dark ? TERMINAL.line : css("--line"), bg: dark ? TERMINAL.bg : css("--surface") });
     const ui = () => props.current.cfg.ui;
     const shift = tzOffsetMs(tz);
     const T = (t: number) => ((t + shift) / 1000) as UTCTimestamp;
     const c0 = colors();
     const chart: IChartApi = createChart(el.current, {
       autoSize: true,
-      layout: { background: { type: ColorType.Solid, color: "transparent" }, textColor: c0.muted, fontFamily: "JetBrains Mono, monospace", fontSize: 14 },
-      grid: { vertLines: { color: `${c0.line}66` }, horzLines: { color: `${c0.line}66` } },
+      layout: { background: { type: ColorType.Solid, color: dark ? TERMINAL.bg : "transparent" }, textColor: c0.muted,
+        fontFamily: "JetBrains Mono, monospace", fontSize: 13, panes: { separatorColor: c0.line, enableResize: true } },
+      grid: { vertLines: { color: dark ? TERMINAL.grid : `${c0.line}66` }, horzLines: { color: dark ? TERMINAL.grid : `${c0.line}66` } },
+      handleScroll: { mouseWheel: true, pressedMouseMove: true, horzTouchDrag: true, vertTouchDrag: false },
+      handleScale: { mouseWheel: true, pinch: true, axisPressedMouseMove: true },
+      kineticScroll: { touch: true, mouse: false },
       crosshair: { mode: CrosshairMode.Normal },
       rightPriceScale: { borderColor: c0.line, scaleMargins: { top: 0.06, bottom: 0.14 } },
       timeScale: { borderColor: c0.line, timeVisible: true, secondsVisible: false, rightOffset: 18, barSpacing: 9, minBarSpacing: 1 },
@@ -54,10 +70,39 @@ export function OrderFlowChart({ st, cfg, toggles, symbol, mode, expiries, onPic
     const series: ISeriesApi<"Candlestick"> = chart.addSeries(CandlestickSeries, { ...candleColors, priceLineVisible: true, lastValueVisible: true });
     const fp = new FootprintPrimitive(st, colors, ui);
     const lad = new LadderPrimitive(st, colors, ui);
+    const prof = new ProfilePrimitive(st, colors, ui);
+    prof.tzOffsetMs = shift;
+    series.attachPrimitive(prof);
+    // ---- delta / cumulative delta pane
+    let dHist: ISeriesApi<"Histogram"> | null = null, dLine: ISeriesApi<"Line"> | null = null, deltaDirty = true, deltaAt = 0;
+    const setDelta = (on: boolean) => {
+      if (on && !dHist) {
+        dHist = chart.addSeries(HistogramSeries, { priceLineVisible: false, lastValueVisible: false, priceFormat: { type: "volume" } }, 1);
+        dLine = chart.addSeries(LineSeries, { color: c0.imbalance_outline, lineWidth: 2, priceLineVisible: false, priceScaleId: "left",
+          priceFormat: { type: "volume" } }, 1);
+        chart.applyOptions({ leftPriceScale: { visible: false } });
+        chart.panes()[1]?.setHeight(Math.max(70, Math.round((el.current?.clientHeight ?? 500) * 0.18)));
+        deltaDirty = true;
+      } else if (!on && dHist) {
+        chart.removeSeries(dHist); chart.removeSeries(dLine!); dHist = dLine = null;
+      }
+    };
+    const pushDelta = () => {
+      if (!dHist || !dLine) return;
+      const cd = cumulativeDelta(st.candles, shift);
+      const h: { time: UTCTimestamp; value: number; color: string }[] = [], l: { time: UTCTimestamp; value: number }[] = [];
+      st.candles.forEach((c, i) => {
+        if (c.status === "no_orderflow") return;
+        const d = c.delta ?? 0;
+        h.push({ time: T(c.t), value: d, color: d >= 0 ? `${c0.bullish}cc` : `${c0.bearish}cc` });
+        l.push({ time: T(c.t), value: cd[i] });
+      });
+      dHist.setData(h); dLine.setData(l);
+    };
     fp.onCellsMode = (on) => series.applyOptions(on ? hidden : candleColors);   // cells replace the candle body
     series.attachPrimitive(fp);
     series.attachPrimitive(lad);
-    prims.current = { fp, lad };
+    prims.current = { fp, lad, prof, chart, setDelta };
     (window as unknown as { __ofState?: OrderFlowState }).__ofState = st;    // debugging / browser tests
 
     // ---- tooltip (one DOM node, positioned directly)
@@ -98,11 +143,13 @@ export function OrderFlowChart({ st, cfg, toggles, symbol, mode, expiries, onPic
           .catch(() => undefined);
       }, 120);
     };
-    chart.subscribeClick((p) => {                 // click a candle -> its candle profile
+    const touch = window.matchMedia("(hover: none)").matches;
+    chart.subscribeClick((p) => {                 // click a candle -> its candle profile (+ the card on touch screens)
       if (!p.point || lad.hit(p.point.x, p.point.y) !== null) return;
       const lg = chart.timeScale().coordinateToLogical(p.point.x);
       const c = lg === null ? undefined : st.candles[Math.round(lg)];
-      props.current.onPickCandle?.(c ? c.t : null);
+      if (touch) setCard(c ? { t: c.t, x: p.point.x, pinned: true } : null);
+      else props.current.onPickCandle?.(c ? c.t : null);
     });
     let hoverT: number | null = null, hoverAt = 0, hoverTimer: ReturnType<typeof setTimeout> | null = null;
     const hover = (t: number | null) => {           // candle under the pointer -> profile panel, <= 5 updates/s
@@ -114,13 +161,19 @@ export function OrderFlowChart({ st, cfg, toggles, symbol, mode, expiries, onPic
       if (wait <= 0) send(); else hoverTimer = setTimeout(send, wait);
     };
     chart.subscribeCrosshairMove((p) => {
-      if (!p.point) { lad.hoverBucket = null; hideTip(); hover(null); return; }
+      if (!p.point) { lad.hoverBucket = null; hideTip(); hover(null); if (!touch && !cardRef.current?.pinned) setCard(null); return; }
       const { x, y } = p.point;
       if (lad.hit(x, y) === null) {
         const lg = chart.timeScale().coordinateToLogical(x);
         const hc = lg === null ? undefined : st.candles[Math.round(lg)];
         hover(hc && st.profiles.has(hc.t) ? hc.t : null);
-      }
+        if (!touch) {
+          const cx = hc ? chart.timeScale().logicalToCoordinate(Math.round(lg!) as never) : null;
+          const cur = cardRef.current;
+          if (!hc || hc.status === "no_orderflow") { if (cur) setCard(null); }
+          else if (!cur || cur.t !== hc.t) setCard({ t: hc.t, x: cx ?? x, pinned: false });
+        }
+      } else if (!touch && cardRef.current) setCard(null);
       const b = lad.hit(x, y);
       if (b !== lad.hoverBucket) { lad.hoverBucket = b; lad.requestUpdate(); }
       if (b !== null) {
@@ -179,7 +232,8 @@ export function OrderFlowChart({ st, cfg, toggles, symbol, mode, expiries, onPic
       }
       if (redraw) lastAnim = now;
       reserve();
-      if (redraw) { draws++; lad.requestUpdate(); }
+      if (redraw) { draws++; lad.requestUpdate(); prof.requestUpdate(); deltaDirty = true; }
+      if (deltaDirty && dHist && now - deltaAt >= 250) { deltaDirty = false; deltaAt = now; pushDelta(); }
       window.__of = { fps: Math.round(fps), frames, draws, candles: st.candles.length, cellsMode: fp.cellsMode };
       raf = requestAnimationFrame(frame);
     };
@@ -194,13 +248,35 @@ export function OrderFlowChart({ st, cfg, toggles, symbol, mode, expiries, onPic
     p.fp.visible = toggles.footprint;
     if (!toggles.footprint && p.fp.cellsMode) { p.fp.cellsMode = false; p.fp.onCellsMode?.(false); }
     p.lad.highlightStrike = toggles.highlightStrike;
-    p.lad.requestUpdate();
-  }, [toggles.ladder, toggles.footprint, toggles.highlightStrike]);
+    p.prof.toggles = { vp: toggles.vp, zones: toggles.zones, dpoc: toggles.dpoc, ladderOn: toggles.ladder };
+    p.setDelta(toggles.delta);
+    p.lad.requestUpdate(); p.prof.requestUpdate();
+  }, [toggles.ladder, toggles.footprint, toggles.highlightStrike, toggles.vp, toggles.zones, toggles.dpoc, toggles.delta, st, tz, theme]);
+
+  const zoom = (f: number) => {
+    const ts = prims.current?.chart.timeScale();
+    if (ts) ts.applyOptions({ barSpacing: Math.max(1, Math.min(240, ts.options().barSpacing * f)) });
+  };
+  const tool = "grid h-8 w-8 place-items-center rounded-md text-[#9aa4b8] hover:bg-white/10 hover:text-white";
 
   return (
     <div className="relative h-full w-full">
       <div ref={el} className="absolute inset-0" />
       <div ref={tip} className="of-tip" style={{ display: "none" }} role="tooltip" />
+      {card && (card.pinned
+        ? <div className="absolute inset-x-2 bottom-2 z-20 flex justify-center">
+            <CandleCard st={st} t={card.t} cfg={cfg} tz={tz} tf={tf} pinned onClose={() => setCard(null)} style={{ width: "min(100%, 440px)" }} />
+          </div>
+        : <div className="pointer-events-none absolute top-12 z-20"
+            style={(el.current?.clientWidth ?? 0) - card.x > 470 ? { left: card.x + 24 } : { left: Math.max(4, card.x - 24 - 440) }}>
+            <CandleCard st={st} t={card.t} cfg={cfg} tz={tz} tf={tf} pinned={false} onClose={() => setCard(null)} style={{ width: 440 }} />
+          </div>)}
+      <div className="absolute bottom-9 left-2 z-10 flex gap-0.5 rounded-lg border border-white/10 bg-[#0b1220]/85 p-0.5 backdrop-blur" role="toolbar" aria-label="Chart controls">
+        <button className={tool} aria-label="Zoom in" title="Zoom in (footprint cells from ~44 px per candle)" onClick={() => zoom(1.4)}><Plus className="h-4 w-4" /></button>
+        <button className={tool} aria-label="Zoom out" title="Zoom out" onClick={() => zoom(1 / 1.4)}><Minus className="h-4 w-4" /></button>
+        <button className={tool} aria-label="Fit all" title="Fit all candles" onClick={() => prims.current?.chart.timeScale().fitContent()}><Maximize className="h-4 w-4" /></button>
+        <button className={tool} aria-label="Go to live" title="Jump to the latest candle" onClick={() => prims.current?.chart.timeScale().scrollToRealTime()}><Crosshair className="h-4 w-4" /></button>
+      </div>
     </div>
   );
 }

@@ -10,14 +10,28 @@ import type {
   IPrimitivePaneRenderer, IPrimitivePaneView, ISeriesApi, ISeriesPrimitive, Logical, SeriesAttachedParameter, SeriesType, Time,
 } from "lightweight-charts";
 import type { CanvasRenderingTarget2D } from "fancy-canvas";
+import { developingPoc, srZones, volumeProfile, type VolumeProfile } from "./analytics";
 import { compact, type OrderFlowState } from "./state";
 import type { ChartCandle, FpCell, OfConfig } from "./types";
 
 export type Colors = OfConfig["ui"]["colors"] & { text: string; muted: string; line: string; bg: string };
 
-export const FP_MIN_BAR_PX = 44;            // bar spacing needed for the cell grid
+export const FP_MIN_BAR_PX = 44;
+/** Smallest traded value shown in a footprint cell (below this the side counts as "nothing traded"). */
+const MIN_TRADED = 0.005;
+const traded = (v: number) => v >= MIN_TRADED;
+/** Footprint / profile rows never get taller than this: a coarse bucket becomes a compact row at its mid price. */
+export const ROW_MAX_PX = 20;
+/** Imbalances are only flagged on cells carrying at least this share of the visible max (no amber on dust trades). */
+const IMB_MIN_SHARE = 0.15;
+function rowBox(yT: number, yB: number): [number, number] {
+  const full = Math.max(1, yB - yT - 1);
+  if (full <= ROW_MAX_PX) return [yT, full];
+  const h = ROW_MAX_PX, mid = (yT + yB) / 2;
+  return [mid - h / 2, h];
+}            // bar spacing needed for the cell grid
 /** Ladder band width in px for a pane of width w (the chart keeps this much room right of the last candle). */
-export const ladderWidth = (w: number) => Math.round(Math.min(220, Math.max(120, w * 0.14)));
+export const ladderWidth = (w: number) => Math.round(w < 560 ? Math.min(110, Math.max(80, w * 0.22)) : Math.min(220, Math.max(120, w * 0.14)));
 
 function rgba(hex: string, a: number): string {
   const h = hex.replace("#", "");
@@ -30,7 +44,7 @@ abstract class Layer implements ISeriesPrimitive<Time> {
   visible = true;
   private readonly view: IPrimitivePaneView;
   private readonly rend: IPrimitivePaneRenderer;
-  constructor(protected st: OrderFlowState, protected colors: () => Colors, protected cfg: () => OfConfig["ui"], z: "normal" | "top") {
+  constructor(protected st: OrderFlowState, protected colors: () => Colors, protected cfg: () => OfConfig["ui"], z: "bottom" | "normal" | "top") {
     this.rend = { draw: (t: CanvasRenderingTarget2D) => t.useMediaCoordinateSpace(({ context, mediaSize }) => {
       if (this.visible && this.p) this.draw(context, mediaSize.width, mediaSize.height);
     }) };
@@ -50,6 +64,7 @@ export interface CellHit { candle: ChartCandle; price: number; cell: FpCell }
 
 export class FootprintPrimitive extends Layer {
   cellsMode = false;
+  drawCells = false;
   onCellsMode: ((on: boolean) => void) | null = null;
   constructor(st: OrderFlowState, colors: () => Colors, cfg: () => OfConfig["ui"]) { super(st, colors, cfg, "normal"); }
 
@@ -69,7 +84,8 @@ export class FootprintPrimitive extends Layer {
     if (!c?.cells || price === null) return null;
     const b = Math.floor(price / this.st.bucket + 1e-9) * this.st.bucket;
     const key = Object.keys(c.cells).find((k) => Math.abs(parseFloat(k) - b) < 1e-6);
-    return key ? { candle: c, price: b, cell: c.cells[key] } : null;
+    if (!key || (!traded(c.cells[key].bear) && !traded(c.cells[key].bull))) return null;
+    return { candle: c, price: b, cell: c.cells[key] };
   }
 
   protected draw(ctx: CanvasRenderingContext2D, _W: number, H: number): void {
@@ -79,7 +95,8 @@ export class FootprintPrimitive extends Layer {
     const bs = ts.options().barSpacing;
     const col = this.colors();
     const ui = this.cfg();
-    const cells = bs >= FP_MIN_BAR_PX && !!bucket;
+    // the bid x ask grid is no longer drawn inside the chart: it lives in the candle card (hover / tap)
+    const cells = this.drawCells && bs >= FP_MIN_BAR_PX && !!bucket;
     if (cells !== this.cellsMode) {
       this.cellsMode = cells;
       const cb = this.onCellsMode;
@@ -109,7 +126,7 @@ export class FootprintPrimitive extends Layer {
       if (!c || x === null) continue;
       if (c.status === "no_orderflow") {                          // subtle "no order-flow data" marker
         if (showMarks) marks.rect(x - 1, H - 5, 2, 2);
-        if (cells) this.miniCandle(ctx, c, x - bs / 2 + 2, col);
+        if (cells) this.miniCandle(ctx, c, x - 2, 5, col);
         continue;
       }
       if (cells && c.cells) {
@@ -128,14 +145,6 @@ export class FootprintPrimitive extends Layer {
         if (tot > 0) {
           const g = (bw * (m.bull_added ?? 0)) / tot;
           money.push([x - half, g, bw - g]);
-        }
-        if (!cells && bs >= 30) {                                // mid zoom: delta + volume as text
-          midText.push([x, c.delta ?? 0, c.volume ?? 0, c.status === "approx"]);
-        }
-        const v = prof.verdict;                                  // "A" tag at the absorbed price bucket
-        if (v.label === "ABSORPTION" && v.absorbed_at !== null && v.absorbed_at !== undefined && bucket) {
-          const y = this.y(v.absorbed_at + bucket / 2);
-          if (y !== null) absorb.push([x + Math.max(3, bs / 2) + 1, y]);
         }
       }
     }
@@ -167,63 +176,190 @@ export class FootprintPrimitive extends Layer {
     ctx.restore();
   }
 
-  private miniCandle(ctx: CanvasRenderingContext2D, c: ChartCandle, left: number, col: Colors): void {
+  private miniCandle(ctx: CanvasRenderingContext2D, c: ChartCandle, left: number, w: number, col: Colors): void {
     const yo = this.y(c.o), yc = this.y(c.c), yh = this.y(c.h), yl = this.y(c.l);
     if (yo === null || yc === null || yh === null || yl === null) return;
     const up = c.c >= c.o;
     ctx.fillStyle = up ? col.bullish : col.bearish;
-    ctx.fillRect(left + 2, yh, 1, Math.max(1, yl - yh));
-    ctx.fillRect(left, Math.min(yo, yc), 5, Math.max(1, Math.abs(yc - yo)));
+    ctx.fillRect(left + Math.floor(w / 2), yh, 1, Math.max(1, yl - yh));
+    ctx.fillRect(left, Math.min(yo, yc), w, Math.max(1, Math.abs(yc - yo)));
   }
 
+  /** Bid x Ask footprint: SELL column (crimson) | candle | BUY column (emerald). Bars grow from the candle outwards in
+   *  proportion to the visible max; the largest cell of each column is solid, imbalances are amber. */
   private cellGrid(ctx: CanvasRenderingContext2D, c: ChartCandle, x: number, bs: number, bucket: number, maxCell: number,
                    ui: OfConfig["ui"], col: Colors, H: number): void {
     const left = x - bs / 2 + 2, right = x + bs / 2 - 2;
-    this.miniCandle(ctx, c, left, col);
-    const cx0 = left + 8, mid = (cx0 + right) / 2, cw = mid - cx0 - 1;
+    const cw0 = Math.round(Math.max(5, Math.min(12, bs * 0.1)));            // candle strip in the middle
+    const colW = (right - left - cw0 - 4) / 2;
+    const sL = left, sR = left + colW;                                     // sell column
+    const bL = right - colW;                                               // buy column
+    this.miniCandle(ctx, c, x - cw0 / 2, cw0, col);
     const minText = ui.footprint_min_text_px;
-    const fs = Math.max(10, Math.min(14, Math.floor(cw / 4)));
+    const fs = Math.max(10, Math.min(13, Math.floor(colW / 4.2)));
     ctx.font = `${fs}px "JetBrains Mono", ui-monospace, monospace`;
+    let topBear = 0, topBull = 0, sumBear = 0, sumBull = 0, maxCellDelta = 0, yMin = Infinity, yMax = -Infinity, rows = 0;
+    for (const k in c.cells) {
+      const v = c.cells![k];
+      topBear = Math.max(topBear, v.bear); topBull = Math.max(topBull, v.bull);
+      sumBear += v.bear; sumBull += v.bull;
+      if (traded(v.bear) || traded(v.bull)) rows++;
+      if (Math.abs(v.bull - v.bear) > Math.abs(maxCellDelta)) maxCellDelta = v.bull - v.bear;
+    }
+    const amber = col.imbalance_outline;
     for (const k in c.cells) {
       const cell = c.cells![k];
+      if (!traded(cell.bear) && !traded(cell.bull)) continue;            // only prices that actually traded
       const b = parseFloat(k);
       const yT = this.y(b + bucket), yB = this.y(b);
       if (yT === null || yB === null || yB < 0 || yT > H) continue;
-      const h = Math.max(1, yB - yT - 1);
-      const ib = maxCell ? cell.bear / maxCell : 0, iu = maxCell ? cell.bull / maxCell : 0;
-      ctx.fillStyle = rgba(col.bearish, cell.bear ? 0.15 + 0.7 * ib : 0.05);
-      ctx.fillRect(cx0, yT, cw, h);
-      ctx.fillStyle = rgba(col.bullish, cell.bull ? 0.15 + 0.7 * iu : 0.05);
-      ctx.fillRect(mid + 1, yT, cw, h);
-      if (cell.imb) {
-        ctx.strokeStyle = col.imbalance_outline;
-        ctx.lineWidth = 1.5;
-        ctx.strokeRect(cell.imb === "bear" ? cx0 + 0.75 : mid + 1.75, yT + 0.75, cw - 1.5, h - 1.5);
+      const [y0, h] = rowBox(yT, yB);
+      yMin = Math.min(yMin, y0); yMax = Math.max(yMax, y0 + h);
+      const rb = maxCell ? cell.bear / maxCell : 0, ru = maxCell ? cell.bull / maxCell : 0;
+      const hotBear = traded(cell.bear) && cell.bear === topBear, hotBull = traded(cell.bull) && cell.bull === topBull;
+      const imbBear = cell.imb === "bear" && rb >= IMB_MIN_SHARE, imbBull = cell.imb === "bull" && ru >= IMB_MIN_SHARE;
+      ctx.fillStyle = rgba(col.text, 0.04); ctx.fillRect(sL, y0, colW, h); ctx.fillRect(bL, y0, colW, h);
+      if (traded(cell.bear)) {
+        const w = Math.max(2, colW * rb);
+        ctx.fillStyle = rgba(col.bearish, hotBear ? 0.9 : 0.25 + 0.4 * rb);
+        ctx.fillRect(sR - w, y0, w, h);
       }
-      if (c.poc !== null && c.poc !== undefined && Math.abs(c.poc - b) < 1e-6) {
-        ctx.strokeStyle = rgba(col.text, 0.85);
-        ctx.lineWidth = 1;
-        ctx.strokeRect(cx0 + 0.5, yT + 0.5, right - cx0 - 1, h - 1);
+      if (traded(cell.bull)) {
+        const w = Math.max(2, colW * ru);
+        ctx.fillStyle = rgba(col.bullish, hotBull ? 0.9 : 0.25 + 0.4 * ru);
+        ctx.fillRect(bL, y0, w, h);
       }
-      if (h >= minText && cw >= 22) {
+      ctx.lineWidth = 1.5; ctx.strokeStyle = amber;                      // imbalance: thin amber outline only
+      if (imbBear) ctx.strokeRect(sL + 0.75, y0 + 0.75, colW - 1.5, h - 1.5);
+      if (imbBull) ctx.strokeRect(bL + 0.75, y0 + 0.75, colW - 1.5, h - 1.5);
+      if (rows > 1 && c.poc !== null && c.poc !== undefined && Math.abs(c.poc - b) < 1e-6) {   // POC (only meaningful with 2+ rows)
+        ctx.strokeStyle = rgba(col.text, 0.8); ctx.lineWidth = 1;
+        ctx.strokeRect(sL - 1.5, y0 - 1.5, right - sL + 3, h + 3);
+      }
+      if (h >= minText && colW >= 22) {
         const fillAlpha = ctx.globalAlpha;
         ctx.globalAlpha = Math.max(fillAlpha, 0.9);              // approx cells: faded fill, readable text
-        ctx.fillStyle = col.text;
-        ctx.textAlign = "right";
-        ctx.fillText(compact(cell.bear), mid - 3, yT + h / 2);
-        ctx.textAlign = "left";
-        ctx.fillText(compact(cell.bull), mid + 4, yT + h / 2);
+        if (traded(cell.bear)) {                                  // a side that did not trade stays blank
+          ctx.fillStyle = imbBear ? amber : col.text;
+          ctx.textAlign = "right";
+          ctx.fillText(compact(cell.bear), sR - 3, y0 + h / 2);
+        }
+        if (traded(cell.bull)) {
+          ctx.fillStyle = imbBull ? amber : col.text;
+          ctx.textAlign = "left";
+          ctx.fillText(compact(cell.bull), bL + 3, y0 + h / 2);
+        }
         ctx.globalAlpha = fillAlpha;
       }
     }
-    if (bs >= 56) {                                              // candle delta + volume under the candle
-      ctx.textAlign = "center";
-      ctx.font = `12px "JetBrains Mono", ui-monospace, monospace`;
-      ctx.fillStyle = (c.delta ?? 0) >= 0 ? col.bullish : col.bearish;
-      ctx.fillText(`${(c.delta ?? 0) >= 0 ? "+" : ""}${compact(c.delta ?? 0)}`, x, H - 36);
-      ctx.fillStyle = col.muted;
-      ctx.fillText(`${c.status === "approx" ? "≈" : ""}${compact(c.volume ?? 0)}`, x, H - 24);
+    if (!Number.isFinite(yMin) || bs < 56) return;
+    // fixed footer at the pane bottom: delta over volume, always on the same line for every candle
+    const d = c.delta ?? sumBull - sumBear;
+    ctx.textAlign = "center";
+    ctx.font = `12px "JetBrains Mono", ui-monospace, monospace`;
+    ctx.fillStyle = d >= 0 ? col.bullish : col.bearish;
+    ctx.fillText(`${d >= 0 ? "+" : ""}${compact(d)}`, x, H - 28);
+    ctx.fillStyle = col.muted;
+    ctx.fillText(`${c.status === "approx" ? "≈" : ""}${compact(c.volume ?? sumBear + sumBull)}`, x, H - 14);
+    void maxCellDelta;
+  }
+}
+
+// ----------------------------------------------------------- volume profile, value area, dPOC, S/R zones
+export interface ProfileToggles { vp: boolean; zones: boolean; dpoc: boolean; ladderOn: boolean }
+
+/** Drawn behind the candles: S/R zones from the resting ladder, the visible-range volume profile on the right (left of
+ *  the ladder band) with POC / VAH / VAL lines across the chart, and the developing POC as a step line. */
+export class ProfilePrimitive extends Layer {
+  toggles: ProfileToggles = { vp: true, zones: true, dpoc: true, ladderOn: true };
+  tzOffsetMs = 0;
+  private vpKey = "";
+  private vp: VolumeProfile | null = null;
+  private dpKey = "";
+  private dp: (number | null)[] = [];
+  constructor(st: OrderFlowState, colors: () => Colors, cfg: () => OfConfig["ui"]) { super(st, colors, cfg, "bottom"); }
+
+  /** Visible-range profile (cached until the footprint or the range changes). */
+  profile(): VolumeProfile | null {
+    const r = this.p?.chart.timeScale().getVisibleLogicalRange();
+    if (!r) return null;
+    const from = Math.max(0, Math.floor(r.from)), to = Math.min(this.st.candles.length - 1, Math.ceil(r.to));
+    const key = `${this.st.fpV}|${this.st.candlesV}|${from}|${to}`;
+    if (key !== this.vpKey) { this.vpKey = key; this.vp = volumeProfile(this.st.candles, from, to); }
+    return this.vp;
+  }
+
+  protected draw(ctx: CanvasRenderingContext2D, W: number, H: number): void {
+    const bucket = this.st.bucket;
+    if (!bucket) return;
+    const col = this.colors();
+    const tg = this.toggles;
+    const xr = W - (tg.ladderOn ? ladderWidth(W) + 8 : 4);                // right edge of the drawing area
+    ctx.save();
+    ctx.textBaseline = "middle";
+    ctx.font = `11px "JetBrains Mono", ui-monospace, monospace`;
+    if (tg.zones) {
+      for (const z of srZones(this.st.ladder.values(), bucket)) {
+        const yT = this.y(z.hi), yB = this.y(z.lo);
+        if (yT === null || yB === null || yB < 0 || yT > H) continue;
+        const c = z.kind === "support" ? col.support : col.resistance;
+        ctx.fillStyle = rgba(c, 0.05 - (z.rank - 1) * 0.015); ctx.fillRect(0, yT, xr, Math.max(2, yB - yT));
+        ctx.fillStyle = rgba(c, 0.45); ctx.fillRect(0, yT, xr, 1); ctx.fillRect(0, yB - 1, xr, 1);
+        ctx.textAlign = "left"; ctx.fillStyle = rgba(c, 0.95);
+        ctx.fillText(`${z.kind === "support" ? "S" : "R"}${z.rank} ${compact(z.dq)}`, 6, Math.max(8, Math.min(H - 8, (yT + yB) / 2)));
+      }
     }
+    if (tg.dpoc && this.st.candles.length) {
+      const key = `${this.st.fpV}|${this.st.candlesV}|${this.tzOffsetMs}`;
+      if (key !== this.dpKey) { this.dpKey = key; this.dp = developingPoc(this.st.candles, this.tzOffsetMs); }
+      const ts = this.p!.chart.timeScale();
+      const r = ts.getVisibleLogicalRange();
+      if (r) {
+        const half = ts.options().barSpacing / 2;
+        ctx.strokeStyle = rgba(col.text, 0.45); ctx.lineWidth = 1; ctx.setLineDash([2, 3]);
+        ctx.beginPath();
+        let open = false;
+        for (let i = Math.max(0, Math.floor(r.from)); i <= Math.min(this.dp.length - 1, Math.ceil(r.to)); i++) {
+          const v = this.dp[i], x = ts.logicalToCoordinate(i as Logical);
+          const y = v === null || x === null ? null : this.y(v + bucket / 2);
+          if (y === null || x === null) { open = false; continue; }
+          if (!open) { ctx.moveTo(x - half, y); open = true; } else ctx.lineTo(x - half, y);
+          ctx.lineTo(x + half, y);
+        }
+        ctx.stroke(); ctx.setLineDash([]);
+      }
+    }
+    const vp = tg.vp ? this.profile() : null;
+    if (vp && vp.max > 0 && vp.poc !== null) {
+      const vpW = Math.round(Math.max(48, Math.min(150, W * 0.11)));
+      const x0 = xr - vpW;
+      for (const r of vp.rows) {
+        const yT0 = this.y(r.price + bucket), yB = this.y(r.price);
+        if (yT0 === null || yB === null || yB < 0 || yT0 > H) continue;
+        const [yT, h] = rowBox(yT0, yB);
+        const w = (r.total / vp.max) * vpW, wb = (r.bull / r.total) * w;
+        if (r.price === vp.poc) {
+          ctx.fillStyle = rgba(col.text, 0.75); ctx.fillRect(xr - w, yT, w, h);
+        } else {
+          const a = r.price >= vp.val! && r.price <= vp.vah! ? 0.5 : 0.22;
+          ctx.fillStyle = rgba(col.bullish, a); ctx.fillRect(xr - w, yT, wb, h);
+          ctx.fillStyle = rgba(col.bearish, a); ctx.fillRect(xr - w + wb, yT, w - wb, h);
+        }
+      }
+      const line = (price: number, label: string, color: string, dash: number[]) => {
+        const y = this.y(price);
+        if (y === null || y < 0 || y > H) return;
+        ctx.strokeStyle = color; ctx.lineWidth = 1; ctx.setLineDash(dash);
+        ctx.beginPath(); ctx.moveTo(0, Math.round(y) + 0.5); ctx.lineTo(xr, Math.round(y) + 0.5); ctx.stroke();
+        ctx.setLineDash([]);
+        ctx.textAlign = "right"; ctx.fillStyle = color;
+        ctx.fillText(`${label} ${price.toLocaleString("en-IN", { maximumFractionDigits: 2 })}`, x0 - 4, y - 7);
+      };
+      line(vp.vah! + bucket, "VAH", rgba(col.text, 0.55), [6, 4]);
+      line(vp.val!, "VAL", rgba(col.text, 0.55), [6, 4]);
+      line(vp.poc + bucket / 2, "POC", rgba(col.imbalance_outline, 0.95), []);
+    }
+    ctx.restore();
   }
 }
 
@@ -287,13 +423,11 @@ export class LadderPrimitive extends Layer {
           const peak = v >= max * 0.9;
           const strong = v >= max * 0.65;
           if (peak && alpha === 1) {
-            ctx.fillStyle = "rgba(245, 158, 11, 0.9)";
-            ctx.fillRect(x0, top, len, hh);
             ctx.strokeStyle = "#fbbf24";
             ctx.lineWidth = 1.5;
             ctx.strokeRect(x0 + 0.75, top + 0.75, Math.max(0, len - 1.5), Math.max(0, hh - 1.5));
           }
-          ctx.fillStyle = peak && alpha === 1 ? "#111827" : alpha === 1 ? white : rgba("#ffffff", 0.95 * alpha);
+          ctx.fillStyle = alpha === 1 ? white : rgba("#ffffff", 0.95 * alpha);
           ctx.textAlign = "left";
           ctx.font = `${peak || strong ? "bold " : ""}${peak ? 13 : strong ? 12 : 12}px "JetBrains Mono", ui-monospace, monospace`;
           ctx.fillText(compact(v), x0 + 3, top + hh / 2);

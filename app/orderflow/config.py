@@ -169,6 +169,7 @@ class BinanceLimits(_M):
     reconnect_before_hours: float = Field(23, gt=0, lt=24)
     recentre_every_s: float = Field(30, gt=0)
     ticker_cache_s: float = Field(10, gt=0)
+    live_trades: bool = False      # @optionTrade executions -> live footprint / aggression (off: book + OI only)
 
 
 class Reconnect(_M):

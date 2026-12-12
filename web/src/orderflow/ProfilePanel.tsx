@@ -113,7 +113,7 @@ export function ProfilePanel({ profile, now, picked, hovering, onClose, unit }:
   const buy = !S ? 0 : tab === "TOTAL" ? S.aggression.bull_dq : S.ask.dq;
   const sell = !S ? 0 : tab === "TOTAL" ? S.aggression.bear_dq : S.bid.dq;
   return (
-    <aside className="panel flex w-[400px] shrink-0 flex-col overflow-y-auto p-3 text-[13.5px] leading-6" aria-label="Candle profile">
+    <aside className="panel flex max-h-[60dvh] w-full shrink-0 flex-col overflow-y-auto p-3 md:max-h-none md:w-[400px] text-[13.5px] leading-6" aria-label="Candle profile">
       <div className="mb-1 flex items-center justify-between">
         <b className="text-[13.5px]">
           {profile ? `Is candle mein BUY / SELL · ${profile.tf} · ${TIME.format(new Date(profile.t))}` : "Candle profile"}

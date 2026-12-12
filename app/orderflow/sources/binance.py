@@ -267,7 +267,8 @@ class BinanceSource(MarketDataSource):
                 w = _Watch(exps, keys, (), price)
                 self.watches[u] = w
                 w.mark = self._open(f"{u}-mark", f"{WS_MARKET}{pair}@optionMarkPrice", lambda m, u=u: self._on_mark(u, m))
-                w.trade = self._open(f"{u}-trade", f"{WS_PUBLIC}{pair}@optionTrade", lambda m, u=u: self._on_trade(u, m))
+                if self.s.limits.binance.live_trades:     # executions are optional (CPU): off -> no live footprint
+                    w.trade = self._open(f"{u}-trade", f"{WS_PUBLIC}{pair}@optionTrade", lambda m, u=u: self._on_trade(u, m))
             if w.oi is None or w.expiries != exps:  # open interest per selected expiry (60 s pushes)
                 old_oi = w.oi
                 pair = f"{u}USDT".lower()
@@ -440,7 +441,7 @@ class BinanceSource(MarketDataSource):
                     i += 1
                     unit = self._unit(f"binance:{sym}")
                     self._emit(bn.depth(sym, await self._get("/eapi/v1/depth", symbol=sym, limit=20), unit))
-                    rows = await self._get("/eapi/v1/trades", symbol=sym, limit=50)
+                    rows = await self._get("/eapi/v1/trades", symbol=sym, limit=50) if self.s.limits.binance.live_trades else []
                     seen = last_trade.get(sym)
                     for t in sorted(rows, key=lambda r: int(r["tradeId"])):
                         if seen is not None and int(t["tradeId"]) > seen:

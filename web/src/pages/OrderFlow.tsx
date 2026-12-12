@@ -2,7 +2,7 @@
 // React renders the controls and the top bar (refreshed <= 4x/s from OrderFlowState); the chart itself
 // is driven by OrderFlowChart's requestAnimationFrame loop.
 import { useQuery, useQueryClient } from "@tanstack/react-query";
-import { ArrowLeft, Moon, Pause, Pin, Play, Square, Sun } from "lucide-react";
+import { ArrowLeft, Moon, Pause, Pin, Play, SlidersHorizontal, Square, Sun } from "lucide-react";
 import { useEffect, useMemo, useRef, useState } from "react";
 import { Link, useSearchParams } from "react-router-dom";
 import { ErrorState, Segmented, Skeleton } from "../components/ui";
@@ -19,6 +19,19 @@ const IST_FMT = new Intl.DateTimeFormat("en-GB", { timeZone: "Asia/Kolkata", day
   hour: "2-digit", minute: "2-digit", second: "2-digit", hour12: false });
 const fmtTs = (ms: number | null | undefined) => (ms ? IST_FMT.format(new Date(ms)).replace(",", "") : "—");
 const shortExp = (e: string) => new Date(`${e}T00:00:00Z`).toLocaleDateString("en-IN", { day: "2-digit", month: "short", timeZone: "UTC" });
+
+const PHONE_MQ = "(max-width: 767.98px)";
+/** true below Tailwind's md breakpoint - phones get a layout of their own, not a shrunken desktop */
+function usePhone(): boolean {
+  const [m, setM] = useState(() => typeof window !== "undefined" && window.matchMedia(PHONE_MQ).matches);
+  useEffect(() => {
+    const q = window.matchMedia(PHONE_MQ);
+    const on = () => setM(q.matches);
+    q.addEventListener("change", on);
+    return () => q.removeEventListener("change", on);
+  }, []);
+  return m;
+}
 
 interface Summary { stats: Stats | null; status: Status | null; selection: Selection | null; state: string; snapshotTs: number | null; bucket: number | null }
 
@@ -53,7 +66,13 @@ export default function OrderFlowPage({ crypto = false }: { crypto?: boolean }) 
   const [candleErr, setCandleErr] = useState<unknown>(null);
   const [replayGen, setReplayGen] = useState(0);
   const [reload, setReload] = useState(0);
-  const [profileOn, setProfileOn] = useState(true);
+  const phone = usePhone();
+  const [profileOn, setProfileOn] = useState(() => !window.matchMedia(PHONE_MQ).matches);
+  const [vpOn, setVpOn] = useState(true);
+  const [zonesOn, setZonesOn] = useState(true);
+  const [dpocOn, setDpocOn] = useState(true);
+  const [deltaOn, setDeltaOn] = useState(true);
+  const [moreOpen, setMoreOpen] = useState(false);
   const [picked, setPicked] = useState<number | null>(null);      // clicked candle; null = follow the live candle
   const [hovered, setHovered] = useState<number | null>(null);    // candle under the pointer (preview)
   const [approxJobs, setApproxJobs] = useState<Record<string, { state: string; done?: number; total?: number }>>({});
@@ -167,25 +186,38 @@ export default function OrderFlowPage({ crypto = false }: { crypto?: boolean }) 
   };
 
   return (
-    <div className="flex h-[calc(100dvh-24px)] flex-col gap-2 pt-2 md:h-[calc(100dvh-16px)]">
+    <div className="flex min-h-[calc(100dvh-24px)] flex-col gap-2 pt-2 md:h-[calc(100dvh-16px)] md:min-h-0">
       {/* ---- controls */}
-      <div className="panel flex shrink-0 flex-nowrap items-center gap-2 overflow-x-auto p-2">
+      <div className={phone ? "flex shrink-0 flex-col gap-2" : "panel flex shrink-0 flex-nowrap items-center gap-2 overflow-x-auto p-2"}>
+      <div className={phone ? "panel flex items-center gap-2 p-2" : "contents"}>
         <Link to={`${crypto ? "/crypto" : ""}/chain?${qs({ s: symbol, e: pinFromChain })}`} className="raised inline-flex h-[34px] items-center gap-1 px-2.5 text-[13px] text-muted hover:text-ink">
-          <ArrowLeft className="h-4 w-4" aria-hidden /> Chain
+          <ArrowLeft className="h-4 w-4" aria-hidden /><span className="hidden md:inline">Chain</span>
         </Link>
         <SymbolPicker value={symbol} segments={segments} onPick={setSymbol} />
+        {phone && (
+          <button className={`raised ml-auto grid h-[34px] w-[34px] shrink-0 place-items-center ${moreOpen ? "text-accent" : "text-muted"}`}
+            aria-label="More controls" aria-expanded={moreOpen} onClick={() => setMoreOpen(!moreOpen)}><SlidersHorizontal className="h-4 w-4" /></button>
+        )}
+      </div>
+      {phone && <div className="flex [&>*]:flex-1"><Segmented label="Timeframe" value={tf} onChange={setTf} options={cfg.data.timeframes.map((t) => ({ value: t, label: t }))} /></div>}
+      {(!phone || moreOpen) && (
+      <div className={phone ? "panel flex shrink-0 flex-wrap items-center gap-2 p-2" : "contents"}>
         <div className="flex flex-wrap gap-1" role="tablist" aria-label="Favourites">
           {favourites.map((f) => (
             <button key={f} role="tab" aria-selected={f === symbol} onClick={() => setSymbol(f)}
               className={`rounded-md px-2.5 py-1 text-[13px] font-semibold ${f === symbol ? "bg-accent text-white" : "raised text-muted hover:text-ink"}`}>{f}</button>
           ))}
         </div>
-        <Segmented label="Timeframe" value={tf} onChange={setTf} options={cfg.data.timeframes.map((t) => ({ value: t, label: t }))} />
+        {!phone && <Segmented label="Timeframe" value={tf} onChange={setTf} options={cfg.data.timeframes.map((t) => ({ value: t, label: t }))} />}
         <Segmented label="Mapping" value={mapping} onChange={(m) => sock.current?.send({ op: "mapping", mode: m })}
           options={[{ value: "implied", label: "Implied" }, { value: "strike", label: "Strike" }]} />
         <Toggle on={ladderOn} set={setLadderOn} label="Ladder" />
         <Toggle on={fpOn} set={setFpOn} label="Footprint" />
         <Toggle on={profileOn} set={setProfileOn} label="Profile" />
+        <Toggle on={vpOn} set={setVpOn} label="VP" />
+        <Toggle on={zonesOn} set={setZonesOn} label="S/R" />
+        <Toggle on={dpocOn} set={setDpocOn} label="dPOC" />
+        <Toggle on={deltaOn} set={setDeltaOn} label="Δ pane" />
         <Segmented label="Data" value={mode} onChange={(m) => { setMode(m); if (m === "live") api("/api/orderflow/replay/stop", { method: "POST" }).catch(() => undefined); }}
           options={[{ value: "live", label: "Live" }, { value: "replay", label: "Replay" }]} />
         <button className="raised ml-auto grid h-[34px] w-[34px] place-items-center text-muted hover:text-ink" aria-label="Toggle theme"
@@ -193,9 +225,11 @@ export default function OrderFlowPage({ crypto = false }: { crypto?: boolean }) 
           {theme === "light" ? <Moon className="h-4 w-4" /> : <Sun className="h-4 w-4" />}
         </button>
       </div>
+      )}
+      </div>
 
       {/* ---- top bar */}
-      <TopBar stats={stats} status={status} state={sum.state} snapshotTs={sum.snapshotTs} conn={conn} rtt={sock.current?.rttMs ?? null} mode={mode} />
+      <TopBar stats={stats} status={status} state={sum.state} snapshotTs={sum.snapshotTs} conn={conn} rtt={sock.current?.rttMs ?? null} mode={mode} phone={phone} />
 
       {/* ---- one fixed-height row (no layout shift): expiries + backfill in live mode, the replay bar in replay */}
       <div className="h-[42px] shrink-0">
@@ -209,8 +243,8 @@ export default function OrderFlowPage({ crypto = false }: { crypto?: boolean }) 
       </div>
 
       {/* ---- chart + candle profile panel (notices overlay the chart, so they never move the layout) */}
-      <div className="flex min-h-[380px] flex-1 gap-2">
-      <div className="panel relative min-w-0 flex-1 overflow-hidden p-1">
+      <div className={`flex gap-2 ${phone ? "flex-col" : "min-h-[380px] flex-1"}`}>
+      <div className={`panel relative min-w-0 flex-1 overflow-hidden p-1 dark:border-[#1e2738] dark:bg-[#070b14] ${phone ? "h-[64dvh] flex-none" : ""}`}>
         {(wsError || candleErr || (marketInfo && marketInfo.state !== "ready" && mode === "live")) && (
           <div className="absolute left-1/2 top-10 z-10 -translate-x-1/2 rounded-lg border border-line bg-surface px-3 py-1.5 text-[13px] shadow"
             role={wsError || candleErr ? "alert" : "status"}>
@@ -220,11 +254,13 @@ export default function OrderFlowPage({ crypto = false }: { crypto?: boolean }) 
             </span>
           </div>
         )}
-        <OrderFlowChart st={st} cfg={cfg.data} symbol={symbol} mode={mode} expiries={filter}
+        <OrderFlowChart st={st} cfg={cfg.data} symbol={symbol} mode={mode} expiries={filter} tf={tf}
           onPickCandle={(t) => { setPicked(t); if (t !== null) setProfileOn(true); }}
           onHoverCandle={setHovered}
-          toggles={{ ladder: ladderOn, footprint: fpOn, highlightStrike: strikeParam ? Number(strikeParam) : null }} />
-        <Legend cfg={cfg.data} />
+          toggles={{ ladder: ladderOn, footprint: fpOn, highlightStrike: strikeParam ? Number(strikeParam) : null,
+            vp: vpOn, zones: zonesOn, dpoc: dpocOn, delta: deltaOn }} />
+        <LiveBadge state={sum.state} conn={conn} mode={mode} />
+        {!phone && <Legend cfg={cfg.data} />}
       </div>
       {profileOn && <ProfilePanel profile={profile} now={profileNow} picked={hovered ?? picked} hovering={hovered !== null}
         unit={stats?.quantity_unit ?? "lots"} onClose={() => { setProfileOn(false); setPicked(null); }} />}
@@ -236,8 +272,8 @@ export default function OrderFlowPage({ crypto = false }: { crypto?: boolean }) 
 function Toggle({ on, set, label }: { on: boolean; set: (v: boolean) => void; label: string }) {
   return (
     <button type="button" aria-pressed={on} onClick={() => set(!on)}
-      className={`h-[34px] rounded-md px-2.5 text-[13px] font-semibold ${on ? "bg-accent/15 text-accent" : "raised text-muted"}`}>
-      {label} {on ? "on" : "off"}
+      className={`h-[34px] shrink-0 whitespace-nowrap rounded-md px-2.5 text-[13px] font-semibold ${on ? "bg-accent/15 text-accent" : "raised text-muted line-through decoration-1"}`}>
+      {label}
     </button>
   );
 }
@@ -248,7 +284,7 @@ function SymbolPicker({ value, segments, onPick }: { value: string; segments: Re
   const all = useMemo(() => Object.entries(segments).flatMap(([seg, l]) => l.map((u) => ({ u, seg }))), [segments]);
   return (
     <form className="flex items-center" onSubmit={(e) => { e.preventDefault(); if (all.some((x) => x.u === text.toUpperCase())) onPick(text); }}>
-      <input className="field h-[34px] w-[150px] uppercase" list="of-symbols" value={text} aria-label="Symbol"
+      <input className="field h-[34px] w-[104px] uppercase md:w-[150px]" list="of-symbols" value={text} aria-label="Symbol"
         onChange={(e) => { setText(e.target.value); const v = e.target.value.toUpperCase(); if (all.some((x) => x.u === v)) onPick(v); }}
         onFocus={(e) => e.target.select()} placeholder="Symbol" />
       <datalist id="of-symbols">
@@ -258,12 +294,22 @@ function SymbolPicker({ value, segments, onPick }: { value: string; segments: Re
   );
 }
 
-function TopBar({ stats, status, state, snapshotTs, conn, rtt, mode }:
-  { stats: Stats | null; status: Status | null; state: string; snapshotTs: number | null; conn: SockState; rtt: number | null; mode: string }) {
+function TopBar({ stats, status, state, snapshotTs, conn, rtt, mode, phone }:
+  { stats: Stats | null; status: Status | null; state: string; snapshotTs: number | null; conn: SockState; rtt: number | null; mode: string; phone: boolean }) {
   const sup = stats?.support_dq ?? 0, res = stats?.resistance_dq ?? 0;
   const tot = sup + res || 1;
   const net = stats?.session_net_delta ?? 0;
   const live = conn === "open" && (state === "LIVE" || state === "REPLAY");
+  if (phone) return (                                   // phone: the three numbers that matter, large and on one line
+    <div className="panel flex h-[48px] shrink-0 items-center justify-between gap-3 px-3">
+      <span className="text-[12px] text-muted">LTP <b className="num block text-[16px] leading-5 text-ink">{stats?.spot?.toLocaleString("en-IN", { maximumFractionDigits: 2 }) ?? "—"}</b></span>
+      <span className="flex h-2 min-w-0 flex-1 overflow-hidden rounded-full bg-raised" title="support vs resistance on screen">
+        <i className="h-full bg-up" style={{ width: `${(sup / tot) * 100}%` }} /><i className="h-full bg-down" style={{ width: `${(res / tot) * 100}%` }} />
+      </span>
+      <span className="text-right text-[12px] text-muted">Net Δ <b className={`num block text-[16px] leading-5 ${net >= 0 ? "text-up" : "text-down"}`}>{net >= 0 ? "+" : ""}{compact(net)}</b></span>
+      {state === "MARKET_CLOSED" && <span className="rounded-full bg-[#f59e0b]/20 px-2 py-0.5 text-[11px] font-semibold text-[#fbbf24]">Closed</span>}
+    </div>
+  );
   return (
     <div className="panel flex h-[64px] shrink-0 flex-col justify-center gap-1 overflow-hidden px-3 text-[13.5px]">
      <div className="flex flex-nowrap items-center gap-x-5 overflow-x-auto whitespace-nowrap">
@@ -396,15 +442,34 @@ function ReplayBar({ market, info, onStarted }: { market: string; info: ReplayIn
   );
 }
 
+function LiveBadge({ state, conn, mode }: { state: string; conn: SockState; mode: string }) {
+  const live = conn === "open" && state === "LIVE";
+  const label = conn !== "open" ? (conn === "connecting" ? "Connecting" : "Offline") : mode === "replay" ? "Replay"
+    : state === "MARKET_CLOSED" ? "Closed" : state === "STALE" ? "Stale" : live ? "Live" : state || "—";
+  const color = live ? "#10b981" : mode === "replay" ? "#60a5fa" : conn === "open" && state !== "STALE" ? "#f59e0b" : "#e11d48";
+  return (
+    <div className="pointer-events-none absolute left-2 top-2 z-10 flex items-center gap-1.5 rounded-full border border-white/10 bg-[#0b1220]/85 px-2.5 py-1 text-[11.5px] font-semibold uppercase tracking-wide text-white"
+      role="status" aria-label={`Data: ${label}`}>
+      <span className="relative flex h-2 w-2">
+        {live && <span className="absolute inline-flex h-full w-full animate-ping rounded-full opacity-75" style={{ background: color }} />}
+        <span className="relative inline-flex h-2 w-2 rounded-full" style={{ background: color }} />
+      </span>
+      {label}
+    </div>
+  );
+}
+
 function Legend({ cfg }: { cfg: OfConfig }) {
   const c = cfg.ui.colors;
   const sw = (color: string) => <i className="inline-block h-2.5 w-2.5 rounded-sm" style={{ background: color }} />;
   return (
-    <div className="pointer-events-none absolute left-3 top-2 flex flex-wrap gap-3 text-[11.5px] text-muted">
+    <div className="pointer-events-none absolute left-[92px] top-[9px] z-10 flex flex-wrap gap-3 text-[11.5px] text-muted">
       <span className="flex items-center gap-1">{sw(c.resistance)} Resistance (CE ask + PE bid)</span>
       <span className="flex items-center gap-1">{sw(c.support)} Support (CE bid + PE ask)</span>
       <span className="flex items-center gap-1">{sw(c.bearish)}|{sw(c.bullish)} Footprint bearish | bullish</span>
-      <span className="flex items-center gap-1"><i className="inline-block h-2.5 w-2.5 rounded-sm border" style={{ borderColor: c.imbalance_outline }} /> Imbalance ≥ {cfg.imbalance_ratio}×</span>
+      <span className="flex items-center gap-1">{sw(c.imbalance_outline)} Imbalance ≥ {cfg.imbalance_ratio}× · POC</span>
+      <span className="flex items-center gap-1"><i className="inline-block w-4 border-t border-dashed" style={{ borderColor: c.imbalance_outline }} /> dPOC</span>
+      <span className="flex items-center gap-1"><i className="inline-block w-4 border-t border-dashed border-current" /> VAH / VAL (70%)</span>
     </div>
   );
 }
