@@ -11,9 +11,6 @@ import { applyTheme, usePrefs } from "./lib/store";
 import DesktopPage from "./pages/Desktop";
 
 const OptionChain = lazy(() => import("./pages/OptionChain"));
-const Charts = lazy(() => import("./pages/Charts"));
-const Depth = lazy(() => import("./pages/Depth"));
-const History = lazy(() => import("./pages/History"));
 const Recorder = lazy(() => import("./pages/Recorder"));
 const Settings = lazy(() => import("./pages/Settings"));
 const DebugFutures = lazy(() => import("./pages/DebugFutures"));
@@ -66,11 +63,6 @@ function App() {
             <Route path="/crypto/chain" element={<OptionChain crypto />} />
             <Route path="/orderflow" element={<OrderFlow />} />
             <Route path="/crypto/orderflow" element={<OrderFlow crypto />} />
-            <Route path="/charts" element={<Charts />} />
-            <Route path="/crypto/charts" element={<Charts crypto />} />
-            <Route path="/depth" element={<Depth />} />
-            <Route path="/crypto/depth" element={<Depth crypto />} />
-            <Route path="/history" element={<History />} />
             <Route path="/recorder" element={<Recorder />} />
             <Route path="/settings" element={<Settings />} />
             <Route path="/debug/futures" element={<DebugFutures />} />

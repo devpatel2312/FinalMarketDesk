@@ -99,6 +99,8 @@ historical_approx:                       # SPEC "HISTORICAL APPROXIMATE FOOTPRIN
   approx_strikes: 10                     # ATM +/- N strikes per side
   max_days_back: 20
   requests_per_min: 30                   # Nubra history limit is 60/min, shared with the recorder backfill
+  crypto_requests_per_min: 120           # Binance option klines (crypto backfill), inside the 400/min weight budget
+  crypto_max_days_back: 30
 
 limits:
   nubra:

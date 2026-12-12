@@ -9,12 +9,16 @@ import { ErrorState, Segmented, Skeleton } from "../components/ui";
 import { api, qs } from "../lib/api";
 import { applyTheme, usePrefs } from "../lib/store";
 import { OrderFlowChart } from "../orderflow/OrderFlowChart";
-import { ProfilePanel, useProfile } from "../orderflow/ProfilePanel";
 import { OrderFlowSocket, type SockState } from "../orderflow/socket";
 import { compact, OrderFlowState } from "../orderflow/state";
 import type { CandleProfile, ChartCandle, OfConfig, ReplayInfo, Selection, ServerMsg, Stats, Status } from "../orderflow/types";
 
-const RANGE_DAYS: Record<string, number> = { "1m": 2, "3m": 5, "5m": 7, "15m": 20 };
+// history loaded per chart timeframe (days); must stay within the server's MAX_RANGE_DAYS
+const RANGE_DAYS: Record<string, number> = { "1m": 2, "3m": 5, "5m": 7, "15m": 20, "30m": 31, "1h": 31, "2h": 62, "3h": 62,
+  "4h": 62, "1d": 730, "3d": 1460, "1w": 2920, "1mo": 3650 };
+const TF_LABEL: Record<string, string> = { "1m": "1m", "3m": "3m", "5m": "5m", "15m": "15m", "30m": "30m", "1h": "1h", "2h": "2h",
+  "3h": "3h", "4h": "4h", "1d": "1D", "3d": "3D", "1w": "1W", "1mo": "1M" };
+const CHART_REFRESH_MS = 60_000;       // 30m .. 1M charts get no live footprint pushes: reload their candles
 const IST_FMT = new Intl.DateTimeFormat("en-GB", { timeZone: "Asia/Kolkata", day: "2-digit", month: "2-digit", year: "numeric",
   hour: "2-digit", minute: "2-digit", second: "2-digit", hour12: false });
 const fmtTs = (ms: number | null | undefined) => (ms ? IST_FMT.format(new Date(ms)).replace(",", "") : "—");
@@ -59,7 +63,6 @@ export default function OrderFlowPage({ crypto = false }: { crypto?: boolean }) 
   const [mode, setMode] = useState<"live" | "replay">("live");
   const [tf, setTf] = useState("1m");
   const [ladderOn, setLadderOn] = useState(true);
-  const [fpOn, setFpOn] = useState(true);
   const [filter, setFilter] = useState<string[] | null>(null);
   const [conn, setConn] = useState<SockState>("connecting");
   const [wsError, setWsError] = useState<string | null>(null);
@@ -67,14 +70,9 @@ export default function OrderFlowPage({ crypto = false }: { crypto?: boolean }) 
   const [replayGen, setReplayGen] = useState(0);
   const [reload, setReload] = useState(0);
   const phone = usePhone();
-  const [profileOn, setProfileOn] = useState(() => !window.matchMedia(PHONE_MQ).matches);
   const [vpOn, setVpOn] = useState(true);
-  const [zonesOn, setZonesOn] = useState(true);
-  const [dpocOn, setDpocOn] = useState(true);
   const [deltaOn, setDeltaOn] = useState(true);
   const [moreOpen, setMoreOpen] = useState(false);
-  const [picked, setPicked] = useState<number | null>(null);      // clicked candle; null = follow the live candle
-  const [hovered, setHovered] = useState<number | null>(null);    // candle under the pointer (preview)
   const [approxJobs, setApproxJobs] = useState<Record<string, { state: string; done?: number; total?: number }>>({});
   const theme = usePrefs((p) => p.theme);
   const setPrefs = usePrefs((p) => p.set);
@@ -88,8 +86,6 @@ export default function OrderFlowPage({ crypto = false }: { crypto?: boolean }) 
     [symbol, mode, replayGen, cfg.data]);
   const sock = useRef<OrderFlowSocket | null>(null);
   const sum = useSummary(st);
-  const { profile, now: profileNow } = useProfile(st, hovered ?? picked);
-  useEffect(() => { setPicked(null); setHovered(null); }, [symbol, tf, mode]);
   useEffect(() => {                         // spec: dark by default (config ui.theme) unless the user chose a theme
     if (theme !== "system" || !cfg.data) return;
     applyTheme(cfg.data.ui.theme);
@@ -129,15 +125,20 @@ export default function OrderFlowPage({ crypto = false }: { crypto?: boolean }) 
     load();
     api<{ profiles: CandleProfile[] }>(`/api/orderflow/profile/${encodeURIComponent(symbol)}?${qs({ tf, mode, from: to - RANGE_DAYS[tf] * 86_400_000, to, expiries: exps })}`)
       .then((r) => { if (!stop) { st.profiles.clear(); st.applyProfiles(r.profiles); } })
-      .catch(() => undefined);                       // profiles are optional history; live ones arrive over the WS
-    return () => { stop = true; };
+      .catch(() => undefined);                       // verdicts for the candle card; live ones arrive over the WS
+    const live = cfg.data.timeframes.includes(tf);
+    const id = live ? null : setInterval(load, CHART_REFRESH_MS);
+    return () => { stop = true; if (id) clearInterval(id); };
   }, [st, tf, symbol, mode, cfg.data, reload, filter]);
 
   // ---- approximate historical footprint (India): queue the loaded range, poll progress, reload when done
   const backfill = () => {
     const to = Date.now() + 60_000;
+    const ha = cfg.data!.historical_approx;           // longer charts are summed from 15m footprint: queue those days
+    const ftf = cfg.data!.timeframes.includes(tf) ? tf : "15m";
+    const days = Math.min(RANGE_DAYS[tf], crypto ? ha.crypto_max_days_back ?? ha.max_days_back : ha.max_days_back);
     api<{ approx_jobs: Record<string, string> }>(`/api/orderflow/candles/${encodeURIComponent(symbol)}?${qs({
-      tf, mode, approx: true, from: to - RANGE_DAYS[tf] * 86_400_000, to })}`)
+      tf: ftf, mode, approx: true, from: to - days * 86_400_000, to })}`)
       .then((r) => setApproxJobs(Object.fromEntries(Object.entries(r.approx_jobs).map(([d, s]) => [d, { state: s }]))))
       .catch((e) => setCandleErr(e));
   };
@@ -194,12 +195,13 @@ export default function OrderFlowPage({ crypto = false }: { crypto?: boolean }) 
           <ArrowLeft className="h-4 w-4" aria-hidden /><span className="hidden md:inline">Chain</span>
         </Link>
         <SymbolPicker value={symbol} segments={segments} onPick={setSymbol} />
+        {phone && <TfSelect value={tf} onChange={setTf} options={cfg.data.chart_timeframes ?? cfg.data.timeframes} />}
         {phone && (
           <button className={`raised ml-auto grid h-[34px] w-[34px] shrink-0 place-items-center ${moreOpen ? "text-accent" : "text-muted"}`}
             aria-label="More controls" aria-expanded={moreOpen} onClick={() => setMoreOpen(!moreOpen)}><SlidersHorizontal className="h-4 w-4" /></button>
         )}
       </div>
-      {phone && <div className="flex [&>*]:flex-1"><Segmented label="Timeframe" value={tf} onChange={setTf} options={cfg.data.timeframes.map((t) => ({ value: t, label: t }))} /></div>}
+      
       {(!phone || moreOpen) && (
       <div className={phone ? "panel flex shrink-0 flex-wrap items-center gap-2 p-2" : "contents"}>
         <div className="flex flex-wrap gap-1" role="tablist" aria-label="Favourites">
@@ -208,15 +210,11 @@ export default function OrderFlowPage({ crypto = false }: { crypto?: boolean }) 
               className={`rounded-md px-2.5 py-1 text-[13px] font-semibold ${f === symbol ? "bg-accent text-white" : "raised text-muted hover:text-ink"}`}>{f}</button>
           ))}
         </div>
-        {!phone && <Segmented label="Timeframe" value={tf} onChange={setTf} options={cfg.data.timeframes.map((t) => ({ value: t, label: t }))} />}
+        {!phone && <TfSelect value={tf} onChange={setTf} options={cfg.data.chart_timeframes ?? cfg.data.timeframes} />}
         <Segmented label="Mapping" value={mapping} onChange={(m) => sock.current?.send({ op: "mapping", mode: m })}
           options={[{ value: "implied", label: "Implied" }, { value: "strike", label: "Strike" }]} />
         <Toggle on={ladderOn} set={setLadderOn} label="Ladder" />
-        <Toggle on={fpOn} set={setFpOn} label="Footprint" />
-        <Toggle on={profileOn} set={setProfileOn} label="Profile" />
         <Toggle on={vpOn} set={setVpOn} label="VP" />
-        <Toggle on={zonesOn} set={setZonesOn} label="S/R" />
-        <Toggle on={dpocOn} set={setDpocOn} label="dPOC" />
         <Toggle on={deltaOn} set={setDeltaOn} label="Δ pane" />
         <Segmented label="Data" value={mode} onChange={(m) => { setMode(m); if (m === "live") api("/api/orderflow/replay/stop", { method: "POST" }).catch(() => undefined); }}
           options={[{ value: "live", label: "Live" }, { value: "replay", label: "Replay" }]} />
@@ -235,7 +233,7 @@ export default function OrderFlowPage({ crypto = false }: { crypto?: boolean }) 
       <div className="h-[42px] shrink-0">
         {mode === "live" ? (
           <ExpiryBar sel={sum.selection} filter={filter} setFilter={setFilter} onToggle={toggleExpiry}
-            extra={!crypto && cfg.data.historical_approx.enabled ? <ApproxControl jobs={approxJobs} onStart={backfill} /> : null} />
+            extra={cfg.data.historical_approx.enabled ? <ApproxControl jobs={approxJobs} onStart={backfill} /> : null} />
         ) : (
           <ReplayBar market={market} info={status?.replay ?? null}
             onStarted={() => { qc.invalidateQueries({ queryKey: ["of-indices"] }); setReplayGen((g) => g + 1); }} />
@@ -255,17 +253,22 @@ export default function OrderFlowPage({ crypto = false }: { crypto?: boolean }) 
           </div>
         )}
         <OrderFlowChart st={st} cfg={cfg.data} symbol={symbol} mode={mode} expiries={filter} tf={tf}
-          onPickCandle={(t) => { setPicked(t); if (t !== null) setProfileOn(true); }}
-          onHoverCandle={setHovered}
-          toggles={{ ladder: ladderOn, footprint: fpOn, highlightStrike: strikeParam ? Number(strikeParam) : null,
-            vp: vpOn, zones: zonesOn, dpoc: dpocOn, delta: deltaOn }} />
+          toggles={{ ladder: ladderOn, footprint: true, highlightStrike: strikeParam ? Number(strikeParam) : null,
+            vp: vpOn, zones: false, dpoc: false, delta: deltaOn }} />
         <LiveBadge state={sum.state} conn={conn} mode={mode} />
         {!phone && <Legend cfg={cfg.data} />}
       </div>
-      {profileOn && <ProfilePanel profile={profile} now={profileNow} picked={hovered ?? picked} hovering={hovered !== null}
-        unit={stats?.quantity_unit ?? "lots"} onClose={() => { setProfileOn(false); setPicked(null); }} />}
       </div>
     </div>
+  );
+}
+
+function TfSelect({ value, onChange, options }: { value: string; onChange: (v: string) => void; options: string[] }) {
+  return (
+    <select className="field h-[34px] w-[84px] shrink-0 font-semibold" value={value} aria-label="Timeframe"
+      onChange={(e) => onChange(e.target.value)}>
+      {options.map((t) => <option key={t} value={t}>{TF_LABEL[t] ?? t}</option>)}
+    </select>
   );
 }
 
@@ -466,10 +469,7 @@ function Legend({ cfg }: { cfg: OfConfig }) {
     <div className="pointer-events-none absolute left-[92px] top-[9px] z-10 flex flex-wrap gap-3 text-[11.5px] text-muted">
       <span className="flex items-center gap-1">{sw(c.resistance)} Resistance (CE ask + PE bid)</span>
       <span className="flex items-center gap-1">{sw(c.support)} Support (CE bid + PE ask)</span>
-      <span className="flex items-center gap-1">{sw(c.bearish)}|{sw(c.bullish)} Footprint bearish | bullish</span>
-      <span className="flex items-center gap-1">{sw(c.imbalance_outline)} Imbalance ≥ {cfg.imbalance_ratio}× · POC</span>
-      <span className="flex items-center gap-1"><i className="inline-block w-4 border-t border-dashed" style={{ borderColor: c.imbalance_outline }} /> dPOC</span>
-      <span className="flex items-center gap-1"><i className="inline-block w-4 border-t border-dashed border-current" /> VAH / VAL (70%)</span>
+      <span className="flex items-center gap-1">{sw(c.bullish)}{sw(c.bearish)} Volume profile (buy | sell)</span>
     </div>
   );
 }

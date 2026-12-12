@@ -21,7 +21,7 @@ from typing import AsyncIterator, Callable
 import httpx
 import orjson
 
-from ..candles import TF_MINUTES
+from ..candles import resample
 from ..config import Settings
 from ..expiry_selector import ExpiryStats
 from ..instruments import InstrumentStore, segment_of
@@ -486,21 +486,22 @@ class BinanceSource(MarketDataSource):
     async def candles(self, underlying: str, tf: str, start_ms: int, end_ms: int) -> list[Candle]:
         """Spot klines of <U>USDT (XAU/XAG have no spot pair: USD-M futures klines instead)."""
         u = underlying.upper()
-        step = TF_MINUTES[tf] * 60_000
+        # Binance kline intervals; 3h does not exist -> 1h bars merged. Days/weeks/months are UTC like ours.
+        interval = {"3h": "1h", "1mo": "1M"}.get(tf, tf)
         for base, path in ((SPOT, "/api/v3/klines"), (FAPI, "/fapi/v1/klines")):
             out: list[Candle] = []
             t = start_ms
             try:
                 while t < end_ms:
-                    rows = await self._get(path, base=base, symbol=f"{u}USDT", interval=tf, startTime=t,
+                    rows = await self._get(path, base=base, symbol=f"{u}USDT", interval=interval, startTime=t,
                                            endTime=end_ms, limit=1000)
                     if not rows:
                         break
                     out += bn.spot_klines(rows, tf)
-                    t = int(rows[-1][0]) + step
+                    t = int(rows[-1][6]) + 1                         # after the last bar's close time
                     if len(rows) < 1000:
                         break
-                return out
+                return resample(out, tf) if interval != tf else out
             except httpx.HTTPStatusError as e:
                 log.info("candles %s via %s unavailable (%s); trying next", u, base, e.response.status_code)
         return []

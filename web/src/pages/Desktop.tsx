@@ -24,7 +24,7 @@ function QuoteCard({ q, crypto, i }: { q: Quote; crypto: boolean; i: number }) {
   const up = (q.chg ?? 0) >= 0;
   const fmt = (v: number | null) => (v === null ? "—" : crypto ? v.toLocaleString("en-US", { maximumFractionDigits: 2 }) : indian(v, 2));
   return (
-    <Link to={crypto ? `/crypto/charts?i=${encodeURIComponent(q.id ?? "")}` : `/charts?i=${encodeURIComponent(q.id ?? "")}`}
+    <Link to={`${crypto ? "/crypto/chain" : "/chain"}?s=${encodeURIComponent(q.name.toUpperCase())}`}
       className="panel rise flex items-center justify-between gap-3 p-4 hover:border-accent" style={{ animationDelay: `${120 + i * 40}ms` }}>
       <div className="min-w-0">
         <div className="text-[13px] font-semibold text-muted">{q.name}</div>
@@ -51,11 +51,6 @@ export default function DesktopPage() {
     return {
       "/chain": nifty?.ltp ? `${nifty.name} ${indian(nifty.ltp, 2)} · ${pct(nifty.chg_pct)}` : "Live chain",
       "/crypto/chain": btc?.ltp ? `BTC ${btc.ltp.toLocaleString("en-US", { maximumFractionDigits: 0 })}` : "Binance options",
-      "/charts": "Indices, stocks, futures, options",
-      "/crypto/charts": "Spot and perpetual",
-      "/depth": "20-level order book",
-      "/crypto/depth": "Binance order book",
-      "/history": "1-minute playback, per-second zoom",
       "/recorder": `${running} schedule${running === 1 ? "" : "s"} running · ${indian(p?.inserted ?? 0)} rows`,
       "/settings": "Theme, highlights, columns",
     };

@@ -147,6 +147,8 @@ class HistoricalApprox(_M):
     approx_strikes: int = Field(10, ge=1)
     max_days_back: int = Field(20, ge=1)
     requests_per_min: int = Field(30, ge=1, le=60)
+    crypto_requests_per_min: int = Field(120, ge=1, le=300)   # Binance option klines (weight 1 each, 400/min IP budget)
+    crypto_max_days_back: int = Field(30, ge=1)
 
 
 class NubraLimits(_M):

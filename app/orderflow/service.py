@@ -20,9 +20,10 @@ from . import codec
 from .config import Settings, load_events
 from .expiry_selector import ExpirySelector, ExpiryService, Selection
 from .flow import FlowRouter, UnderlyingFlow
-from .candles import TF_MINUTES
-from .footprint import NO_ORDERFLOW
+from .candles import TF_MINUTES, bucket_start
+from .footprint import CAPTURED, NO_ORDERFLOW
 from .history_approx import HistoryApprox
+from .history_approx_crypto import CryptoHistoryApprox
 from .ladder import LadderRow, diff as ladder_diff
 from .models import MarketState, OptionQuote, SelectionEvent, TradeTick
 from .recorder import OrderFlowRecorder
@@ -30,6 +31,7 @@ from .sources.replay import ReplayEnd, ReplayReset, ReplaySource
 
 log = logging.getLogger("orderflow.service")
 TZ = {"india": "Asia/Kolkata", "crypto": "UTC"}
+TZ_OFFSET_MS = {"india": 19_800_000, "crypto": 0}        # daily-bar boundaries (IST has no DST)
 SNAPSHOT_CANDLES = 300
 SNAPSHOT_PROFILES = 30
 
@@ -192,8 +194,8 @@ class OrderFlowService:
                                           segment_fn=lambda u, rt=rt: str(rt.source.store.info(u).segment))
             rt.recorder = OrderFlowRecorder(self.base, rt.market, TZ[rt.market])
             rt.recorder.start()
-            if rt.market == "india" and self.s.historical_approx.enabled:
-                rt.approx = HistoryApprox(self.s, rt.source, self.base)
+            if self.s.historical_approx.enabled:
+                rt.approx = (HistoryApprox if rt.market == "india" else CryptoHistoryApprox)(self.s, rt.source, self.base)
             rt.tasks += [asyncio.create_task(self._consume(rt), name=f"of-consume-{rt.market}"),
                          asyncio.create_task(self._tick(rt), name=f"of-tick-{rt.market}")]
             rt.expiry_svc.start()
@@ -423,9 +425,10 @@ class OrderFlowService:
         c.last_stats = self.stats(flow, now_ms)
         sel = rt.selector.last.get(flow.u).to_dict() if rt.selector and flow.u in rt.selector.last else \
             {"selected": [e.isoformat() for e in rt.selections.get(flow.u, [])]}
-        fp = [x.view(c.expiries) for x in flow.fp.series(c.tf)[-SNAPSHOT_CANDLES:]]
+        live_tf = c.tf in flow.fp.tfs                 # chart-only timeframes (30m .. 1mo) get no live footprint
+        fp = [x.view(c.expiries) for x in flow.fp.series(c.tf)[-SNAPSHOT_CANDLES:]] if live_tf else []
         c.last_now = flow.profile_now(c.expiries)
-        prof = flow.profile_series(c.tf, expiries=c.expiries)[-SNAPSHOT_PROFILES:]
+        prof = flow.profile_series(c.tf, expiries=c.expiries)[-SNAPSHOT_PROFILES:] if live_tf else []
         return {"type": "snapshot", "symbol": flow.u, "market": rt.market, "mode": rt.mode, "state": state,
                 "snapshot_ts": snap, "t": now_ms, "tf": c.tf, "bucket": flow.bucket,
                 "filter": [e.isoformat() for e in c.expiries] if c.expiries else None, "selection": sel,
@@ -450,7 +453,7 @@ class OrderFlowService:
               for tf, ts in sorted(dirty) if tf == c.tf]
         if fp:
             out["fp"] = fp
-        if pdirty:                                   # candle profiles that changed, in the client's tf / filter
+        if pdirty and c.tf in flow.fp.tfs:           # candle profiles that changed, in the client's tf / filter
             step = TF_MINUTES[c.tf] * 60_000
             starts = sorted({t - t % step for t in pdirty})
             prof = [p for t in starts if (p := flow.profile_candle(c.tf, t, c.expiries))]
@@ -471,6 +474,8 @@ class OrderFlowService:
                       approx: bool = False, expiries: list[date] | None = None) -> dict:
         u = symbol.upper()
         flow = rt.router.flows.get(u)
+        if tf not in self.s.orderflow.timeframes:
+            return await self._chart_candles(rt, u, flow, tf, frm, to, cells, expiries)
         hist = await rt.source.candles(u, tf, frm, to)
         by_ts = {c.ts_ms: {"t": c.ts_ms, "o": c.open, "h": c.high, "l": c.low, "c": c.close, "v": c.volume} for c in hist}
         if flow is not None:                              # live candles newer than the history API has
@@ -494,7 +499,8 @@ class OrderFlowService:
                     if ap is not None:
                         src = ap.candles[tf].get(ts)
                         src = src.view(expiries) if src is not None else None
-                    elif approx and (date.today() - d).days <= self.s.historical_approx.max_days_back:
+                    elif approx and (date.today() - d).days <= (self.s.historical_approx.max_days_back if rt.market == "india"
+                                                                else self.s.historical_approx.crypto_max_days_back):
                         j = rt.approx.enqueue(u, d)
                         jobs[d.isoformat()] = j.state
             if src is None:
@@ -507,3 +513,60 @@ class OrderFlowService:
                     r["cells"] = full["cells"]
             rows.append(r)
         return {"symbol": u, "tf": tf, "candles": rows, "approx_jobs": jobs}
+
+    async def _chart_candles(self, rt: Runtime, u: str, flow, tf: str, frm: int, to: int, cells: bool,
+                             expiries: list[date] | None) -> dict:
+        """30m .. 1mo: OHLC from the source; volume / delta / cells summed from 15m footprint candles
+        (captured first, approximate history where nothing was captured). No live pushes for these."""
+        hist = await rt.source.candles(u, tf, frm, to)
+        off = TZ_OFFSET_MS[rt.market]
+        fp_tfs = self.s.orderflow.timeframes
+        base = "15m" if "15m" in fp_tfs else fp_tfs[-1]
+        agg: dict[int, dict] = {}
+
+        def add(fc) -> None:
+            traded = {px: c for px, c in fc.cells.items() if c.bull_dq or c.bear_dq}   # cancellations only: no volume
+            if not traded:
+                return
+            a = agg.setdefault(bucket_start(fc.ts_ms, tf, off), {"status": "approx", "cells": {}})
+            if fc.status == CAPTURED:
+                a["status"] = CAPTURED
+            for px, cell in traded.items():
+                x = a["cells"].setdefault(px, [0.0, 0.0])
+                x[0] += cell.bull_dq
+                x[1] += cell.bear_dq
+
+        seen: set[int] = set()
+        if flow is not None:
+            for fc in flow.fp.series(base, frm, to):
+                v = fc.view(expiries)
+                if any(c.bull_dq or c.bear_dq for c in v.cells.values()):
+                    add(v)
+                    seen.add(fc.ts_ms)
+        if rt.approx is not None:
+            for d in rt.approx.cached_days(u):
+                day0 = int(datetime(d.year, d.month, d.day, tzinfo=timezone.utc).timestamp() * 1000) - off
+                if day0 + 86_400_000 < frm or day0 > to:
+                    continue
+                st = rt.approx.get(u, d)
+                for fc in st.series(base, frm, to) if st is not None and base in st.candles else []:
+                    if fc.ts_ms not in seen:
+                        add(fc.view(expiries))
+        rows = []
+        for c in sorted(hist, key=lambda c: c.ts_ms):
+            r = {"t": c.ts_ms, "o": c.open, "h": c.high, "l": c.low, "c": c.close, "v": c.volume}
+            a = agg.get(c.ts_ms)
+            if a is None:
+                r["status"] = NO_ORDERFLOW
+            else:
+                cs = a["cells"]
+                r.update(status=a["status"], volume=round(sum(b + s for b, s in cs.values()), 3),
+                         delta=round(sum(b - s for b, s in cs.values()), 3),
+                         poc=max(cs, key=lambda p: cs[p][0] + cs[p][1]) if cs else None)
+                if cells:
+                    r["cells"] = {str(px): {"bull": round(b, 3), "bear": round(s, 3), "bull_qty": 0, "bear_qty": 0,
+                                            "trades": 0, "unknown": 0, "ask_orders": 0, "bid_orders": 0,
+                                            "cancel_qty": 0, "cancel_dq": 0, "imb": None}
+                                  for px, (b, s) in sorted(cs.items())}
+            rows.append(r)
+        return {"symbol": u, "tf": tf, "candles": rows, "approx_jobs": {}}

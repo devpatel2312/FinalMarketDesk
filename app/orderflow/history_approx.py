@@ -223,6 +223,16 @@ class HistoryApprox:
     def _path(self, u: str, d: date) -> Path:
         return self.dir / f"{u}_{d.isoformat()}.json.gz"
 
+    def cached_days(self, u: str) -> list[date]:
+        """Days with an approximate footprint on disk for this underlying."""
+        out = []
+        for p in self.dir.glob(f"{u.upper()}_*.json.gz"):
+            try:
+                out.append(date.fromisoformat(p.name[len(u) + 1:len(u) + 11]))
+            except ValueError:
+                pass
+        return sorted(out)
+
     def get(self, u: str, d: date) -> FootprintStore | None:
         key = (u, d)
         if key not in self.cache and self._path(u, d).exists():

@@ -26,7 +26,9 @@ from datetime import date, datetime, time as dtime, timedelta, timezone
 from pathlib import Path
 from typing import AsyncIterator
 
-from ..candles import resample
+from ..candles import is_daily, resample
+
+IST_OFFSET_MS = 19_800_000
 from ..config import Settings
 from ..expiry_selector import ExpiryStats
 from ..instruments import InstrumentStore, Segment
@@ -483,13 +485,15 @@ class NubraSource(MarketDataSource):
             typ, value = ("INDEX" if info.segment is Segment.INDEX else "STOCK"), u
         out: list[Candle] = []
         t = start_ms
+        daily = is_daily(tf)                  # daily and longer: Nubra "1d" bars (SDK interval list), merged locally
+        chunk = (180 if daily else 5) * 86_400_000
         while t < end_ms:
-            t2 = min(end_ms, t + 5 * 86_400_000)
+            t2 = min(end_ms, t + chunk)
             req = {"exchange": info.exchange, "type": typ, "values": [value],
                    "fields": ["open", "high", "low", "close", "cumulative_volume"],
                    "startDate": datetime.fromtimestamp(t / 1000, timezone.utc).strftime("%Y-%m-%dT%H:%M:%S.000Z"),
                    "endDate": datetime.fromtimestamp(t2 / 1000, timezone.utc).strftime("%Y-%m-%dT%H:%M:%S.000Z"),
-                   "interval": "1m", "intraDay": False, "realTime": False}
+                   "interval": "1d" if daily else "1m", "intraDay": False, "realTime": False}
             try:
                 body = await self._rest_json("post", "charts/timeseries", history=True, json={"query": [req]})
                 out += nb.candles(body, value)
@@ -497,7 +501,7 @@ class NubraSource(MarketDataSource):
                 log.warning("candles %s %s: %s", u, typ, str(e)[:150])
             t = t2
         dedup = {c.ts_ms: c for c in out}
-        return resample([dedup[k] for k in sorted(dedup)], tf)
+        return resample([dedup[k] for k in sorted(dedup)], tf, IST_OFFSET_MS)
 
 
 def stats_from_chain(body: dict) -> ExpiryStats:

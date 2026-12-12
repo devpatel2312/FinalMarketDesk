@@ -1,5 +1,11 @@
 """FastAPI routes for the order-flow chart (docs/WS_PROTOCOL.md). Mounted under /api/orderflow."""
 from __future__ import annotations
+from .candles import CHART_TIMEFRAMES
+
+TF_PATTERN = "^(" + "|".join(CHART_TIMEFRAMES) + ")$"
+# history span a chart may request per timeframe (intraday from 1-minute data, daily and longer from daily bars)
+MAX_RANGE_DAYS = {"1m": 31, "3m": 31, "5m": 31, "15m": 31, "30m": 31, "1h": 31, "2h": 62, "3h": 62, "4h": 62,
+                  "1d": 730, "3d": 1460, "1w": 2920, "1mo": 3650}
 
 import asyncio
 import time
@@ -31,7 +37,7 @@ def make_router(svc: OrderFlowService) -> APIRouter:
     @r.get("/config")
     async def config():
         s = svc.s
-        return {"ui": s.ui.model_dump(), "timeframes": s.orderflow.timeframes, "buckets": s.orderflow.buckets,
+        return {"ui": s.ui.model_dump(), "timeframes": s.orderflow.timeframes, "chart_timeframes": CHART_TIMEFRAMES, "buckets": s.orderflow.buckets,
                 "mapping_mode": s.orderflow.mapping_mode, "footprint_price_source": s.orderflow.footprint_price_source,
                 "imbalance_ratio": s.orderflow.imbalance_ratio, "favourites": s.underlyings.favourites,
                 "max_expiries": s.expiry_selection.max_expiries, "historical_approx": s.historical_approx.model_dump()}
@@ -103,7 +109,7 @@ def make_router(svc: OrderFlowService) -> APIRouter:
 
     # -------------------------------------------------------------------------------- candles
     @r.get("/candles/{symbol}")
-    async def candles(symbol: str, tf: str = Query("1m", pattern="^(1m|3m|5m|15m)$"),
+    async def candles(symbol: str, tf: str = Query("1m", pattern=TF_PATTERN),
                       frm: int | None = Query(None, alias="from"), to: int | None = None, cells: bool = False,
                       approx: bool = False, mode: str = "live", expiries: str | None = None):
         rt = rt_or_404(symbol, mode)
@@ -111,13 +117,13 @@ def make_router(svc: OrderFlowService) -> APIRouter:
         now = rt.now_ms()
         to = to or now + 60_000
         frm = frm or to - 3 * 86_400_000
-        if to - frm > 31 * 86_400_000:
-            raise HTTPException(400, "range too large (max 31 days)")
+        if to - frm > MAX_RANGE_DAYS[tf] * 86_400_000:
+            raise HTTPException(400, f"range too large for {tf} (max {MAX_RANGE_DAYS[tf]} days)")
         exps = [_d(x) for x in expiries.split(",")] if expiries else None
         return await svc.candles(rt, symbol, tf, frm, to, cells, approx, exps)
 
     @r.get("/profile/{symbol}")
-    async def profile(symbol: str, tf: str = Query("1m", pattern="^(1m|3m|5m|15m)$"),
+    async def profile(symbol: str, tf: str = Query("1m", pattern=TF_PATTERN),
                       frm: int | None = Query(None, alias="from"), to: int | None = None,
                       expiries: str | None = None, mode: str = "live"):
         """Candle profiles (docs/SPEC.md "CANDLE PROFILE") of the candles in range, oldest first."""
@@ -125,7 +131,7 @@ def make_router(svc: OrderFlowService) -> APIRouter:
         f = await svc.open_chart(rt, symbol)
         exps = [_d(x) for x in expiries.split(",")] if expiries else None
         return {"symbol": symbol.upper(), "tf": tf, "unit": svc.s.orderflow.quantity_unit,
-                "profiles": f.profile_series(tf, frm or 0, to, exps)}
+                "profiles": f.profile_series(tf, frm or 0, to, exps) if tf in svc.s.orderflow.timeframes else []}
 
     @r.get("/breakdown/{symbol}")
     async def breakdown(symbol: str, price: float, expiries: str | None = None, mode: str = "live", limit: int = 50):
@@ -220,7 +226,7 @@ def make_router(svc: OrderFlowService) -> APIRouter:
             return
         u = symbol.upper()
         await svc.open_chart(rt, u)
-        c = Client(u, tf if tf in svc.s.orderflow.timeframes else "1m")
+        c = Client(u, tf if tf in CHART_TIMEFRAMES else "1m")
         rt.clients.setdefault(u, set()).add(c)
 
         async def sender():
@@ -235,7 +241,7 @@ def make_router(svc: OrderFlowService) -> APIRouter:
                 op = msg.get("op")
                 if op == "ping":
                     c.push({"type": "pong", "t": msg.get("t"), "server_t": int(time.time() * 1000)})
-                elif op == "tf" and msg.get("tf") in svc.s.orderflow.timeframes:
+                elif op == "tf" and msg.get("tf") in CHART_TIMEFRAMES:
                     c.tf, c.need_snapshot = msg["tf"], True
                 elif op == "expiries":
                     lst = msg.get("list")

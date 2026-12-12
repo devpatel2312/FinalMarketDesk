@@ -113,7 +113,7 @@ export interface OfConfig {
     colors: { resistance: string; support: string; bearish: string; bullish: string; imbalance_outline: string;
       approx_opacity: number; no_data_marker: string };
   };
-  timeframes: string[]; buckets: Record<string, number | "auto">; mapping_mode: "implied" | "strike";
+  timeframes: string[]; chart_timeframes?: string[]; buckets: Record<string, number | "auto">; mapping_mode: "implied" | "strike";
   footprint_price_source: string; imbalance_ratio: number; favourites: string[]; max_expiries: number;
-  historical_approx: { enabled: boolean; max_days_back: number };
+  historical_approx: { enabled: boolean; max_days_back: number; crypto_max_days_back?: number };
 }

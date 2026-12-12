@@ -332,7 +332,6 @@ export class ProfilePrimitive extends Layer {
     const vp = tg.vp ? this.profile() : null;
     if (vp && vp.max > 0 && vp.poc !== null) {
       const vpW = Math.round(Math.max(48, Math.min(150, W * 0.11)));
-      const x0 = xr - vpW;
       for (const r of vp.rows) {
         const yT0 = this.y(r.price + bucket), yB = this.y(r.price);
         if (yT0 === null || yB === null || yB < 0 || yT0 > H) continue;
@@ -346,18 +345,7 @@ export class ProfilePrimitive extends Layer {
           ctx.fillStyle = rgba(col.bearish, a); ctx.fillRect(xr - w + wb, yT, w - wb, h);
         }
       }
-      const line = (price: number, label: string, color: string, dash: number[]) => {
-        const y = this.y(price);
-        if (y === null || y < 0 || y > H) return;
-        ctx.strokeStyle = color; ctx.lineWidth = 1; ctx.setLineDash(dash);
-        ctx.beginPath(); ctx.moveTo(0, Math.round(y) + 0.5); ctx.lineTo(xr, Math.round(y) + 0.5); ctx.stroke();
-        ctx.setLineDash([]);
-        ctx.textAlign = "right"; ctx.fillStyle = color;
-        ctx.fillText(`${label} ${price.toLocaleString("en-IN", { maximumFractionDigits: 2 })}`, x0 - 4, y - 7);
-      };
-      line(vp.vah! + bucket, "VAH", rgba(col.text, 0.55), [6, 4]);
-      line(vp.val!, "VAL", rgba(col.text, 0.55), [6, 4]);
-      line(vp.poc + bucket / 2, "POC", rgba(col.imbalance_outline, 0.95), []);
+      // no POC / VAH / VAL lines across the chart (histogram only)
     }
     ctx.restore();
   }

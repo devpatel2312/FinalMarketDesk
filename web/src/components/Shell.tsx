@@ -1,6 +1,6 @@
 import { useQueryClient } from "@tanstack/react-query";
 import {
-  Activity, Bitcoin, CandlestickChart, ChevronsLeft, ChevronsRight, GitCompare, History, House, Layers, LayoutGrid, RadioTower,
+  Activity, Bitcoin, ChevronsLeft, ChevronsRight, GitCompare, House, LayoutGrid, RadioTower,
   Search, Settings, WifiOff,
 } from "lucide-react";
 import { type ReactNode, useEffect, useMemo, useRef, useState } from "react";
@@ -11,25 +11,17 @@ import type { Instrument } from "../lib/types";
 
 export const APPS = [
   { to: "/chain", name: "Option Chain", icon: LayoutGrid },
-  { to: "/crypto/chain", name: "Crypto Option Chain", icon: Bitcoin },
-  { to: "/charts", name: "Charts", icon: CandlestickChart },
-  { to: "/crypto/charts", name: "Crypto Charts", icon: CandlestickChart },
-  { to: "/compare", name: "Compare", icon: GitCompare },
-  { to: "/depth", name: "Market Depth", icon: Layers },
-  { to: "/crypto/depth", name: "Crypto Market Depth", icon: Layers },
   { to: "/orderflow", name: "Order Flow", icon: Activity },
+  { to: "/compare", name: "Compare", icon: GitCompare },
+  { to: "/crypto/chain", name: "Crypto Option Chain", icon: Bitcoin },
   { to: "/crypto/orderflow", name: "Crypto Order Flow", icon: Activity },
-  { to: "/history", name: "History", icon: History },
   { to: "/recorder", name: "Recorder", icon: RadioTower },
   { to: "/settings", name: "Settings", icon: Settings },
 ] as const;
 
 const TABS = [
   { to: "/", name: "Home", icon: House },
-  { to: "/chain", name: "Chain", icon: LayoutGrid },
-  { to: "/charts", name: "Charts", icon: CandlestickChart },
-  { to: "/depth", name: "Depth", icon: Layers },
-  { to: "/recorder", name: "Recorder", icon: RadioTower },
+  ...APPS,
 ];
 
 function ConnBanner() {
@@ -78,10 +70,10 @@ function DockItem({ to, name, icon: Icon, collapsed, end }: { to: string; name: 
 
 function BottomTabs() {
   return (
-    <nav aria-label="Tabs" className="frost fixed inset-x-0 bottom-0 z-40 flex border-t border-line pb-[env(safe-area-inset-bottom)] md:hidden">
+    <nav aria-label="Tabs" className="frost fixed inset-x-0 bottom-0 z-40 flex overflow-x-auto border-t border-line pb-[env(safe-area-inset-bottom)] md:hidden">
       {TABS.map((t) => (
         <NavLink key={t.to} to={t.to} end={t.to === "/"}
-          className={({ isActive }) => `flex flex-1 flex-col items-center gap-0.5 py-2 text-[11px] font-semibold ${isActive ? "text-accent" : "text-muted"}`}>
+          className={({ isActive }) => `flex min-w-[76px] flex-1 flex-col items-center gap-0.5 py-2 text-[10px] font-semibold ${isActive ? "text-accent" : "text-muted"}`}>
           <t.icon className="h-5 w-5" aria-hidden />{t.name}
         </NavLink>
       ))}
@@ -106,9 +98,12 @@ function CommandPalette({ open, onClose }: { open: boolean; onClose: () => void 
     ...pages.map((p) => ({ label: p.name, hint: "Page", go: () => nav(p.to) })),
     ...hits.flatMap((i) => {
       const crypto = i.exchange === "BINANCE";
-      const out = [{ label: i.instrument_id, hint: `Chart · ${i.kind} · ${i.update_style}`, go: () => nav(`${crypto ? "/crypto" : ""}/charts?i=${encodeURIComponent(i.instrument_id)}`) }];
-      if (i.kind !== "index") out.push({ label: i.instrument_id, hint: "Market depth", go: () => nav(`${crypto ? "/crypto" : ""}/depth?i=${encodeURIComponent(i.instrument_id)}`) });
-      return out;
+      const root = crypto ? "/crypto" : "";
+      const symbol = i.underlying || i.symbol;
+      return [
+        { label: symbol, hint: `${crypto ? "Crypto " : ""}Option Chain`, go: () => nav(`${root}/chain?s=${encodeURIComponent(symbol)}`) },
+        { label: symbol, hint: `${crypto ? "Crypto " : ""}Order Flow`, go: () => nav(`${root}/orderflow?s=${encodeURIComponent(symbol)}`) },
+      ];
     }),
   ];
   if (!open) return null;
