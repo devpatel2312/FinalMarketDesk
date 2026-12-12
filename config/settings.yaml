@@ -142,6 +142,7 @@ ui:
     no_data_marker: "#6b7280"
 
 recording:
+  enabled: false                       # live order flow stays on, but no event/profile/snapshot files are written
   dir: data/{env}/orderflow             # {env} = PROD / UAT
   snapshot_every_s: 1
   rotate: daily

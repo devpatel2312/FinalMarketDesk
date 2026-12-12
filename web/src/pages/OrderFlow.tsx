@@ -14,7 +14,7 @@ import { compact, OrderFlowState } from "../orderflow/state";
 import type { CandleProfile, ChartCandle, OfConfig, ReplayInfo, Selection, ServerMsg, Stats, Status } from "../orderflow/types";
 
 // history loaded per chart timeframe (days); must stay within the server's MAX_RANGE_DAYS
-const RANGE_DAYS: Record<string, number> = { "1m": 2, "3m": 5, "5m": 7, "15m": 20, "30m": 31, "1h": 31, "2h": 62, "3h": 62,
+const RANGE_DAYS: Record<string, number> = { "1m": 7, "3m": 10, "5m": 15, "15m": 31, "30m": 31, "1h": 31, "2h": 62, "3h": 62,
   "4h": 62, "1d": 730, "3d": 1460, "1w": 2920, "1mo": 3650 };
 const TF_LABEL: Record<string, string> = { "1m": "1m", "3m": "3m", "5m": "5m", "15m": "15m", "30m": "30m", "1h": "1h", "2h": "2h",
   "3h": "3h", "4h": "4h", "1d": "1D", "3d": "3D", "1w": "1W", "1mo": "1M" };
@@ -132,13 +132,14 @@ export default function OrderFlowPage({ crypto = false }: { crypto?: boolean }) 
   }, [st, tf, symbol, mode, cfg.data, reload, filter]);
 
   // ---- approximate historical footprint (India): queue the loaded range, poll progress, reload when done
-  const backfill = () => {
+  const backfill = (tradingDays: number) => {
     const to = Date.now() + 60_000;
-    const ha = cfg.data!.historical_approx;           // longer charts are summed from 15m footprint: queue those days
-    const ftf = cfg.data!.timeframes.includes(tf) ? tf : "15m";
-    const days = Math.min(RANGE_DAYS[tf], crypto ? ha.crypto_max_days_back ?? ha.max_days_back : ha.max_days_back);
+    const ha = cfg.data!.historical_approx;
+    const maxBack = crypto ? ha.crypto_max_days_back ?? ha.max_days_back : ha.max_days_back;
+    // India trades 5 days a week: N trading days need ~N x 7/5 calendar days (+2 for a holiday); crypto every day
+    const days = Math.min(maxBack, crypto ? tradingDays : Math.ceil(tradingDays * 7 / 5) + 2);
     api<{ approx_jobs: Record<string, string> }>(`/api/orderflow/candles/${encodeURIComponent(symbol)}?${qs({
-      tf: ftf, mode, approx: true, from: to - days * 86_400_000, to })}`)
+      tf: "15m", mode, approx: true, from: to - days * 86_400_000, to })}`)
       .then((r) => setApproxJobs(Object.fromEntries(Object.entries(r.approx_jobs).map(([d, s]) => [d, { state: s }]))))
       .catch((e) => setCandleErr(e));
   };
@@ -233,7 +234,7 @@ export default function OrderFlowPage({ crypto = false }: { crypto?: boolean }) 
       <div className="h-[42px] shrink-0">
         {mode === "live" ? (
           <ExpiryBar sel={sum.selection} filter={filter} setFilter={setFilter} onToggle={toggleExpiry}
-            extra={cfg.data.historical_approx.enabled ? <ApproxControl jobs={approxJobs} onStart={backfill} /> : null} />
+            extra={cfg.data.historical_approx.enabled ? <ApproxControl jobs={approxJobs} onStart={backfill} crypto={crypto} /> : null} />
         ) : (
           <ReplayBar market={market} info={status?.replay ?? null}
             onStarted={() => { qc.invalidateQueries({ queryKey: ["of-indices"] }); setReplayGen((g) => g + 1); }} />
@@ -353,14 +354,21 @@ function TopBar({ stats, status, state, snapshotTs, conn, rtt, mode, phone }:
   );
 }
 
-function ApproxControl({ jobs, onStart }: { jobs: Record<string, { state: string; done?: number; total?: number }>; onStart: () => void }) {
-  const list = Object.entries(jobs);
+function ApproxControl({ jobs, onStart, crypto }: { jobs: Record<string, { state: string; done?: number; total?: number }>;
+  onStart: (days: number) => void; crypto: boolean }) {
+  const [days, setDays] = useState(5);
+  const list = Object.entries(jobs).sort(([a], [b]) => a.localeCompare(b));
   return (
     <span className="flex items-center gap-1.5">
-      <button className="raised rounded-full px-2 py-0.5" onClick={onStart}
-        title="Rebuild an approximate footprint for past sessions in view from Nubra 1-second history (about 4 min per day)">
+      <button className="raised rounded-full px-2 py-0.5" onClick={() => onStart(days)}
+        title={crypto ? "Rebuild an approximate footprint from Binance option 1-minute candles (about 1-2 min per day)"
+          : "Rebuild an approximate footprint from Nubra 1-second history (about 4 min per trading day)"}>
         Backfill approx.
       </button>
+      <select className="field h-[24px] rounded-full px-1.5 py-0 text-[12px]" value={days} aria-label="Backfill days"
+        onChange={(e) => setDays(Number(e.target.value))}>
+        {[1, 3, 5, 10, 20].map((n) => <option key={n} value={n}>{n} {crypto ? "day" : "trading day"}{n > 1 ? "s" : ""}</option>)}
+      </select>
       {list.map(([d, j]) => (
         <span key={d} className={`num rounded-full px-2 py-0.5 ${j.state === "done" ? "bg-up/15 text-up" : j.state === "error" || j.state === "unsupported" ? "bg-down/15 text-down" : "bg-accent/15 text-accent"}`}>
           {d.slice(5)} {j.state === "running" && j.total ? `${j.done}/${j.total}` : j.state}

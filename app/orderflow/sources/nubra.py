@@ -116,8 +116,47 @@ class NubraSource(MarketDataSource):
         self._tasks.append(asyncio.create_task(self._watchdog(), name="nubra-watchdog"))
         log.info("Nubra source ready: %d option underlyings", len(self.store.underlyings()))
 
-    def _load_master(self) -> None:
+    def _master_df(self):
+        """The SDK's instrument master. It is empty when the login-time download failed or Nubra has not published
+        today's list (weekends / holidays): download again, then fall back to the latest list of the last 7 days
+        (same rule as the main app, app/core.py)."""
+        import pandas as pd
+        import requests
+        ok = lambda df: df is not None and not df.empty and "derivative_type" in df.columns \
+            and (df["derivative_type"] == "OPT").any()
         df = self.sdk.DF_REF_DATA
+        if ok(df):
+            return df
+        try:
+            log.info("Nubra instrument master empty in the SDK - downloading today's list again")
+            self.sdk._get_instruments()
+            df = self.sdk.DF_REF_DATA
+            if ok(df):
+                return df
+        except Exception as e:
+            log.warning("Nubra refdata download failed: %s", str(e)[:200])
+        headers = dict(getattr(self.sdk, "HEADERS", None) or type(self.sdk).HEADERS)
+        today = date.today()
+        for k in range(1, 8):
+            d = (today - timedelta(days=k)).isoformat()
+            rows: list[dict] = []
+            for ex in ("NSE", "BSE", "MCX"):
+                url = f"{self.sdk.API_BASE_URL}/refdata/refdata/{d}" + ("" if ex == "NSE" else f"?exchange={ex}")
+                try:
+                    r = requests.get(url, headers=headers, timeout=120)
+                except Exception as e:
+                    log.warning("Nubra refdata %s (%s) failed: %s", d, ex, str(e)[:150])
+                    continue
+                data = r.json().get("refdata") if r.status_code == 200 else None
+                rows += data if isinstance(data, list) else ([data] if data else [])
+            df = pd.DataFrame(rows).rename(columns={"zanskar_name": "nubra_name"}) if rows else None
+            if ok(df):
+                log.warning("Nubra contract list for today is empty - order flow uses the list of %s (%d rows)", d, len(df))
+                return df
+        raise RuntimeError("Nubra instrument master is empty (today and the last 7 days)")
+
+    def _load_master(self) -> None:
+        df = self._master_df()
         segs = set(self.s.underlyings.include_segments.get("india", []))
         opt = df[(df["derivative_type"] == "OPT") & (df["asset_type"].isin(segs))]
         rows = json.loads(opt.to_json(orient="records"))      # NA -> None (pd.NA is not JSON/bool safe)

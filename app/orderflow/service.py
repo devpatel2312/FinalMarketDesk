@@ -20,6 +20,8 @@ from . import codec
 from .config import Settings, load_events
 from .expiry_selector import ExpirySelector, ExpiryService, Selection
 from .flow import FlowRouter, UnderlyingFlow
+from app.tradingcal import is_trading_day
+
 from .candles import TF_MINUTES, bucket_start
 from .footprint import CAPTURED, NO_ORDERFLOW
 from .history_approx import HistoryApprox
@@ -192,8 +194,11 @@ class OrderFlowService:
             rt.expiry_svc = ExpiryService(rt.selector, rt.source.market, rt.source.expiry_stats, rt.source.bounds,
                                           lambda sel, rt=rt: self._on_selection(rt, sel), es.recompute_minutes * 60,
                                           segment_fn=lambda u, rt=rt: str(rt.source.store.info(u).segment))
-            rt.recorder = OrderFlowRecorder(self.base, rt.market, TZ[rt.market])
-            rt.recorder.start()
+            if self.s.recording.enabled:
+                rt.recorder = OrderFlowRecorder(self.base, rt.market, TZ[rt.market])
+                rt.recorder.start()
+            else:
+                log.info("order flow %s live recording disabled", rt.market)
             if self.s.historical_approx.enabled:
                 rt.approx = (HistoryApprox if rt.market == "india" else CryptoHistoryApprox)(self.s, rt.source, self.base)
             rt.tasks += [asyncio.create_task(self._consume(rt), name=f"of-consume-{rt.market}"),
@@ -489,8 +494,8 @@ class OrderFlowService:
         for ts in sorted(by_ts):
             r = by_ts[ts]
             fpc = flow.fp_candle(tf, ts, expiries) if flow is not None else None
-            if fpc is not None and fpc.cells:
-                src = fpc
+            if fpc is not None and any(c.bull_dq or c.bear_dq for c in fpc.cells.values()):
+                src = fpc                                 # captured trades (cancellation-only candles do not count)
             else:
                 src = None
                 if rt.approx is not None:
@@ -500,7 +505,8 @@ class OrderFlowService:
                         src = ap.candles[tf].get(ts)
                         src = src.view(expiries) if src is not None else None
                     elif approx and (date.today() - d).days <= (self.s.historical_approx.max_days_back if rt.market == "india"
-                                                                else self.s.historical_approx.crypto_max_days_back):
+                                                                else self.s.historical_approx.crypto_max_days_back) \
+                            and (rt.market != "india" or is_trading_day(d)):
                         j = rt.approx.enqueue(u, d)
                         jobs[d.isoformat()] = j.state
             if src is None:

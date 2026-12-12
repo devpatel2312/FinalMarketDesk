@@ -207,6 +207,7 @@ class UI(_M):
 
 
 class Recording(_M):
+    enabled: bool = True
     dir: str = "data/{env}/orderflow"
     snapshot_every_s: float = 1
     rotate: Literal["daily"] = "daily"
