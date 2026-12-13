@@ -7,6 +7,7 @@ const api = process.env.API_URL ?? "http://127.0.0.1:8000";
 export default defineConfig({
   plugins: [react(), tailwindcss()],
   server: {
+    allowedHosts: ["sb-vvtj90hxeekr.vercel.run"],
     proxy: {
       "/api/orderflow/stream": { target: api.replace(/^http/, "ws"), ws: true },
       "/api": api,
