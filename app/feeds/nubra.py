@@ -14,6 +14,7 @@ from __future__ import annotations
 
 import asyncio
 import logging
+import threading
 import time
 
 from ..auth import looks_like_auth_error
@@ -26,6 +27,8 @@ log = logging.getLogger("nubra.feed")
 PRICE_DIVISOR = 100.0
 STALL_S = 15          # silent shard during market hours -> restart (with overlap)
 OUTAGE_ALERT_S = 30
+MAX_PENDING_EVENTS = 20_000
+DRAIN_BATCH_SIZE = 1_000
 
 
 def _px(v):
@@ -50,7 +53,7 @@ class _ShardConn:
     def _emit(self, iid, ts, kind, fields):
         self.last_msg = time.time()
         ev = Event(iid, self.feed.env, "nubra", ts, now_ms(), kind, fields)
-        self.feed.loop.call_soon_threadsafe(self.feed.on_shard_event, self.gen, self.shard.name, ev)
+        self.feed.queue_shard_event(self.gen, self.shard.name, ev)
 
     def on_index(self, d):
         ex = getattr(d, "exchange", None) or "NSE"
@@ -154,6 +157,42 @@ class NubraFeed:
         self._relogin_lock = asyncio.Lock()
         self._watch: asyncio.Task | None = None
         self._universe_ref = None
+        # Keep only the newest state per instrument and event kind while the loop is busy.
+        # This bounds pending market events instead of letting SDK threads build an unbounded
+        # call_soon_threadsafe backlog.
+        self._pending_events: dict[tuple[int, str, str], tuple[int, str, Event]] = {}
+        self._pending_lock = threading.Lock()
+        self._drain_scheduled = False
+
+    def queue_shard_event(self, gen: int, shard: str, ev: Event) -> None:
+        key = (gen, ev.instrument_id, ev.kind)
+        schedule = False
+        with self._pending_lock:
+            if key not in self._pending_events and len(self._pending_events) >= MAX_PENDING_EVENTS:
+                self._pending_events.pop(next(iter(self._pending_events)))
+            self._pending_events[key] = (gen, shard, ev)
+            if not self._drain_scheduled:
+                self._drain_scheduled = True
+                schedule = True
+        if schedule:
+            try:
+                self.loop.call_soon_threadsafe(self._drain_shard_events)
+            except RuntimeError:
+                with self._pending_lock:
+                    self._drain_scheduled = False
+
+    def _drain_shard_events(self) -> None:
+        batch = []
+        with self._pending_lock:
+            for _ in range(min(DRAIN_BATCH_SIZE, len(self._pending_events))):
+                batch.append(self._pending_events.pop(next(iter(self._pending_events))))
+            more = bool(self._pending_events)
+            if not more:
+                self._drain_scheduled = False
+        for gen, shard, ev in batch:
+            self.on_shard_event(gen, shard, ev)
+        if more:
+            self.loop.call_soon(self._drain_shard_events)
 
     def set_universe(self, instruments) -> None:
         self.by_ref = {i.ref_id: i for i in instruments if i.ref_id is not None}

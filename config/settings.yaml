@@ -94,11 +94,12 @@ historical_approx:                       # SPEC "HISTORICAL APPROXIMATE FOOTPRIN
 limits:
   nubra:
     depth_levels: 20                     # Nubra max
-    max_depth_instruments: 10000         # per login session
-    depth_budget_share: 0.5              # share of that budget the order-flow chart may use (the recorder uses the rest)
+    max_depth_instruments: 7000          # per login session on the Render free instance
+    depth_budget_share: 0.2              # reserve most depth capacity for support/resistance recording
+    event_queue_max: 10000               # bound buffered order-flow quotes during bursts
     subscribe_batch: 500
     rest_requests_per_sec: 4             # quote() snapshots when the market is closed
-    closed_snapshot_strikes: 25          # market closed: REST depth for ATM +/- N strikes per expiry (cached on disk)
+    closed_snapshot_strikes: 10          # market closed: REST depth for ATM +/- N strikes per expiry (cached on disk)
     recentre_every_s: 60                 # re-centre the depth set when the budget cannot cover every strike
     switch_timeout_s: 10                 # overlap reconnect: wait this long for the new socket before closing the old
     history_requests_per_min: 60
