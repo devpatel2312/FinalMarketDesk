@@ -1,5 +1,5 @@
-"""TASK 5: the column registry (web/src/lib/fields.json) covers EVERY field of the Nubra and Binance
-option payloads, and the feeds carry all of them through to the chain."""
+"""TASK 5: the column registry (web/src/lib/fields.json) covers EVERY field of the Nubra option payloads,
+and the feeds carry all of them through to the chain."""
 import pytest
 
 from app.fields import catalogue, field_keys, map_payload
@@ -7,22 +7,6 @@ from app.fields import catalogue, field_keys, map_payload
 KEYS = field_keys() | set(catalogue()["internal"])
 
 # ---- sample payloads -----------------------------------------------------------------------------
-# Binance: documented /eapi responses (values as Binance sends them: strings)
-BINANCE_TICKER = {"symbol": "BTC-261204-57000-P", "priceChange": "-120.5", "priceChangePercent": "-0.0745", "lastPrice": "1495",
-                  "lastQty": "0.2", "open": "1615.5", "high": "1700", "low": "1400", "volume": "38.4", "amount": "57412.5",
-                  "bidPrice": "1480", "askPrice": "1510", "openTime": 1795900000000, "closeTime": 1795975980000,
-                  "firstTradeId": 12345, "tradeCount": 211, "strikePrice": "57000", "exercisePrice": "58412.3"}
-BINANCE_MARK = {"symbol": "BTC-261204-57000-P", "markPrice": "1500.2", "bidIV": "0.4512", "askIV": "0.4688", "markIV": "0.4601",
-                "delta": "-0.3812", "theta": "-95.21", "gamma": "0.00011", "vega": "31.7", "highPriceLimit": "3800",
-                "lowPriceLimit": "5", "riskFreeInterest": "0.1"}
-BINANCE_OI = {"symbol": "BTC-261204-57000-P", "sumOpenInterest": "59.35", "sumOpenInterestUsd": "3568036.07", "timestamp": "1795975980000"}
-BINANCE_WS = {"e": "24hrTicker", "E": 1795975980123, "T": 1795975980000, "s": "BTC-261204-57000-P", "o": "1615.5", "h": "1700",
-              "l": "1400", "c": "1495", "V": "38.4", "A": "57412.5", "P": "-0.0745", "p": "-120.5", "Q": "0.2", "F": "12345",
-              "L": "12555", "n": 211, "bo": "1480", "ao": "1510", "bq": "3.1", "aq": "2.4", "b": "0.4512", "a": "0.4688",
-              "d": "-0.3812", "t": "-95.21", "g": "0.00011", "v": "31.7", "vo": "0.4601", "mp": "1500.2", "hl": "3800",
-              "ll": "5", "eep": "0"}
-BINANCE = {"binance.option_ticker": BINANCE_TICKER, "binance.option_mark": BINANCE_MARK,
-           "binance.option_oi": BINANCE_OI, "binance.option_ws": BINANCE_WS}
 
 
 def _nubra_samples():
@@ -68,16 +52,6 @@ def test_registry_covers_every_nubra_orderbook_and_index_field():
         assert set(out) <= KEYS and not [k for k in out if k.startswith("nubra_")], out
 
 
-@pytest.mark.parametrize("source", sorted(BINANCE))
-def test_registry_covers_every_binance_option_field(source):
-    spec = catalogue()["sources"][source]
-    payload = BINANCE[source]
-    assert set(payload) <= set(spec), set(payload) - set(spec)
-    out = map_payload(source, payload)
-    assert not [k for k in out if k.startswith("binance_")], out
-    assert set(out) <= KEYS, set(out) - KEYS
-
-
 def test_every_mapped_key_is_a_registered_field():
     for source, spec in catalogue()["sources"].items():
         for raw, m in spec.items():
@@ -105,14 +79,11 @@ def test_units_are_converted():
     out = map_payload("nubra.option", o)
     assert out["ltp"] == 123.45 and out["price_pcp"] == 120.0                 # paise -> rupees
     assert out["iv"] == pytest.approx(15.55) and out["ts"] == 1_795_975_980_123   # fraction -> %, ns -> ms
-    m = map_payload("binance.option_mark", BINANCE_MARK)
-    assert m["iv"] == pytest.approx(46.01) and m["bid_iv"] == pytest.approx(45.12) and m["risk_free_rate"] == pytest.approx(10.0)
-    assert map_payload("binance.option_ticker", BINANCE_TICKER)["chg_pct_feed"] == pytest.approx(-7.45)
 
 
 def test_new_unknown_field_passes_through_to_other():
-    out = map_payload("binance.option_mark", {**BINANCE_MARK, "fundingSkew": "0.25", "note": "text"})
-    assert out["binance_funding_skew"] == 0.25 and "binance_note" not in out
+    out = map_payload("nubra.option", {"ref_id": 1, "last_traded_price": 12345, "newMetric": "0.25", "note": "text"})
+    assert out["ltp"] == 123.45 and out["nubra_new_metric"] == 0.25 and "nubra_note" not in out
 
 
 def test_feed_fields_reach_the_chain_leg():

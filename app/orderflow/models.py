@@ -1,11 +1,11 @@
 """Normalised, venue-independent data models for the order-flow pipeline.
 
 Conventions (every source adapter converts to these):
-  * prices, strikes: float, in the underlying's quote currency (INR rupees / USDT), never paise
+  * prices, strikes: float, in the underlying's quote currency (INR rupees), never paise
   * quantities: float, in UNITS of the underlying (shares / contracts x unit). Nubra already sends
-    units; Binance qty is multiplied by exchangeInfo `unit`. Never multiply by lot_size again.
+    units. Never multiply by lot_size again.
   * timestamps: int epoch milliseconds, UTC
-  * Instrument.key is globally unique: "<venue>:<native id>" (Nubra ref_id, Binance symbol)
+  * Instrument.key is globally unique: "<venue>:<native id>" (Nubra ref_id)
 
 Plain slotted dataclasses (not pydantic) because they are created per tick on the hot path.
 """
@@ -20,7 +20,6 @@ import numpy as np
 
 class Venue(StrEnum):
     NUBRA = "nubra"
-    BINANCE = "binance"
 
 
 class OptType(StrEnum):
@@ -44,17 +43,17 @@ class MarketState(StrEnum):
 @dataclass(frozen=True, slots=True)
 class Instrument:
     """One option contract."""
-    key: str                  # "nubra:1885099" | "binance:BTC-261225-85000-C"
+    key: str                  # "nubra:1885099"
     venue: Venue
-    exchange: str             # NSE | BSE | MCX | BINANCE
+    exchange: str             # NSE | BSE | MCX
     underlying: str           # NIFTY | RELIANCE | CRUDEOIL | BTC
-    symbol: str               # exchange trading symbol (Nubra stock_name / Binance symbol)
+    symbol: str               # exchange trading symbol (Nubra stock_name)
     expiry: date
     expiry_ts_ms: int         # expiry moment (close on expiry day), epoch ms UTC
     strike: float
     opt: OptType
     lot_size: float           # units per lot (display only - quantities are already units)
-    unit: float = 1.0         # multiplier from feed qty to units (Nubra 1, Binance exchangeInfo.unit)
+    unit: float = 1.0         # multiplier from feed qty to units (Nubra 1)
     tick_size: float = 0.0
     ref_id: int | None = None  # Nubra ref_id
     native: dict = field(default_factory=dict, compare=False, hash=False, repr=False)
@@ -64,7 +63,7 @@ class Instrument:
 class BookLevel:
     price: float
     qty: float                # units
-    orders: int | None = None  # Nubra gives order count per level; Binance does not
+    orders: int | None = None  # Nubra gives the order count per level
 
 
 @dataclass(slots=True)
@@ -113,12 +112,12 @@ class OptionQuote:
 
 @dataclass(slots=True)
 class TradeTick:
-    """An executed trade (Binance) or an inferred execution from a cumulative-volume rise (Nubra)."""
+    """An inferred execution from a cumulative-volume rise (Nubra) or an exchange-reported trade."""
     key: str
     ts_ms: int
     price: float
     qty: float                         # units
-    aggressor: Aggressor | None = None  # set when the exchange reports it (Binance); else classified later
+    aggressor: Aggressor | None = None  # set when the feed reports it; else classified later
     trade_id: int | None = None
     inferred: bool = False             # True = from volume delta, may merge several trades
 

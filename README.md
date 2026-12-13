@@ -1,14 +1,14 @@
 # Market Recorder + Trading Terminal
 
 One process records Indian market data from **Nubra** (indices, Nifty 50 + Bank Nifty stocks,
-futures, full index option chains with greeks, 20-level depth) and **Binance** public data
-(spot, USD-M perpetuals, BTC/ETH options) into **ClickHouse**, and serves a React terminal
+futures, full index option chains with greeks, 20-level depth; NSE, BSE and MCX) into **ClickHouse**,
+and serves a React terminal
 (option chain, charts, depth, history playback, recorder control) from the same FastAPI app.
 All times are IST unless stated.
 
 ```
 Nubra WS (SDK NubraDataSocket, sharded)  ─┐
-Binance WS + REST                        ─┼─> LiveState (merged state, change-only depth, anchors)
+                                         ─┼─> LiveState (merged state, change-only depth, anchors)
 Mock generator (USE_MOCK=1)              ─┘        │                     │
                                                    │ recorder gate        └─> Hub ── WS /live (per-second diffs)
                                                    v (schedules)
@@ -31,7 +31,7 @@ python run.py                   # http://127.0.0.1:8000
 ```
 
 Mock mode runs a deterministic synthetic market: 4 indices, all configured stocks, futures, full
-option chains with Black-Scholes greeks, 20-level books, crypto spot/perp/options. Live stream,
+option chains with Black-Scholes greeks, 20-level books. Live stream,
 charts and history all come from the same price function, so any past day can be played back.
 Mock rows are tagged `env=MOCK` and go only to an in-memory store; the ClickHouse store refuses
 to start in mock mode (`MockIsolationError`).
@@ -49,14 +49,14 @@ Frontend dev with hot reload: `python run.py` in one terminal, `cd web && npm ru
 | `MPIN` | 4-digit MPIN |
 | `NUBRA_TOTP_SECRET` | optional Base32 secret from enabling authenticator TOTP (not a 6-digit code) |
 | `NUBRA_ENV` | `PROD` or `UAT` (different ref_ids; never mixed) |
-| `USE_MOCK` | `1` = synthetic data, no login, no Binance |
+| `USE_MOCK` | `1` = synthetic data, no login |
 | `HOST`, `PORT` | bind address for local dev |
 
 Optional: `TELEGRAM_BOT_TOKEN` + `TELEGRAM_CHAT_ID` and/or `ALERT_WEBHOOK_URL` (alerts on login
 failure, feed silent > 30 s, storage errors), `API_KEY` (protects API + UI), `CLICKHOUSE_URL`.
 
 Everything else is in `config/recorder.toml`: universe (constituent lists, expiries, roll rule),
-depth levels, crypto symbols, pipeline sizes, retention, backup time, rate limit.
+depth levels, pipeline sizes, retention, backup time, rate limit.
 `config/holidays.json` lists NSE/BSE holidays. **Update it every December from the official NSE
 circular.** It currently contains only dates confirmed for the rest of 2026.
 
@@ -112,16 +112,12 @@ and far futures (`futures_expiries = 3`; the resolved keys are logged at every u
 `futures NIFTY: NSE:NIFTY:FUT:… ref=…`, and listed with last tick times at `/debug/futures`); **all** index option strikes for active expiries; stock options at the nearest expiry,
 ATM ±10. **Active expiries** are every expiry in the current month not yet finished (expiry ends
 15:30). On the month's last expiry day, next month's are added too (`roll_on = last_expiry_day`;
-`after_last_expiry` waits a day). Crypto: spot, perp and the USD-M quarterly futures (current + next quarter) for BTC/ETH/BNB/SOL, plus Binance options for
-BTC/ETH (nearest 3 expiries). Constituent names missing from the instrument master are logged and skipped.
+`after_last_expiry` waits a day). Constituent names missing from the instrument master are logged and skipped.
 
 **Depth levels.** Nubra (`[depth]`): every subscribed contract gets the full depth Nubra provides
 (`all_levels = true`; `max_levels` = 20, raised automatically by the startup probe). Set
 `all_levels = false` for the old tiers (20 near the money, 5 elsewhere) to save bandwidth and storage.
-Binance (`[crypto]`): the **full order book** is kept live from a REST snapshot plus the diff-depth
-stream (`app/feeds/orderbook.py`; thousands of levels for BTC/ETH spot); storage keeps the top
-`record_depth_levels` (1,000) per side at most every `record_depth_every_ms` (1 s). Depth quantities
-are stored as `Float64` (crypto sizes are fractional).
+Depth quantities are stored as `Float64`.
 
 ## Storage (ClickHouse)
 
@@ -129,8 +125,8 @@ are stored as `Float64` (crypto sizes are fractional).
 |---|---|---|
 | `ticks` | MergeTree, `PARTITION BY toYYYYMMDD(ts)`, `ORDER BY (env, instrument_id, ts)` | merged state per update (ltp, volume, oi, bid/ask, iv, greeks), `kind` = tick/snapshot/greeks, DoubleDelta/Gorilla+ZSTD codecs |
 | `depth` | MergeTree | **only when the book changed**; arrays `Array(Float32)` prices, `Array(UInt32)` qty, `Array(UInt16)` orders |
-| `candles_{1s,5s,15s,30s,1m,3m,5m,15m,30m,1h,1d}` | AggregatingMergeTree via materialized views | OHLC, cumulative volume (candle volume = increase), OI; 1d = IST day for India, UTC day for crypto |
-| `candles_backfill` | ReplacingMergeTree | Nubra historical / Binance klines, returned with `bf=1` |
+| `candles_{1s,5s,15s,30s,1m,3m,5m,15m,30m,1h,1d}` | AggregatingMergeTree via materialized views | OHLC, cumulative volume (candle volume = increase), OI; 1d = IST day |
+| `candles_backfill` | ReplacingMergeTree | Nubra historical, returned with `bf=1` |
 | `anchors` | ReplacingMergeTree | prev_close / day_open per instrument and day, kept forever |
 | `spot_1s`, `gaps`, `instruments`, `recording_days` | | |
 
@@ -170,19 +166,18 @@ OI) and resistance (max call OI). The frontend formatter is `web/src/lib/analyti
 
 ## Chain columns
 
-Every field the feeds deliver can be shown as a chain column: **Columns** in the chain toolbar
-(India and crypto). The catalogue `web/src/lib/fields.json` is shared by the backend (`app/fields.py`
-maps every raw Nubra `OptionData` / `OrderBookWrapper` / `IndexDataWrapper` and Binance options
-ticker / mark / open-interest / WebSocket field onto it) and the web app (column registry: label, type,
-formatter, footer total, highlight). A field a feed adds later reaches the chain as `nubra_*` /
-`binance_*` and appears under **Other** without code changes; add it to `fields.json` to give it a
+Every field the feeds deliver can be shown as a chain column: **Columns** in the chain toolbar.
+The catalogue `web/src/lib/fields.json` is shared by the backend (`app/fields.py`
+maps every raw Nubra `OptionData` / `OrderBookWrapper` / `IndexDataWrapper` field onto it) and the web app (column registry: label, type,
+formatter, footer total, highlight). A field a feed adds later reaches the chain as `nubra_*`
+and appears under **Other** without code changes; add it to `fields.json` to give it a
 proper name and group. Selection, order and named presets are stored in the browser (localStorage).
 
 ## Compare chart
 
 `/compare` (also from a futures chip on the option chain, the **Compare** button on Charts, or the
 nav): up to 6 series - any future expiry, a continuous future (`CONT:NSE:NIFTY:FUT`, back-adjusted at
-each expiry so a roll never shows as a jump), index, stock, option, crypto spot / perpetual / quarterly.
+each expiry so a roll never shows as a jump), index, stock, option.
 Lines or candles (first series); absolute, % change from start, or rebased to 100; difference A − B
 (points or %) or ratio A ÷ B in a pane below with a zero (or 1.0) line. Range presets (Today, 2D, 5D,
 1W, 1M, 3M) or custom dates, an optional intraday window (IST), timeframes 1m-1w. Series are aligned on
@@ -190,22 +185,20 @@ one time grid; a missing bar is carried forward for at most one bar and marked "
 loads older data; the last candle follows the live feed. Presets are stored in the browser.
 
 Data is fetched **on demand** (`GET /api/compare/candles`) and never stored: Nubra historical (shares
-the backfill's 60 requests / minute limiter), Binance klines, or the mock; a short in-memory LRU cache
+the backfill's 60 requests / minute limiter) or the mock; a short in-memory LRU cache
 avoids repeat calls. `GET /api/compare/limits` lists the limits below. A timeframe a source lacks is
-built from a smaller one (Binance has no 2m); a range a source cannot serve is refused with the reason.
+built from a smaller one; a range a source cannot serve is refused with the reason.
 
 | Source | Intervals | History | Rate / size |
 |---|---|---|---|
 | Nubra historical | 1s 1m 2m 3m 5m 15m 30m 1h 1d 1w 1mth | intraday about 3 months; 1d+ up to 10 years (stocks, indices); 1s a short recent window; expired options 3 months; expired futures not documented | 60 requests / min; 5 symbols / request; UTC dates, ns timestamps, paise |
-| Binance spot klines | 1s 1m 3m 5m 15m 30m 1h 2h 4h 6h 8h 12h 1d 3d 1w 1M | since listing | max 1000 / request |
-| Binance USD-M klines | as spot, without 1s | since listing | max 1500 / request (weight 5 at ≤ 1000) |
 
 ## API
 
 `GET /api/universe · /api/expiries?symbol=&date= · /api/dates?symbol= · /api/search?q=`
-`GET /api/chain/live?symbol=&expiry=&basis=spot|future · /api/crypto/chain/live?underlying=&expiry=`
+`GET /api/chain/live?symbol=&expiry=&basis=spot|future`
 `GET /api/analytics/chain?symbol=&expiry=`
-`GET /api/futures/summary?symbol=` every active future of an index / stock / crypto base: `price`, `change`, `change_pct`, `basis_points` (future − index), `basis_pct`, `days_to_expiry`, `last_tick_ts`, and `missing` (`not subscribed` / `no tick yet` / `market closed`) when there is no price · `GET /api/futures/debug` (page: `/debug/futures`)
+`GET /api/futures/summary?symbol=` every active future of an index / stock: `price`, `change`, `change_pct`, `basis_points` (future − index), `basis_pct`, `days_to_expiry`, `last_tick_ts`, and `missing` (`not subscribed` / `no tick yet` / `market closed`) when there is no price · `GET /api/futures/debug` (page: `/debug/futures`)
 `GET /api/candles?instrument=&tf=&from=&to=` (≤ 5,000 candles, columnar, brotli)
 `GET /api/depth/snapshot?instrument= · /api/depth/history?instrument=&from=&to=` (≤ 10 min, NDJSON chunks)
 `GET /api/history/chain?symbol=&expiry=&date=&from=&to=&res=60|1[&strikes=N]` (1 s: ≤ 10 min all strikes, ≤ 30 min with `strikes`)
@@ -219,7 +212,7 @@ immutable `Cache-Control` plus an `ETag` (`If-None-Match` returns 304).
 ## Deploy to a server (go live)
 
 **1. Rent a server.** Ubuntu 24.04, 4 vCPU / 8 GB RAM / 80 GB SSD, **Mumbai region** (close to NSE
-and Nubra; Binance is blocked from some regions, e.g. the US). DigitalOcean, Hetzner, AWS Lightsail
+and Nubra). DigitalOcean, Hetzner, AWS Lightsail
 or Linode all work. Make sure ports **80 and 443** are open (some providers need a firewall rule).
 Add your SSH key when creating it.
 
@@ -279,9 +272,7 @@ trading day:
    the chain stream or REST quotes.
 4. **10,000 limit scope.** The code treats it as per login session across all sockets. If Nubra
    counts per socket, raise the limit in config accordingly.
-5. **Binance options WebSocket fields** (`<UND>@ticker@<YYMMDD>`). REST `/eapi/v1/mark` polling every 5 s
-   fills greeks even if the stream format differs.
-6. **Constituent lists** in `config/recorder.toml` (indices are rebalanced twice a year), and the
+5. **Constituent lists** in `config/recorder.toml` (indices are rebalanced twice a year), and the
    holiday list.
 
 ## Tests
@@ -303,7 +294,7 @@ Frontend: highlight logic, totals, Indian number formatting, live-tick and serve
 
 ```
 app/            settings, auth, tradingcal, universe, instruments, models
-app/feeds/      nubra (SDK sockets), binance, mock, base (overlap gate, gaps)
+app/feeds/      nubra (SDK sockets), mock, base (overlap gate, gaps)
 app/storage/    clickhouse, memory, schema (DDL)
 app/            livestate, anchors, chain, analytics, pipeline, wal, schedules, hub, backfill, core, main, security
 web/src/        pages/ (Desktop, OptionChain, Charts, Depth, History, Recorder, Settings), components/, lib/
@@ -313,19 +304,18 @@ deploy/ scripts/ Dockerfile docker-compose.yml
 
 ## Options Order-Flow Chart
 
-Turns the option order books of NSE/BSE/MCX (Nubra) and Binance options into an index-equivalent
+Turns the option order books of NSE/BSE/MCX (Nubra) into an index-equivalent
 **liquidity ladder** and per-candle **footprint**. Spec: [docs/SPEC.md](docs/SPEC.md). API:
-[docs/WS_PROTOCOL.md](docs/WS_PROTOCOL.md). Venue facts: [docs/NUBRA_API_NOTES.md](docs/NUBRA_API_NOTES.md),
-[docs/BINANCE_API_NOTES.md](docs/BINANCE_API_NOTES.md). Code: `app/orderflow/`. Settings:
+[docs/WS_PROTOCOL.md](docs/WS_PROTOCOL.md). Venue facts: [docs/NUBRA_API_NOTES.md](docs/NUBRA_API_NOTES.md). Code: `app/orderflow/`. Settings:
 `config/settings.yaml`, events (check the dates!): `config/events.yaml`.
 
 **Run.** It starts with the app (`python run.py`) under `/api/orderflow`. It shares the app's Nubra login
-and never logs in a second time. `ORDERFLOW_MARKETS=india,crypto` (default) picks the markets. With
+and never logs in a second time. `ORDERFLOW_MARKETS=india` (default) enables it. With
 `USE_MOCK=1` it starts no markets, because order flow runs on real data only. Standalone:
 
 ```bash
 python -m app.orderflow --source nubra --underlying NIFTY BANKNIFTY      # console: expiry scores, ladder, footprint
-python -m app.orderflow --source all --serve --port 8010                 # API + WebSocket, both markets
+python -m app.orderflow --source all --serve --port 8010                 # API + WebSocket
 python -m app.orderflow --source replay --market india --date 2026-12-15 --speed 20 --serve
 python scripts/bench_pricing.py                                          # pricing benchmark on real data
 python scripts/capture_fixtures.py                                       # refresh real test fixtures
@@ -337,7 +327,7 @@ session's books over REST (ATM ± 25 strikes per selected expiry, about 4 reques
 "Market closed – last session snapshot" state (`MARKET_CLOSED` + time). Trade detection idles until ticks move.
 
 **Recording and replay.** Every normalised event, the instrument lists, the expiry selections and a
-per-second ladder/stats snapshot are written to `data/<ENV>/orderflow/rec/<india|crypto>/<YYYY-MM-DD>.sqlite`.
+per-second ladder/stats snapshot are written to `data/<ENV>/orderflow/rec/india/<YYYY-MM-DD>.sqlite`.
 - Storage is **SQLite in WAL mode**. It's built into Python (Parquet would need pyarrow), allows one
   writer plus concurrent readers (the API can read a day while it's still recording), and makes
   replay and seek simple indexed range scans.
@@ -346,13 +336,13 @@ per-second ladder/stats snapshot are written to `data/<ENV>/orderflow/rec/<india
 - Replay sends a day through the same pipeline at 1x/5x/20x/max, with pause, speed and seek. A seek
   rebuilds the state exactly.
 
-**Historical approximation (India).** For past days with no recording, `POST /api/orderflow/approx/{symbol}?date=`
+**Historical approximation.** For past days with no recording, "Backfill approx." (1-20 trading days)
 rebuilds an *approximate* footprint from Nubra's 1-second option history: per-second volume against the
-previous second's bid/ask. It runs at 30 requests/min, so a NIFTY day (127 requests) takes about 4 min,
-and is cached in `data/<ENV>/orderflow/approx/`. Candles are marked `approx` and are never mixed with
+previous second's bid/ask. Requests carry 10 contracts each (Nubra's limit per query) and run 3 at a time,
+so a NIFTY day (126 contracts, 13 requests) takes about 1 min; days are cached in `data/<ENV>/orderflow/approx/`. Candles are marked `approx` and are never mixed with
 recorded ones. Only expiries still listed in Nubra's instrument master can be backfilled.
 
-**Per-venue source switch.** `config/settings.yaml` → `sources.india: nubra|replay`, `sources.crypto: binance|replay`,
+**Per-venue source switch.** `config/settings.yaml` → `sources.india: nubra|replay`,
 `sources.replay_date`. You can override these per run:
 
 ```bash
@@ -361,16 +351,17 @@ python run.py --orderflow-india replay --orderflow-date 2026-12-15     # India c
 
 **UI.** Open **Order Flow** in the side navigation, or use the **Order-Flow Chart** button on the option
 chain. The page has:
-- tabs and a symbol search; the 1m/3m/5m/15m timeframes; Implied/Strike mapping; ladder and footprint
-  toggles;
+- tabs and a symbol search; a timeframe dropdown (1m 3m 5m 15m 30m 1h 2h 3h 4h 1D 3D 1W 1M; the footprint
+  engine runs on 1m-15m, longer charts sum 15m footprint and refresh every minute); Implied/Strike mapping;
+- the order-book ladder, a volume profile (buy | sell) of the visible candles and a delta / cumulative-delta
+  pane, each with an on/off toggle; hover (or tap on a phone) a candle for its bid x ask card;
 - expiry chips showing scores (click a chip to pin or unpin), and a per-expiry filter;
-- "Backfill approx." with progress (India); and Live/Replay with a replay bar.
+- "Backfill approx." with a day count and progress; and Live/Replay with a replay bar.
 
-**Resilience.** If Binance's public options WebSocket is unreachable for 30 s, depth and trades are polled
-over REST (about 200 weight/min, under the 400/min IP limit) until the socket is back. Inside the app, Nubra
-history calls share the recorder's 60/min limiter.
+**Resilience.** A market whose start fails (e.g. a Nubra outage) is retried with backoff. Inside the app,
+Nubra history calls share the recorder's 60/min limiter.
 
-**Candle profile.** Click any candle (or keep the panel on "live") to see CE / PE / TOTAL:
+**Candle profile** (engine; served by the API, its verdict shows on the candle card):
 - ask-, bid- and inside-spread-traded lots, with orders consumed and cancels;
 - the resting book at open vs close;
 - OI opening / closing / transfer and the build-up label;
@@ -386,5 +377,5 @@ in lots × |delta| (`orderflow.quantity_unit`).
 code that implements it, and the measured numbers (server CPU, message rates, replay speed, render fps).
 
 Tests: `python -m pytest tests/orderflow` (backend) and `cd web && npx vitest run` (frontend). Both use
-real captured Nubra/Binance responses, a real Binance recording and WebSocket messages from its replay.
-There's no generated data anywhere.
+real captured Nubra responses; there's no generated data anywhere. Replay has no recorded fixture yet:
+record an NSE session and add it under `tests/fixtures/recordings/`.

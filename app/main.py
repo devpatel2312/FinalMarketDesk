@@ -6,7 +6,7 @@ import logging
 import os
 import time
 from contextlib import asynccontextmanager
-from datetime import date, datetime, time as dtime, timezone
+from datetime import date, datetime, time as dtime
 from pathlib import Path
 
 import orjson
@@ -62,9 +62,9 @@ def create_app(s: settings_mod.Settings | None = None, store=None) -> FastAPI:
     from .orderflow.api import make_router as orderflow_router
     from .orderflow.config import load_settings as orderflow_settings
     from .orderflow.service import OrderFlowService
-    # markets: ORDERFLOW_MARKETS (default "india,crypto"); none in mock mode (order flow is real data only)
-    of_markets = tuple(m for m in os.getenv("ORDERFLOW_MARKETS", "" if s.use_mock else "india,crypto").split(",")
-                       if m in ("india", "crypto"))
+    # markets: ORDERFLOW_MARKETS (default "india" = NSE / BSE / MCX); none in mock mode (real data only)
+    of_markets = tuple(m for m in os.getenv("ORDERFLOW_MARKETS", "" if s.use_mock else "india").split(",")
+                       if m == "india")
     orderflow = OrderFlowService(orderflow_settings(), app_settings=s, rec=rec, markets=of_markets)
 
     @asynccontextmanager
@@ -103,9 +103,7 @@ def create_app(s: settings_mod.Settings | None = None, store=None) -> FastAPI:
     @app.get("/api/config")
     async def config():
         return {**s.public(), "timeframes": list(TIMEFRAMES), "max_candles": MAX_CANDLES,
-                "indices": s.c("india", "indices", default=[]),
-                "crypto": s.c("crypto", "symbols", default=[]),
-                "crypto_option_underlyings": s.c("crypto", "option_underlyings", default=[])}
+                "indices": s.c("india", "indices", default=[])}
 
     @app.post("/api/login")
     async def login(request: Request, body: dict = Body(...)):
@@ -139,14 +137,11 @@ def create_app(s: settings_mod.Settings | None = None, store=None) -> FastAPI:
         ms = tradingcal.market_status(now, s.session_open, s.session_close)
         if s.use_mock:
             ms = {**ms, "open": True, "mock": True}
-        out = {"status": ms, "indices": [], "crypto": []}
+        out = {"status": ms, "indices": []}
         for name in s.c("india", "indices", default=[]):
             iid = spot_id(rec.master, name)
             st = rec.live.snapshot(iid) if iid else None
             out["indices"].append(_quote(name, iid, st))
-        for sym in s.c("crypto", "symbols", default=[]):
-            iid = f"BINANCE:SPOT:{sym}"
-            out["crypto"].append(_quote(sym, iid, rec.live.snapshot(iid)))
         return out
 
     def _quote(name, iid, st):
@@ -158,38 +153,30 @@ def create_app(s: settings_mod.Settings | None = None, store=None) -> FastAPI:
                 "chg": (ltp - pc) if ltp and pc else None, "chg_pct": ((ltp - pc) / pc * 100) if ltp and pc else None}
 
     # ------------------------------------------------------------ futures (docs: app/futures.py)
-    def _fut_symbol(symbol: str) -> tuple[str, bool]:
-        sym = symbol.upper().strip()
-        base = sym.removesuffix("USDT")
-        if rec.master.get(f"BINANCE:SPOT:{base}USDT") and not rec.master.get(f"NSE:{sym}") and not rec.master.get(f"BSE:{sym}"):
-            return base, True
-        return sym, False
-
-    def _fut_ctx(crypto: bool):
+    def _fut_ctx():
         subs = rec.universe.ids() if rec.universe else set()
-        today_ = datetime.now(timezone.utc).date() if crypto else today()
-        return subs, today_, (True if crypto else rec.india_open())
+        return subs, today(), rec.india_open()
 
     def _prev_close(iid: str):
         return (rec.anchors.prev_close.get(iid) or {}).get("ltp")
 
     @app.get("/api/futures/summary")
     async def futures_summary(symbol: str = Query(..., min_length=1, max_length=40)):
-        """Every active future of `symbol` (index, stock or crypto base) with price, day change,
+        """Every active future of `symbol` (index or stock) with price, day change,
         difference vs the index/spot (basis_points = future - index, basis_pct) and days to expiry."""
-        sym, crypto = _fut_symbol(symbol)
-        subs, d, open_ = _fut_ctx(crypto)
+        sym = symbol.upper().strip()
+        subs, d, open_ = _fut_ctx()
         n = int(s.c("india", "futures_expiries", default=3))
         out = futures_summary_of(sym, rec.master.items.values(), rec.live.snapshot, _prev_close, subs, d, open_, n)
         if out["spot"] is None and not out["futures"]:
             raise HTTPException(404, f"no index/spot or futures for {sym}")
-        return {**out, "crypto": crypto, "market_open": open_, "server_ts": int(time.time() * 1000)}
+        return {**out, "market_open": open_, "server_ts": int(time.time() * 1000)}
 
     @app.get("/api/futures/debug")
     async def futures_debug():
         """Resolved futures instrument keys per symbol with subscription status and last tick time
         (shown on the /debug/futures page)."""
-        ind, stocks, crypto = rec.futures_symbols()
+        ind, stocks = rec.futures_symbols()
         n = int(s.c("india", "futures_expiries", default=3))
         items = list(rec.master.items.values())
         subs = rec.universe.ids() if rec.universe else set()
@@ -201,8 +188,8 @@ def create_app(s: settings_mod.Settings | None = None, store=None) -> FastAPI:
                     "depth_levels": i.depth_levels, "ltp": st.get("ltp"), "last_tick_ts": st.get("ts")}
 
         groups = []
-        for grp, syms, is_crypto in (("index", ind, False), ("crypto", crypto, True), ("stock", stocks, False)):
-            d = datetime.now(timezone.utc).date() if is_crypto else today()
+        for grp, syms in (("index", ind), ("stock", stocks)):
+            d = today()
             for sym in syms:
                 sp = spot_instrument(items, sym)
                 groups.append({"group": grp, "symbol": sym, "spot": row(sp) if sp else None,
@@ -223,8 +210,7 @@ def create_app(s: settings_mod.Settings | None = None, store=None) -> FastAPI:
         return {"counts": counts, "active_expiries": u.active_expiries, "depth_subscriptions": u.depth_count,
                 "depth_limit": u.depth_limit, "warnings": u.warnings,
                 "indices": [i.to_dict() for i in u.instruments if i.kind == "index"],
-                "stocks": sorted(i.underlying for i in u.instruments if i.kind == "stock"),
-                "crypto": [i.to_dict() for i in u.instruments if i.kind in ("spot", "perp")]}
+                "stocks": sorted(i.underlying for i in u.instruments if i.kind == "stock")}
 
     @app.get("/api/search")
     async def search(q: str = Query(..., min_length=1), limit: int = Query(30, le=100)):
@@ -258,22 +244,6 @@ def create_app(s: settings_mod.Settings | None = None, store=None) -> FastAPI:
     async def chain_live(symbol: str, expiry: str | None = None, basis: str = Query("spot", pattern="^(spot|future)$")):
         sym = symbol.upper()
         return rec.chain(sym, _expiry(sym, expiry), basis)
-
-    @app.get("/api/crypto/chain/live")
-    async def crypto_chain(underlying: str, expiry: str | None = None):
-        u = underlying.upper()
-        if not expiry:
-            exps = sorted({i.expiry for i in rec.master.items.values()
-                           if i.kind == "option" and i.underlying == u and i.exchange == "BINANCE"})
-            if not exps:
-                raise HTTPException(404, f"no Binance options for {u}")
-            e = exps[0]
-        else:
-            e = parse_date(expiry)
-        ch = rec.chain(u, e, "spot")
-        ch["expiries"] = sorted({i.expiry.isoformat() for i in rec.master.items.values()
-                                 if i.kind == "option" and i.underlying == u and i.exchange == "BINANCE"})
-        return ch
 
     @app.get("/api/analytics/chain")
     async def analytics(symbol: str, expiry: str | None = None, basis: str = "spot"):
@@ -344,7 +314,7 @@ def create_app(s: settings_mod.Settings | None = None, store=None) -> FastAPI:
     @app.get("/api/compare/candles")
     async def compare_candles(instrument: str = Query(..., max_length=120), tf: str = "5m",
                               frm: int = Query(..., alias="from"), to: int = Query(...)):
-        """OHLC for one compare series, fetched from Nubra historical / Binance klines (or the mock) on
+        """OHLC for one compare series, fetched from Nubra historical (or the mock) on
         demand, cached in memory for a short time. 422 with a reason when the interval / range is unsupported."""
         try:
             b = await compare.candles(instrument, tf, frm, to)
@@ -485,8 +455,7 @@ def create_app(s: settings_mod.Settings | None = None, store=None) -> FastAPI:
         now = time.time() * 1000
         for iid, v in rec.live.state.items():
             if now - (v.get("ts") or 0) < 60_000:
-                src = "binance" if iid.startswith("BINANCE:") else "nubra"
-                per_source[src] = per_source.get(src, 0) + 1
+                per_source["nubra"] = per_source.get("nubra", 0) + 1
         return {**st, "active_instruments": per_source, "nubra_subscriptions": status["universe"]["depth_subscriptions"],
                 "nubra_limit": status["universe"]["depth_limit"], "wal_bytes": status["pipeline"]["wal_bytes"],
                 "anchor_coverage": status["anchors"], "pipeline": status["pipeline"]}

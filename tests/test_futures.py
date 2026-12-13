@@ -26,7 +26,6 @@ F4 = fut("NIFTY", date(2027, 3, 30))
     (24580.0, 24450.0, 130.0, 0.532),        # premium
     (24400.0, 24450.0, -50.0, -0.204),       # discount
     (24450.0, 24450.0, 0.0, 0.0),
-    (95210.5, 95000.0, 210.5, 0.222),        # crypto
 ])
 def test_basis_is_future_minus_index(future, spot, pts, pct):
     assert F.basis(future, spot) == (pts, pct)
@@ -43,19 +42,15 @@ def test_day_change_and_days_to_expiry():
     assert F.day_change(None, 24480.0) == (None, None)
     assert F.days_to_expiry(date(2026, 12, 29), TODAY) == 30
     assert F.days_to_expiry(TODAY, TODAY) == 0                  # expiry day
-    assert F.days_to_expiry(None, TODAY) is None                # perpetual
+    assert F.days_to_expiry(None, TODAY) is None                # no expiry
 
 
 def test_labels():
     assert F.label(F1) == "DEC FUT" and F.label(F2) == "JAN FUT"
-    assert F.label(Instrument("BINANCE:PERP:BTCUSDT", "binance", "BINANCE", "perp", "BTC", "BTCUSDT")) == "PERP"
 
 
 def test_active_futures_order_limit_and_expired():
     assert F.active_futures([F3, OLD, F1, F4, F2, IDX], "NIFTY", TODAY, 3) == [F1, F2, F3]
-    perp = Instrument("BINANCE:PERP:BTCUSDT", "binance", "BINANCE", "perp", "BTC", "BTCUSDT")
-    q1 = Instrument("BINANCE:FUT:BTCUSDT_261225", "binance", "BINANCE", "future", "BTC", "BTCUSDT_261225", expiry=date(2026, 12, 25))
-    assert F.active_futures([q1, perp], "BTC", TODAY) == [perp, q1]     # perpetual first
 
 
 def test_missing_reasons():
@@ -122,13 +117,6 @@ def test_api_three_futures_per_index(client, sym):
         assert {"price", "change", "change_pct", "basis_points", "basis_pct", "days_to_expiry", "last_tick_ts"} <= f.keys()
 
 
-def test_api_crypto_perp_and_quarterlies(client):
-    r = _wait_prices(client, "BTC", 2)
-    kinds = [f["kind"] for f in r["futures"]]
-    assert kinds[0] == "perp" and kinds.count("future") == 2
-    assert client.get("/api/futures/summary?symbol=BTCUSDT").json()["symbol"] == "BTC"
-
-
 def test_api_stock_futures_and_debug(client):
     r = client.get("/api/futures/summary?symbol=RELIANCE").json()
     assert len(r["futures"]) == 3
@@ -137,28 +125,22 @@ def test_api_stock_futures_and_debug(client):
     for sym in ("NIFTY", "BANKNIFTY", "FINNIFTY", "SENSEX"):
         assert len(groups[("index", sym)]["futures"]) == 3
         assert all(f["subscribed"] for f in groups[("index", sym)]["futures"])
-    assert ("stock", "HDFCBANK") in groups and ("crypto", "BTC") in groups
+    assert ("stock", "HDFCBANK") in groups and not [g for g in groups if g[0] == "crypto"]
     assert client.get("/api/futures/summary?symbol=NOPE").status_code == 404
 
 
-def test_master_cache_never_freezes_crypto(tmp_path):
-    """The day's instrument cache holds Nubra only; the fresh Binance list (e.g. new quarterlies) is
-    merged on every load, also over an older cache that still contained crypto."""
+def test_master_drops_binance_rows_from_an_old_cache(tmp_path):
+    """Caches written while crypto was part of the app may still hold Binance rows: they are dropped."""
     import types
     from app.instruments import InstrumentMaster
     s = types.SimpleNamespace(data_dir=str(tmp_path), env="TEST")
     old_crypto = Instrument("BINANCE:PERP:BTCUSDT", "binance", "BINANCE", "perp", "BTC", "BTCUSDT")
-    q = Instrument("BINANCE:FUT:BTCUSDT_261225", "binance", "BINANCE", "future", "BTC", "BTCUSDT_261225", expiry=date(2026, 12, 25))
     opt = Instrument("NSE:NIFTY:2026-12-01:25000.0:CE", "nubra", "NSE", "option", "NIFTY", "X", ref_id=7,
                      expiry=date(2026, 12, 1), strike=25000.0, option_type="CE")
     InstrumentMaster(s, lambda: [IDX, F1, opt, old_crypto]).load()              # cache written with crypto inside
-    fresh = [old_crypto, q]
-    m = InstrumentMaster(s, lambda: (_ for _ in ()).throw(AssertionError("cache should be used")), extra=lambda: fresh)
+    m = InstrumentMaster(s, lambda: (_ for _ in ()).throw(AssertionError("cache should be used")))
     m.load()
-    assert set(m.items) == {IDX.instrument_id, F1.instrument_id, opt.instrument_id, old_crypto.instrument_id, q.instrument_id}
-    m2 = InstrumentMaster(s, lambda: [IDX, opt], extra=lambda: [])              # mock / Binance down: keep as loaded
-    m2.load(force=True)
-    assert set(m2.items) == {IDX.instrument_id, opt.instrument_id}
+    assert set(m.items) == {IDX.instrument_id, F1.instrument_id, opt.instrument_id}
 
 
 def test_master_never_accepts_a_list_without_options(tmp_path):

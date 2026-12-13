@@ -2,7 +2,7 @@
 
 Intraday bars (1m .. 4h) are aligned to epoch multiples of the timeframe; that also aligns India sessions
 (09:15 IST = 03:45 UTC is a multiple of 3, 5 and 15 minutes). Daily and longer bars follow the market's
-calendar: day start in local time (IST for India, UTC for crypto), weeks start on Monday, months on the 1st.
+calendar: day start in local time (IST), weeks start on Monday, months on the 1st.
 
 The footprint engine runs only on the FOOTPRINT timeframes (settings orderflow.timeframes, 1m..15m);
 longer chart timeframes are summed from 15m footprint candles (service.candles).

@@ -6,7 +6,7 @@ buyers), the mark-to-market transfer, and the resting book - aggregated incremen
 
 Storage is per 1-minute candle (`BASE_TF`) x section (expiry, CE|PE); 3m/5m/15m candles are the sum of
 their minutes on read. Inputs arrive from UnderlyingFlow.flush() in event order:
-  on_trade    one volume increase (Nubra) / one exchange trade (Binance), already classified
+  on_trade    one volume increase (Nubra), already classified
   on_cancel   depth reduction without a trade
   on_book     the option's resting book totals after an update
   on_oi       a CHANGED open interest -> allocates opening / closing / transfer lots to the trades

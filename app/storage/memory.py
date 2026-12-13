@@ -85,11 +85,10 @@ class MemoryStore:
         return [r for r in (dq or ()) if frm <= r["ts"] < to]
 
     async def candles(self, env, iid, tf, frm, to, limit):
-        src = "binance" if iid.startswith("BINANCE:") else "nubra"
         rows = self._rows(iid, frm, to)
         if rows is None:
             return self.synth.candles(iid, tf, frm, to, limit)
-        return aggregate(rows, tf, tz_offset_ms(src))[-limit:]
+        return aggregate(rows, tf, tz_offset_ms("nubra"))[-limit:]
 
     async def series(self, env, ids, frm, to, res_s):
         out = {}

@@ -1,6 +1,5 @@
 /** Compare chart (TASK 6): up to 6 series - futures (any expiry or continuous), index, stock, option,
- *  crypto spot / perpetual - fetched on demand (/api/compare/candles: Nubra historical, Binance klines,
- *  or the mock), aligned on one time grid (lib/compare.ts) and drawn with lightweight-charts:
+ *  fetched on demand (/api/compare/candles: Nubra historical or the mock), aligned on one time grid (lib/compare.ts) and drawn with lightweight-charts:
  *  candles (first series) or lines; absolute / % change / rebased to 100; difference A - B (points or %)
  *  or ratio A / B in a pane below with a zero (or 1.0) line. Pan / zoom loads older data lazily, the
  *  crosshair is shared by both panes, the legend shows every value and the difference at the cursor,
@@ -45,7 +44,7 @@ const T = (t: number) => ((t + IST_MS) / 1000) as UTCTimestamp;                /
 const fromT = (x: Time) => (x as number) * 1000 - IST_MS;
 const toLocal = (ms: number) => new Date(ms + IST_MS).toISOString().slice(0, 16);   // datetime-local (IST)
 const fromLocal = (s: string) => Date.parse(`${s}:00Z`) - IST_MS;
-const short = (id: string) => id.replace(/^CONT:[A-Z]+:(.+):FUT$/, "$1 FUT (cont.)").replace(/^(NSE|BSE):/, "").replace(/^BINANCE:/, "").replace(/:FUT:(\d{4})-(\d{2})-(\d{2})$/, " FUT $3-$2-$1");
+const short = (id: string) => id.replace(/^CONT:[A-Z]+:(.+):FUT$/, "$1 FUT (cont.)").replace(/^(NSE|BSE):/, "").replace(/:FUT:(\d{4})-(\d{2})-(\d{2})$/, " FUT $3-$2-$1");
 const fmt = (v: number | null | undefined, d = 2) => (v === null || v === undefined || !Number.isFinite(v) ? "--" : indian(v, d));
 
 function readState(p: URLSearchParams): State {
@@ -254,7 +253,7 @@ export default function ComparePage() {
 
       {!st.series.length ? (
         <div className="panel grid place-items-center p-10 text-center text-[14px] text-muted">
-          <div><Plus className="mx-auto mb-2 h-6 w-6" />Add series with the search box: a future (any expiry or continuous), an index, a stock, an option or a crypto pair.</div>
+          <div><Plus className="mx-auto mb-2 h-6 w-6" />Add series with the search box: a future (any expiry or continuous), an index, a stock or an option.</div>
         </div>
       ) : loading && !Object.keys(data).length ? <Skeleton className="h-[520px]" /> : (
         <CompareChart aligned={aligned} st={st} overlayVals={overlayVals} data={data}
@@ -295,8 +294,8 @@ function SeriesSearch({ onPick, exclude }: { onPick: (id: string) => void; exclu
   useEffect(() => {
     if (!q.trim()) { setHits([]); return; }
     const t = setTimeout(() => api<Instrument[]>(`/api/search?q=${encodeURIComponent(q)}&limit=30`).then((r) => {
-      const ok = r.filter((i) => i.kind !== "option" || i.exchange !== "BINANCE");
-      const conts = [...new Set(ok.filter((i) => i.kind === "future" && i.exchange !== "BINANCE").map((i) => `CONT:${i.exchange}:${i.underlying}:FUT`))];
+      const ok = r;
+      const conts = [...new Set(ok.filter((i) => i.kind === "future").map((i) => `CONT:${i.exchange}:${i.underlying}:FUT`))];
       setHits([...conts.map((id) => ({ id, hint: "future · continuous (rolls at expiry)" })),
         ...ok.map((i) => ({ id: i.instrument_id, hint: `${i.kind}${i.expiry ? ` · ${i.expiry}` : ""}` }))].filter((h) => !exclude.includes(h.id)).slice(0, 25));
     }).catch(() => setHits([])), 150);
@@ -307,7 +306,7 @@ function SeriesSearch({ onPick, exclude }: { onPick: (id: string) => void; exclu
       <label className="raised flex items-center gap-2 px-3 py-1.5">
         <Search className="h-4 w-4 text-muted" aria-hidden />
         <input value={q} onChange={(e) => { setQ(e.target.value); setOpen(true); }} onFocus={() => setOpen(true)} onBlur={() => setTimeout(() => setOpen(false), 150)}
-          placeholder="Add: NIFTY FUT, NIFTY, RELIANCE, BTCUSDT…" aria-label="Add series" data-testid="compare-search"
+          placeholder="Add: NIFTY FUT, NIFTY, RELIANCE, CRUDEOIL…" aria-label="Add series" data-testid="compare-search"
           className="num w-60 bg-transparent text-[14px] outline-none md:w-80" />
       </label>
       {open && hits.length > 0 && (

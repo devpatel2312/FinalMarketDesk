@@ -3,9 +3,8 @@
 This is the reference spec for the project. Every build step reads this file first.
 
 ## GOAL
-A live tool for **every optionable underlying the data sources provide**:
+A live tool for **every optionable underlying Nubra provides** (NSE, BSE and MCX):
 - **India (Nubra):** all segments with options. That means NSE and BSE index options (NIFTY, BANKNIFTY, FINNIFTY, MIDCPNIFTY, SENSEX, BANKEX, …), NSE stock options (F&O stocks), and MCX commodity options if Nubra provides them (verify in Prompt 1; skip with a logged note if not).
-- **Crypto (Binance European options, `eapi`):** every underlying Binance lists (BTC, ETH, BNB, SOL, …), priced with **Black-Scholes-Merton (BSM)**.
 
 For any underlying, it takes the option order book (bid/ask price and quantity) of every strike that has an LTP in the option chain, across the selected expiries, and converts it into:
   (a) an index-equivalent price level, using Black-Scholes / Black-76, and
@@ -16,15 +15,6 @@ It then draws this on the index's candle chart as:
   2. a FOOTPRINT on each candle (executed buy-aggressor vs sell-aggressor delta-weighted volume per price level), like a Bid x Ask footprint chart.
 
 ## DATA SOURCES
-
-### Crypto: Binance options (`eapi`)
-Public Binance endpoints only; no API key is needed for market data. Inspect the official docs and the existing [app/feeds/binance.py](../app/feeds/binance.py) before using anything. Never guess endpoints, fields, weights or limits. Write down what you find in `docs/BINANCE_API_NOTES.md` (Prompt 1).
-- Instruments, contract `unit` (the lot size), strikes and expiries come from `/eapi/v1/exchangeInfo`. Never hardcode them.
-- Book: `/eapi/v1/depth` (and the depth WS stream if it is reachable). Note: the existing app saw HTTP 404 on the `eoptions` WS endpoint in 2026-11, so REST polling within the weight limits must work as a fallback.
-- Trades: `/eapi/v1/trades` (and the trade stream). Binance reports the aggressor side for each trade, so use it directly; the quote/tick rule is only a fallback.
-- Underlying: the Binance options index price (`/eapi/v1/index`); fall back to spot (`BTCUSDT` …).
-- Candles for the chart background: spot klines of the underlying's USDT pair (1m/3m/5m/15m). Order-flow overlays only where recorded data exists.
-- Crypto trades 24/7: there is no MARKET_CLOSED state, but the stale-data detection still applies.
 
 ### India: Nubra
 Nubra Python SDK (`pip install nubra-sdk`). It has a REST option chain (with Greeks, OI, prices), quotes with depth levels, and WebSocket feeds: ticker, market depth, option chain. NEVER guess method names, field names or limits. Inspect the installed SDK source and docs and write down what you find before you use anything. Credentials go only in a `.env` file, which must be in `.gitignore`.
@@ -40,14 +30,13 @@ NUBRA HAS NO HISTORICAL BID/ASK QUANTITIES OR DEPTH. It does have historical top
 - Nubra's option-chain feed (REST and WS) carries LTP, IV, greeks, OI and volume, but **no bid/ask**. Bid/ask (20 levels, with order count per level, cumulative volume, LTQ) comes only from the **orderbook** feed, subscribed per `ref_id`.
 - Nubra prices and strikes are in paise. Timestamps are epoch ns. **Quantities and volume are in units (shares/contracts), not lots.**
 - The Nubra WS sends nothing while the market is closed, so the closed-market snapshot comes from REST `quote()` and is cached to disk.
-- Binance quantities are in contracts × `unit` (1 for all observed symbols). Binance depth has no order count.
 
 ## UNDERLYINGS AND EXPIRIES
-- Underlyings: every underlying in the GOAL list. Each one gets its own chart, chosen with a symbol picker grouped by segment (Index NSE/BSE, Stocks, Commodity, Crypto). Only that underlying's options are drawn on its chart. Favourites (default NIFTY, BANKNIFTY, SENSEX, BTC, ETH) show as quick tabs.
+- Underlyings: every underlying in the GOAL list. Each one gets its own chart, chosen with a symbol picker grouped by segment (Index NSE/BSE, Stocks, Commodity). Only that underlying's options are drawn on its chart. Favourites (default NIFTY, BANKNIFTY, SENSEX) show as quick tabs.
 - Only the underlying that is open in a chart (plus any pinned ones in config) gets live depth subscriptions. Everything else stays idle, so the subscription limits hold even with hundreds of stock underlyings.
-- Lot sizes, strike steps and expiry dates come from the instrument master/API (Nubra) or `exchangeInfo` (Binance). Never hardcode them.
-- "Monthly" expiry: India = the last expiry of the calendar month. Crypto = Binance's last-Friday monthly expiry. Crypto daily expiries count as normal candidates in the scoring.
-- Events (`config/events.yaml`) are tagged by market: India (Budget, RBI MPC, elections, plus company results for stock options) and crypto (FOMC, US CPI, ETF decisions, etc.).
+- Lot sizes, strike steps and expiry dates come from the Nubra instrument master/API. Never hardcode them.
+- "Monthly" expiry: the last expiry of the calendar month.
+- Events (`config/events.yaml`): Budget, RBI MPC, elections, plus company results for stock options.
 - SMART EXPIRY SELECTION (per index). Score every available expiry:
 
   ```
@@ -66,14 +55,12 @@ NUBRA HAS NO HISTORICAL BID/ASK QUANTITIES OR DEPTH. It does have historical top
 ## STRIKE UNIVERSE
 Include every CE and PE strike, in every selected expiry, whose LTP is available (non-null, > 0) in the option chain.
 - Nubra: subscribe the **orderbook** feed (20 levels) for all of them, because the option-chain feed has no bid/ask. That is about 1,000–1,500 ref_ids per index with 3 expiries, far below the 10,000-per-session limit. If the budget runs short (many charts open), keep full depth for the strikes nearest ATM and drop the farthest strikes first. The option-chain feed is still used for LTP/OI/volume/greeks of every strike.
-- Binance: `@optionMarkPrice` gives top of book (`bo/bq/ao/aq`) for every symbol of the underlying. `@depth20@100ms` covers the N strikes nearest ATM.
 - Re-centre the depth set as spot moves. Respect Nubra's rate and subscription limits: batch, throttle, back off.
 
 ## PRICING ENGINE
 One numpy-vectorised engine for both markets. The model is set per venue in config:
 - **India:** Black-76 on the parity forward (below).
-- **Crypto:** **BSM** (`pricing_model: bsm`) on the Binance index price S, with `r` (default 0) and a carry/basis term `q` taken from the parity forward when one is available (`F = S·e^((r−q)T)`). That makes BSM and Black-76 agree, and the implied price lines up with the index. T is measured to Binance's expiry time (08:00 UTC) in 24/7 calendar time. Binance option prices are quoted in USDT per 1 unit of the underlying.
-- Black-76 on F and BSM with q are the same formula. The code keeps one core and two entry points, and a test checks they match.
+- Black-76 on F and BSM with carry q are the same formula. The code keeps one core and two entry points, and a test checks they match.
 
 India details:
 - **Underlying per expiry:** build the FORWARD from put-call parity at the 3-5 strikes nearest ATM, using mid prices: `F = K + e^(rT) * (C_mid - P_mid)`. Average them, weighted by tightness of spread. Fall back to the futures LTP, then spot. Use Black-76 on F. This avoids dividend and rate errors.
@@ -88,7 +75,6 @@ India details:
   - Note: in implied mode most quantity clusters near spot because spreads are small. The ladder must still render well (see UI).
 - **Delta-weighted quantity** = `qty_units × |delta|`, where `qty_units` is the quantity in units of the underlying:
   - Nubra: `qty` as received. It is already in units: a NIFTY bid of 260 = 4 lots × 65.
-  - Binance: `qty × unit` from `exchangeInfo`.
   - Never multiply Nubra quantities by `lot_size` again.
   - Tooltips also show raw qty, lots (`qty_units / lot_size`) and order count (when the feed has one).
 
@@ -114,7 +100,6 @@ Executed trades (aggressor), as seen by the index:
 Footprint columns per candle per price level: left = BEARISH (sell-aggressor) delta-qty in RED, right = BULLISH (buy-aggressor) delta-qty in GREEN. When a resting GREEN support level gets consumed, it disappears from the ladder and shows up as RED in the footprint. When a resting RED resistance level gets consumed, it shows up as GREEN in the footprint. All colours must be configurable.
 
 ## TRADE / CONSUMPTION DETECTION (live)
-- Crypto: use the trade feed with the aggressor side Binance reports. That replaces the volume-delta and quote rule below, which stay as the fallback when the trade feed is unavailable.
 - Executed qty per option = increase in its cumulative traded volume between updates. Never count depth shrinkage alone as a trade, because orders get cancelled and spoofed.
 - Aggressor side: quote rule against the book just BEFORE the trade (LTP ≥ prev best ask → buy, LTP ≤ prev best bid → sell). Inside the spread: closer side. Exactly at mid: tick rule. Still unknown: split 50/50 and flag it.
 - Footprint price: config `footprint_price_source`: `"index_at_trade"` (default: index/futures price at the trade moment, so the footprint lines up with candle high/low) or `"implied"` (S* of the trade price).
@@ -132,10 +117,9 @@ For past candles that have no live-captured data, the footprint can be backfille
 - **Display:** approximate cells use the same red/green columns but drawn hatched or at reduced opacity, with an "approx." tag on the candle and in the tooltip. Tooltips also say "1-second data; several trades in one second are merged". No order counts and no cancelled quantity: those fields show "n/a".
 - **Never mixed:** if a candle has live-captured data, it shows only that. Approximate data fills only candles with none.
 - Config: `historical_approx.enabled` (default true), `approx_strikes`, `max_days_back` (default 20), `requests_per_min` (default 30, half the Nubra limit).
-- Not available for crypto. Binance has no historical book, and `/eapi/v1/historicalTrades` returns 404. Crypto history comes only from our own recording.
 
 ## PRICE BUCKETS
-Configurable bucket size per underlying: NIFTY 5, BANKNIFTY 10, SENSEX 10 points, BTC 50, ETH 5 (USDT). Underlyings without an explicit setting use `auto`: about 0.02% of the underlying price, rounded to the tick size / a "nice" step (stock options, other crypto). Ladder and footprint both aggregate into buckets.
+Configurable bucket size per underlying: NIFTY 5, BANKNIFTY 10, SENSEX 10 points. Underlyings without an explicit setting use `auto`: about 0.02% of the underlying price, rounded to the tick size / a "nice" step (stock and commodity options). Ladder and footprint both aggregate into buckets.
 
 ## RECORDING AND REPLAY
 - Record every raw feed message (timestamped, IST) plus computed snapshots to local storage: SQLite with WAL, or Parquet partitioned by date/index. Use a writer queue so recording never blocks the live path.
@@ -145,31 +129,31 @@ Configurable bucket size per underlying: NIFTY 5, BANKNIFTY 10, SENSEX 10 points
 ## NO MOCK DATA
 Use real Nubra data only.
 
-When the market is closed (weekends, holidays, after hours), Nubra still serves the last tick of the last trading session. In that case the app must start normally from Nubra: load that last option chain, depth and quotes, run the full pricing and ladder pipeline on it, and render a static ladder on the last candle. Show a "Market closed – last session snapshot (date/time)" badge. Live trade detection simply sits idle until ticks start changing. Switch sources per venue: India `nubra|replay`, crypto `binance|replay` (config/CLI flags on the existing `run.py`). Test fixtures must be REAL Nubra and Binance responses saved to `tests/fixtures/` by a capture script, never generated data.
+When the market is closed (weekends, holidays, after hours), Nubra still serves the last tick of the last trading session. In that case the app must start normally from Nubra: load that last option chain, depth and quotes, run the full pricing and ladder pipeline on it, and render a static ladder on the last candle. Show a "Market closed – last session snapshot (date/time)" badge. Live trade detection simply sits idle until ticks start changing. Switch the source between `nubra|replay` (config/CLI flags on the existing `run.py`). Test fixtures must be REAL Nubra responses saved to `tests/fixtures/` by a capture script, never generated data.
 
 ## ARCHITECTURE
 Built **inside the existing Market Desk app**, not as a separate project, so the chain page can link to it and only one Nubra session is used.
-- `app/orderflow/` (Python 3.11+, asyncio), a new package mounted on the existing FastAPI app under `/api/orderflow/...` and `WS /api/orderflow/stream/{venue}/{symbol}`: adapters (nubra, binance, replay) → normalizer → instruments & expiry selector → pricing engine (numpy-vectorised, whole chain per tick) → orderflow engine → recorder → API.
-- The adapters reuse the app's existing Nubra login/session and Binance HTTP client where possible. They must never open a second Nubra login. The order-flow engine must never read from the app's mock feed.
+- `app/orderflow/` (Python 3.11+, asyncio), a new package mounted on the existing FastAPI app under `/api/orderflow/...` and `WS /api/orderflow/stream/{venue}/{symbol}`: adapters (nubra, replay) → normalizer → instruments & expiry selector → pricing engine (numpy-vectorised, whole chain per tick) → orderflow engine → recorder → API.
+- The adapters reuse the app's existing Nubra login/session. They must never open a second Nubra login. The order-flow engine must never read from the app's mock feed.
 - Push to the UI with diffs only (changed buckets), throttled to ≤ 10 updates/sec per chart. Full snapshot on connect.
-- `web/` (the existing Vite + React + TypeScript app): new routes `/orderflow` and `/crypto/orderflow`. TradingView Lightweight Charts v5 (already a dependency) for candles. Custom canvas primitives for the footprint and ladder. requestAnimationFrame rendering. React renders only the controls: no React re-render per tick, and the chart code lives in plain TS modules.
+- `web/` (the existing Vite + React + TypeScript app): new route `/orderflow`. TradingView Lightweight Charts v5 (already a dependency) for candles. Custom canvas primitives for the footprint and ladder. requestAnimationFrame rendering. React renders only the controls: no React re-render per tick, and the chart code lives in plain TS modules.
 - `config/settings.yaml` (weights, buckets, colours, limits, r, pricing model per venue, max_expiries, modes) and `config/events.yaml`.
 
 ## ENTRY POINT: OPTION CHAIN BUTTON
-- The option chain page ([web/src/pages/OptionChain.tsx](../web/src/pages/OptionChain.tsx)) gets an **"Order-Flow Chart"** button in its header, on both `/chain` and `/crypto/chain`.
-- It opens `/orderflow?s=<symbol>&e=<expiry>` (India) or `/crypto/orderflow?s=<underlying>&e=<expiry>` (crypto), with the current symbol and expiry preselected. The expiry starts pinned, and the smart selector fills the rest.
+- The option chain page ([web/src/pages/OptionChain.tsx](../web/src/pages/OptionChain.tsx)) gets an **"Order-Flow Chart"** button in its header on `/chain`.
+- It opens `/orderflow?s=<symbol>&e=<expiry>` with the current symbol and expiry preselected. The expiry starts pinned, and the smart selector fills the rest.
 - A strike row's menu/sheet also gets "Show on order-flow chart". It opens the chart with that strike highlighted in the ladder tooltip/breakdown.
 - The order-flow page has a "Back to chain" link that keeps the symbol and expiry. It is also added to the app's main navigation.
 
 ## UI REQUIREMENTS (smooth and responsive)
-- Symbol picker (search, grouped by segment, India | Crypto) plus favourite tabs. Timeframe buttons. Toggles: Implied/Strike mapping, Ladder on/off, Footprint on/off, Expiry chips (with scores, pin/unpin), Per-expiry filter, Live/Replay.
+- Symbol picker (search, grouped by segment) plus favourite tabs. Timeframe buttons. Toggles: Implied/Strike mapping, Ladder on/off, Footprint on/off, Expiry chips (with scores, pin/unpin), Per-expiry filter, Live/Replay.
 - **LIQUIDITY LADDER:** a vertical band between the last candle and the price scale. Each price bucket shows a horizontal bar. Red bar = resistance delta-qty, green bar = support delta-qty. Bar length is proportional to the max on screen. The number is shown inside the bar. Levels that change flash briefly. Consumed levels fade out. Tooltip: breakdown by expiry/strike/CE-PE, raw qty, order count.
 - **FOOTPRINT:** on zoom-in, each candle becomes a two-column cell grid (red sell | green buy), with imbalance highlights and candle delta and volume under the candle. On zoom-out, fall back to normal candles with a small delta bar. Readable font scaling. Text is hidden when cells are too small.
 - **Top bar:** index LTP, forward per expiry, total resting support vs resistance delta-qty, net aggressor delta for the session, feed status, latency.
 - 60 fps pan/zoom with ~1,000 candles. No layout shift. Dark theme by default, light theme toggle.
 
 ## QUALITY
-Typed code, docstrings, logging. pytest unit tests for pricing (Black-76 and BSM vs known values, BSM ≡ Black-76 equivalence, IV round-trip, implied-price geometry for an index, a stock and BTC), aggressor classification, expiry scoring, bucket aggregation. A README with setup, `.env` template and run commands for live/replay (and the market-closed snapshot behaviour).
+Typed code, docstrings, logging. pytest unit tests for pricing (Black-76 and BSM vs known values, BSM ≡ Black-76 equivalence, IV round-trip, implied-price geometry for an index and a stock), aggressor classification, expiry scoring, bucket aggregation. A README with setup, `.env` template and run commands for live/replay (and the market-closed snapshot behaviour).
 
 ## CANDLE PROFILE (Prompt 9)
 Per-option, tick-by-tick analysis aggregated per candle. Implemented in `app/orderflow/profile.py` (the prompt's `backend/orderflow/profile.py`; this repo's backend lives in `app/orderflow/`). Real data only. API facts it depends on: docs/NUBRA_API_NOTES.md §9.
@@ -213,7 +197,7 @@ OI does not update on every tick. Allocate each ΔOI across the trades since the
 
 ### 5. Bull / bear money flow ("revenue"): per tick, per strike, per expiry, then aggregated
 Bulls = CE buyers + PE writers. Bears = CE writers + PE buyers. Buyers deploy PREMIUM; writers deploy MARGIN. The aggressor is the initiator, so the flow goes to the aggressor's side.
-- `margin_per_lot`: from Nubra's margin API when `profile.margin_source: api` (cached per expiry/type, refreshed every 15 min). Otherwise estimated as `margin_pct × index × lot_size` and flagged "estimated". Crypto uses Binance `initialMargin × index × unit`.
+- `margin_per_lot`: from Nubra's margin API when `profile.margin_source: api` (cached per expiry/type, refreshed every 15 min). Otherwise estimated as `margin_pct × index × lot_size` and flagged "estimated".
 - `premium_per_lot = LTP × lot_size`.
 
 | Option, side | opening | closing | transfer |

@@ -1,7 +1,7 @@
 """Recorder: every normalised event plus per-second computed snapshots, for later replay.
 
 Storage: SQLite in WAL mode, one file per venue per day
-    data/<ENV>/orderflow/rec/<venue>/<YYYY-MM-DD>.sqlite      (day = IST for india, UTC for crypto)
+    data/<ENV>/orderflow/rec/<venue>/<YYYY-MM-DD>.sqlite      (day = IST)
 Why SQLite (not Parquet): built into Python (no pyarrow), one writer + concurrent readers under WAL
 (the API can read a day while it is being recorded), and replay/seek are indexed range scans.
 

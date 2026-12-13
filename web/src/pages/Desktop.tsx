@@ -8,23 +8,23 @@ import { api, useConfig, useMarket, useStatus } from "../lib/api";
 import { duration, indian, pct } from "../lib/format";
 import type { Quote } from "../lib/types";
 
-function useSpark(id: string | null, crypto: boolean) {
+function useSpark(id: string | null) {
   return useQuery({
     queryKey: ["spark", id], enabled: !!id, refetchInterval: 60_000, staleTime: 30_000,
     queryFn: async () => {
       const to = Date.now();
-      const j = await api(`/api/candles?instrument=${encodeURIComponent(id!)}&tf=5m&from=${to - (crypto ? 24 : 7) * 3600_000}&to=${to}`);
+      const j = await api(`/api/candles?instrument=${encodeURIComponent(id!)}&tf=5m&from=${to - 7 * 3600_000}&to=${to}`);
       return (j.c as number[]).slice(-80);
     },
   });
 }
 
-function QuoteCard({ q, crypto, i }: { q: Quote; crypto: boolean; i: number }) {
-  const spark = useSpark(q.id, crypto);
+function QuoteCard({ q, i }: { q: Quote; i: number }) {
+  const spark = useSpark(q.id);
   const up = (q.chg ?? 0) >= 0;
-  const fmt = (v: number | null) => (v === null ? "—" : crypto ? v.toLocaleString("en-US", { maximumFractionDigits: 2 }) : indian(v, 2));
+  const fmt = (v: number | null) => (v === null ? "—" : indian(v, 2));
   return (
-    <Link to={`${crypto ? "/crypto/chain" : "/chain"}?s=${encodeURIComponent(q.name.toUpperCase())}`}
+    <Link to={`/chain?s=${encodeURIComponent(q.name.toUpperCase())}`}
       className="panel rise flex items-center justify-between gap-3 p-4 hover:border-accent" style={{ animationDelay: `${120 + i * 40}ms` }}>
       <div className="min-w-0">
         <div className="text-[13px] font-semibold text-muted">{q.name}</div>
@@ -45,12 +45,10 @@ export default function DesktopPage() {
   const lines = useMemo<Record<string, string>>(() => {
     if (!st) return {} as Record<string, string>;
     const nifty = m?.indices?.[0];
-    const btc = m?.crypto?.[0];
     const running = st.schedules?.filter((s: any) => s.running).length ?? 0;
     const p = st.pipeline;
     return {
       "/chain": nifty?.ltp ? `${nifty.name} ${indian(nifty.ltp, 2)} · ${pct(nifty.chg_pct)}` : "Live chain",
-      "/crypto/chain": btc?.ltp ? `BTC ${btc.ltp.toLocaleString("en-US", { maximumFractionDigits: 0 })}` : "Binance options",
       "/recorder": `${running} schedule${running === 1 ? "" : "s"} running · ${indian(p?.inserted ?? 0)} rows`,
       "/settings": "Theme, highlights, columns",
     };
@@ -65,7 +63,7 @@ export default function DesktopPage() {
         <div className="mr-auto">
           <h1 className="text-[26px] font-semibold tracking-tight">Market Terminal</h1>
           <div className="text-[14px] text-muted">
-            {cfg.data?.mock ? "Mock data (USE_MOCK=1)" : `Nubra ${cfg.data?.env ?? ""}`} · Indian markets &amp; crypto
+            {cfg.data?.mock ? "Mock data (USE_MOCK=1)" : `Nubra ${cfg.data?.env ?? ""}`} · NSE · BSE · MCX
           </div>
         </div>
         <button className="raised flex items-center gap-2 px-4 py-2 text-[14px] text-muted"
@@ -100,11 +98,8 @@ export default function DesktopPage() {
         </div>
       </section>
 
-      <section aria-label="Indices" className="mb-3 grid grid-cols-1 gap-3 sm:grid-cols-2 xl:grid-cols-4">
-        {(m?.indices ?? []).map((q: Quote, i: number) => <QuoteCard key={q.name} q={q} crypto={false} i={i} />)}
-      </section>
-      <section aria-label="Crypto" className="mb-8 grid grid-cols-2 gap-3 xl:grid-cols-4">
-        {(m?.crypto ?? []).map((q: Quote, i: number) => <QuoteCard key={q.name} q={q} crypto i={i + 4} />)}
+      <section aria-label="Indices" className="mb-8 grid grid-cols-1 gap-3 sm:grid-cols-2 xl:grid-cols-4">
+        {(m?.indices ?? []).map((q: Quote, i: number) => <QuoteCard key={q.name} q={q} i={i} />)}
       </section>
 
       <nav aria-label="Apps" className="grid grid-cols-2 gap-3 sm:grid-cols-3 xl:grid-cols-5">

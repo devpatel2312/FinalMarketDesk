@@ -1,4 +1,4 @@
-"""Field catalogue (TASK 5): maps every raw Nubra / Binance payload field onto the chain's field keys.
+"""Field catalogue (TASK 5): maps every raw Nubra payload field onto the chain's field keys.
 
 The catalogue lives in web/src/lib/fields.json - the single source of truth shared with the web app's
 column registry. `map_payload(source, payload)` converts one raw message (an SDK struct / pydantic model /
@@ -7,7 +7,7 @@ dict) into {field_key: number}:
   * fields listed under sources[source] are renamed and scaled (paise -> rupees, IV fraction -> %, ...)
   * '@id' / '@depth' fields are skipped here (identity, or handled by the depth code)
   * any OTHER numeric field - e.g. one a future SDK version adds - is passed through as
-    '<source>_<name>' (nubra_xyz / binance_xyz) so it reaches the chain and appears in the
+    '<source>_<name>' (nubra_xyz) so it reaches the chain and appears in the
     'Other' group of the Columns panel without code changes.
 """
 from __future__ import annotations
@@ -55,7 +55,7 @@ def _scale(v: float, how: str | None) -> float:
         return int(v / 1_000_000) if v > 1e14 else int(v)
     if how == "iv":             # Nubra IV: fraction (0.1555 = 15.55 %)
         return v * 100 if abs(v) < 5 else v
-    if how == "frac_pct":       # Binance: 0.4512 = 45.12 %
+    if how == "frac_pct":       # 0.4512 = 45.12 %
         return v * 100
     return v
 

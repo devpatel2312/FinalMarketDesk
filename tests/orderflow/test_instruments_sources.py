@@ -7,11 +7,9 @@ from types import SimpleNamespace
 
 from app.orderflow.candles import resample
 from app.orderflow.config import load_settings
-from app.orderflow.instruments import InstrumentStore, Segment, last_friday
+from app.orderflow.instruments import InstrumentStore, Segment
 from app.orderflow.models import Aggressor, OptionQuote, TradeTick, UnderlyingTick, Venue
-from app.orderflow.normalize import binance as bn
 from app.orderflow.normalize import nubra as nb
-from app.orderflow.sources.binance import BinanceSource, _Watch
 from app.orderflow.sources.nubra import NubraSource
 
 S = load_settings()
@@ -44,39 +42,6 @@ def test_expired_expiries_are_dropped(nubra_fx):
     first = st.expiries("NIFTY")[0]
     after = st.options("NIFTY", first)[0].expiry_ts_ms + 1
     assert first not in st.expiries("NIFTY", after)
-
-
-def test_binance_monthly_is_last_friday(binance_fx):
-    st = InstrumentStore(Venue.BINANCE).load(bn.instruments(binance_fx.load("exchangeInfo")).values())
-    m = st.monthly_expiry("BTC", _now(binance_fx))
-    assert m == last_friday(m.year, m.month) and m.weekday() == 4
-    assert last_friday(2026, 12) == date(2026, 12, 25)
-
-
-def test_binance_handlers_on_real_stream_messages(binance_fx):
-    src = BinanceSource(S)
-    src.store.load(bn.instruments(binance_fx.load("exchangeInfo")).values())
-    for u in ("BTC", "ETH"):
-        src.watches[u] = _Watch((), {k for k, i in src.store.by_key.items() if i.underlying == u}, (), None)
-    for m in binance_fx.load("ws_optionMarkPrice"):
-        src._on_mark(bn.ws_unwrap(m["msg"])[0].split("usdt")[0].upper(), m["msg"])
-    for m in binance_fx.load("ws_optionTrade"):
-        src._on_trade(m["msg"]["data"]["s"].split("-")[0], m["msg"])
-    for m in binance_fx.load("ws_index"):
-        src._on_index(m["msg"])
-    evs = []
-    while not src.q.empty():
-        evs.append(src.q.get_nowait())
-    tops = [e for e in evs if isinstance(e, OptionQuote)]
-    trades = [e for e in evs if isinstance(e, TradeTick)]
-    idx = [e for e in evs if isinstance(e, UnderlyingTick)]
-    assert tops and all(q.source == "top" for q in tops)
-    assert trades and all(t.aggressor in (Aggressor.BUY, Aggressor.SELL) for t in trades)
-    assert {t.underlying for t in idx} == {"BTC", "ETH"} and src.prices["BTC"] > 0
-    # unchanged top of book is not re-emitted
-    n = src.q.qsize()
-    src._on_mark("BTC", binance_fx.load("ws_optionMarkPrice")[0]["msg"])
-    assert src.q.qsize() == n
 
 
 def test_nubra_chain_stream_diff_only_emits_changes(nubra_fx):

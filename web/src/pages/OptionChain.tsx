@@ -52,27 +52,25 @@ function window_(all: Row[], atm: number | null, n: number): Row[] {
   return rows.slice(Math.max(0, i - n), i + n + 1);
 }
 
-export default function OptionChainPage({ crypto = false }: { crypto?: boolean }) {
+export default function OptionChainPage() {
   const cfg = useConfig();
   const [params, setParams] = useSearchParams();
   const p = usePrefs();
-  const symbols: string[] = crypto ? (cfg.data?.crypto_option_underlyings ?? ["BTC", "ETH"]) : (cfg.data?.indices ?? ["NIFTY", "SENSEX", "BANKNIFTY", "FINNIFTY"]);
-  const symbol = params.get("s") ?? symbols[0] ?? (crypto ? "BTC" : "NIFTY");
-  const exps = useExpiries(crypto ? "" : symbol);
+  const symbols: string[] = cfg.data?.indices ?? ["NIFTY", "SENSEX", "BANKNIFTY", "FINNIFTY"];
+  const symbol = params.get("s") ?? symbols[0] ?? "NIFTY";
+  const exps = useExpiries(symbol);
   const [strike, setStrike] = useState<number | null>(null);
   const [colsOpen, setColsOpen] = useState(false);
-  const basis = crypto ? "spot" : p.basis;
+  const basis = p.basis;
 
   const q = useQuery({
-    queryKey: ["chain", crypto, symbol, params.get("e"), basis],
-    queryFn: () => crypto
-      ? api<Chain>(`/api/crypto/chain/live?${qs({ underlying: symbol, expiry: params.get("e") })}`)
-      : api<Chain>(`/api/chain/live?${qs({ symbol, expiry: params.get("e") ?? exps.data?.[0], basis })}`),
-    enabled: crypto || !!exps.data,
+    queryKey: ["chain", symbol, params.get("e"), basis],
+    queryFn: () => api<Chain>(`/api/chain/live?${qs({ symbol, expiry: params.get("e") ?? exps.data?.[0], basis })}`),
+    enabled: !!exps.data,
     refetchInterval: usePollingInterval(),
   });
   const expiry = params.get("e") ?? q.data?.expiry ?? exps.data?.[0] ?? "";
-  const expiryList: string[] = crypto ? (q.data?.expiries ?? []) : (exps.data ?? []);
+  const expiryList: string[] = exps.data ?? [];
 
   const [chain, setChain] = useState<Chain | null>(null);
   const [flash, setFlash] = useState<{ m: Map<string, number>; seq: number }>({ m: new Map(), seq: 0 });
@@ -94,7 +92,7 @@ export default function OptionChainPage({ crypto = false }: { crypto?: boolean }
 
   const rows = useMemo(() => (chain ? window_(chain.rows, chain.atm, p.strikesAround) : []), [chain, p.strikesAround]);
   const pull = usePullToRefresh(() => q.refetch());
-  const grouping = crypto ? "intl" : "indian";
+  const grouping = "indian";
   const dataTs = chain?.data_ts ?? null;
   // support / resistance: one level, one metric (docs/SR_SPEC.md section 1) from the S/R engine
   const sr = useSR(symbol, expiry, basis, !!expiry);
@@ -170,7 +168,7 @@ export default function OptionChainPage({ crypto = false }: { crypto?: boolean }
       {/* phones: the futures row is pinned to the top of the screen, always visible */}
       {phone && (
         <div ref={futRef} className="sticky top-0 z-30 -mx-3 bg-bg px-3 pt-2" data-testid="futures-sticky">
-          <FuturesRow symbol={symbol} crypto={crypto} grouping={grouping} />
+          <FuturesRow symbol={symbol} grouping={grouping} />
         </div>
       )}
       {/* sticky top block: control bar + levels + legend (desktop/tablet; on phones it would cover the table) */}
@@ -188,7 +186,7 @@ export default function OptionChainPage({ crypto = false }: { crypto?: boolean }
           aria-label={`Columns: ${p.columns.length} shown. Add or remove columns`} title="Add / remove columns">
           <Columns3 className="h-4 w-4" aria-hidden /> Columns <span className="num rounded bg-raised px-1.5 text-[12px]">{p.columns.length}</span>
         </button>
-        <Link to={`${crypto ? "/crypto" : ""}/orderflow?${qs({ s: symbol, e: expiry })}`}
+        <Link to={`/orderflow?${qs({ s: symbol, e: expiry })}`}
           className="btn h-[38px] gap-1.5" title="Open the options order-flow chart (liquidity ladder + footprint) for this symbol and expiry">
           <Activity className="h-4 w-4" aria-hidden /> Order-Flow Chart
         </Link>
@@ -199,7 +197,7 @@ export default function OptionChainPage({ crypto = false }: { crypto?: boolean }
       </div>
 
       {/* a2) futures: every active expiry with its difference vs the index (TASK 4) */}
-      {!phone && <FuturesRow symbol={symbol} crypto={crypto} grouping={grouping} />}
+      {!phone && <FuturesRow symbol={symbol} grouping={grouping} />}
 
       {/* b) summary strip */}
       {chain && (
@@ -252,7 +250,7 @@ export default function OptionChainPage({ crypto = false }: { crypto?: boolean }
       <SRDrawer open={srSide !== null} onClose={() => setSrSide(null)} side={srSide ?? "S"} onSide={setSrSide}
         symbol={symbol} expiry={expiry} scenario={playing && !!cfg.data?.mock} current={srShown} fmt={fk} />
       {chain && strike !== null && (
-        <Suspense fallback={null}><StrikePanel chain={chain} strike={strike} onClose={() => setStrike(null)} crypto={crypto} /></Suspense>
+        <Suspense fallback={null}><StrikePanel chain={chain} strike={strike} onClose={() => setStrike(null)} /></Suspense>
       )}
     </div>
   );

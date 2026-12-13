@@ -5,7 +5,7 @@
 For NIFTY, BANKNIFTY, FINNIFTY and SENSEX the row under the top bar shows 3 futures, each with a
 difference vs the index equal to future - index (read from the same render), green for premium.
 Fixed-width chips (nothing jumps between updates); one horizontally scrollable row on a phone that is
-visible without opening a menu; clicking a chip opens its chart. Crypto: perpetual + quarterlies.
+visible without opening a menu; clicking a chip opens its chart.
 Checked at 390 px and 1440 px; screenshots go to E2E_SHOTS.
 """
 import re
@@ -93,15 +93,6 @@ def test_futures_row(server, shots, width, height):
                     assert sw > cw, "phone: one horizontally scrollable row"
                     assert len({round(page.locator('[data-testid=future-chip]').nth(i).bounding_box()["y"]) for i in range(3)}) == 1
                 page.screenshot(path=str(shots / f"futures_nifty_{width}.png"), full_page=False)
-
-        # crypto: perpetual + quarterly futures vs spot
-        page.goto(f"{server}/crypto/chain?s=BTC")
-        r = _read_ready(page, 3)
-        labels = [c["label"] for c in r["chips"]]
-        assert labels[0] == "PERP" and sum(l.endswith(" FUT") for l in labels) == 2, labels
-        for c in r["chips"]:
-            assert c["basisShown"] == pytest.approx(c["price"] - r["spot"], abs=0.011)
-        page.screenshot(path=str(shots / f"futures_btc_{width}.png"), full_page=False)
 
         # a chip opens the compare chart (TASK 6): this future against the index, difference pane
         page.goto(f"{server}/chain?s=NIFTY")

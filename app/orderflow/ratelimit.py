@@ -1,4 +1,4 @@
-"""Async rate limiters and backoff used by the sources (Nubra/Binance limits: docs/*_API_NOTES.md)."""
+"""Async rate limiters and backoff used by the sources (Nubra limits: docs/NUBRA_API_NOTES.md)."""
 from __future__ import annotations
 
 import asyncio

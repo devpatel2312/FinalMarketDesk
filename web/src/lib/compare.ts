@@ -144,7 +144,7 @@ export const TF_MS: Record<string, number> = { "1m": 60e3, "2m": 120e3, "3m": 18
 
 /** Price axis per series in Absolute mode: series of similar size (within 1.5x of the first, e.g. a future
  *  and its index) share the right axis so the gap between them is visible; the first very different one
- *  (e.g. BTC next to NIFTY) gets the left axis; any others get their own hidden scale. */
+ *  (e.g. RELIANCE next to NIFTY) gets the left axis; any others get their own hidden scale. */
 export function scaleIds(levels: (number | null)[]): string[] {
   const ref = levels[0];
   let left = false;

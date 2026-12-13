@@ -39,6 +39,3 @@ def nubra_fx() -> Capture:
     return Capture("nubra")
 
 
-@pytest.fixture(scope="session")
-def binance_fx() -> Capture:
-    return Capture("binance")

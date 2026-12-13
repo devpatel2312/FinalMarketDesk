@@ -49,7 +49,7 @@ class SRManager:
 
     # ------------------------------------------------------------- data from live state
     def _instruments(self, symbol: str, expiry: str) -> list:
-        # The master is replaced when it (re)loads - e.g. Nubra comes up after crypto at startup, or the
+        # The master is replaced when it (re)loads - e.g. Nubra comes up after startup, or the
         # daily reload - so the cache follows it. An empty result is never cached: an early request
         # (before Nubra's instruments arrive) must not pin "no options" for the rest of the day.
         if self._opts_master is not self.rec.master.items:
@@ -87,7 +87,7 @@ class SRManager:
             return []
         indices = self.rec.s.c("india", "indices", default=[])
         out = [(sym, e, self.default_basis) for sym in indices for e in u.active_expiries.get(sym, [])]
-        # plus every engine created on demand (crypto chains, the other basis) so they keep updating
+        # plus every engine created on demand (the other basis) so they keep updating
         seen = {self.key(*t) for t in out}
         out += [tuple(k.split("|")) for k in self.engines if k not in seen]
         return out

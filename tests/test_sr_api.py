@@ -126,7 +126,7 @@ def test_restart_recovers_state_from_sr_events(mock_settings):
 
 
 def test_early_request_before_instruments_does_not_kill_sr(client):
-    """Startup race: the app serves crypto before Nubra's instruments load. A NIFTY S/R request in that
+    """Startup race: the app serves before Nubra's instruments load. A NIFTY S/R request in that
     window must answer 'waiting' and must NOT leave a dead engine / cached empty option list - once the
     instruments arrive, NIFTY gets support and resistance like every other index."""
     rec = client.app.state.rec
@@ -137,7 +137,7 @@ def test_early_request_before_instruments_does_not_kill_sr(client):
             break
         time.sleep(0.25)
     rec.sr.engines.clear()
-    rec.master.set([i for i in full if i.exchange == "BINANCE"])            # Nubra not loaded yet
+    rec.master.set([])                                                      # Nubra not loaded yet
     assert client.get(f"/api/sr/current?symbol=NIFTY&expiry={exp}").status_code == 503
     assert not any(k.startswith("NIFTY|") for k in rec.sr.engines)          # no dead engine created
     rec.master.set(full)                                                    # Nubra instruments arrive

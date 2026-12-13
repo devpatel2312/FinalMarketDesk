@@ -81,17 +81,14 @@ def complete(items: list[Instrument]) -> bool:
     """A usable India master has option contracts. Nubra returned only the (config) indices for a
     download just after midnight (2026-11-30 00:34): saved as "today's list", that emptied every option
     chain for the whole day."""
-    return any(i.kind == "option" and i.exchange != "BINANCE" for i in items)
+    return any(i.kind == "option" for i in items)
 
 
 class InstrumentMaster:
-    def __init__(self, settings, loader, extra=None):
-        """loader() -> list[Instrument] (network call; Nubra or mock) - cached for the day.
-        extra() -> list[Instrument] merged in on every load and never cached (Binance: its contract
-        list is fetched fresh at startup, so a same-day cache must not freeze an older one)."""
+    def __init__(self, settings, loader):
+        """loader() -> list[Instrument] (network call; Nubra or mock) - cached for the day."""
         self.s = settings
         self.loader = loader
-        self.extra = extra or (lambda: [])
         self.path = Path(settings.data_dir) / "instruments.json"
         self.items: dict[str, Instrument] = {}
         self.by_ref: dict[int, Instrument] = {}
@@ -122,7 +119,7 @@ class InstrumentMaster:
                 save_cache(self.path, self.s.env, fresh)
             else:
                 n = sum(1 for i in fresh if i.ref_id is not None)
-                current = [i for i in self.items.values() if i.exchange != "BINANCE"]
+                current = list(self.items.values())
                 if complete(current):
                     items, src = current, "the list already loaded"
                 elif cached and complete(cached[0]):
@@ -133,10 +130,7 @@ class InstrumentMaster:
                 self.note = (f"Nubra instrument download had no option contracts ({n} rows); using {src}. "
                              "Retrying every 10 minutes.")
                 log.warning(self.note)
-        extra = list(self.extra())
-        if extra:   # the fresh crypto list wins over any crypto in an older same-day cache
-            items = [i for i in items if i.exchange != "BINANCE"] + extra
-        self.set(items)
+        self.set([i for i in items if i.exchange != "BINANCE"])     # caches from the crypto era may hold Binance rows
 
     def set(self, items: list[Instrument]) -> None:
         self.items = {i.instrument_id: i for i in items}

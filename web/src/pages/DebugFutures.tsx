@@ -37,7 +37,7 @@ export default function DebugFutures() {
   if (q.isError) return <ErrorState error={q.error} onRetry={() => q.refetch()} />;
   if (!q.data) return <Skeleton rows={8} />;
   const d = q.data;
-  const groups = ["index", "crypto", "stock"] as const;
+  const groups = ["index", "stock"] as const;
   return (
     <div>
       <PageTitle>Debug: futures</PageTitle>
@@ -47,7 +47,7 @@ export default function DebugFutures() {
       </p>
       {groups.map((g) => (
         <section key={g} className="panel mb-4 overflow-x-auto p-4">
-          <h2 className="mb-2 text-[15px] font-semibold capitalize">{g === "stock" ? "Stocks (Nifty 50 + Bank Nifty)" : g === "index" ? "Indices" : "Crypto"}</h2>
+          <h2 className="mb-2 text-[15px] font-semibold capitalize">{g === "stock" ? "Stocks (Nifty 50 + Bank Nifty)" : "Indices"}</h2>
           <table className="w-full min-w-[760px] text-left">
             <thead><tr className="text-[11.5px] uppercase tracking-wide text-muted">
               <th className="pb-1">Instrument key</th><th>Kind</th><th>Ref id</th><th>Subscribed</th><th className="pr-3 text-right">LTP</th><th className="pr-3">Last tick (IST)</th><th>Age</th>

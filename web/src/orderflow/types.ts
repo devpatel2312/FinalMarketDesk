@@ -53,7 +53,7 @@ export interface Selection {
   computed_at_ms?: number; scores?: ExpiryScore[];
 }
 
-/** Candle profile (docs/SPEC.md "CANDLE PROFILE"). Quantities in lots; money in Rs / USDT. */
+/** Candle profile (docs/SPEC.md "CANDLE PROFILE"). Quantities in lots; money in Rs. */
 export interface ProfileSection {
   volume: { lots: number; dq: number; trades: number };
   ask: { lots: number; dq: number; orders: number; trades: number };
@@ -115,5 +115,5 @@ export interface OfConfig {
   };
   timeframes: string[]; chart_timeframes?: string[]; buckets: Record<string, number | "auto">; mapping_mode: "implied" | "strike";
   footprint_price_source: string; imbalance_ratio: number; favourites: string[]; max_expiries: number;
-  historical_approx: { enabled: boolean; max_days_back: number; crypto_max_days_back?: number };
+  historical_approx: { enabled: boolean; max_days_back: number };
 }

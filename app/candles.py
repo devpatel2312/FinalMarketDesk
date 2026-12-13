@@ -5,7 +5,7 @@ is the reference implementation the tests compare against.
 
 Volume: feeds carry cumulative day volume; a candle's volume is the increase of cumulative
 volume over the bucket (last cum. volume - last cum. volume of the previous bucket).
-1d candles start at 00:00 IST for India and 00:00 UTC for crypto.
+1d candles start at 00:00 IST.
 """
 from __future__ import annotations
 
@@ -15,8 +15,8 @@ IST_OFFSET_MS = 19_800_000
 MAX_CANDLES = 5000
 
 
-def tz_offset_ms(source: str) -> int:
-    return 0 if source == "binance" else IST_OFFSET_MS
+def tz_offset_ms(source: str = "nubra") -> int:
+    return IST_OFFSET_MS
 
 
 def bucket_start(ts_ms: int, tf: str, offset_ms: int = IST_OFFSET_MS) -> int:

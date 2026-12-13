@@ -31,7 +31,7 @@ class ChangeFilter:
 
 
 def to_arrays(bids: list[Level], asks: list[Level]) -> dict:
-    """Columnar form stored in ClickHouse (prices Array(Float32), quantities Array(Float64) - crypto sizes
+    """Columnar form stored in ClickHouse (prices Array(Float32), quantities Array(Float64) - fractional sizes
     are fractional - and order counts Array(UInt16))."""
     return {"bid_px": [b[0] for b in bids], "bid_qty": [float(b[1]) for b in bids],
             "bid_n": [min(int(b[2]), 65535) for b in bids],

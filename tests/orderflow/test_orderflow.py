@@ -16,7 +16,6 @@ from app.orderflow.footprint import NO_ORDERFLOW, Cell
 from app.orderflow.instruments import InstrumentStore
 from app.orderflow.ladder import Ladder, bucket_floor
 from app.orderflow.models import Aggressor, BookLevel, OptionQuote, OptType, TradeTick, Venue
-from app.orderflow.normalize import binance as bn
 from app.orderflow.normalize import nubra as nb
 
 S = load_settings()
@@ -243,44 +242,3 @@ def test_unknown_aggressor_split_5050(nubra_fx):
     assert f.diag["trade_split_5050"] == 1
 
 
-def test_binance_trade_uses_exchange_side(binance_fx):
-    info = binance_fx.load("exchangeInfo")
-    store = InstrumentStore(Venue.BINANCE).load(bn.instruments(info).values())
-    msgs = [m["msg"]["data"] for m in binance_fx.load("ws_optionTrade")]
-    d = msgs[0]
-    inst = store.by_key[f"binance:{d['s']}"]
-    f = UnderlyingFlow(S, "crypto", inst.underlying, store)
-    f.set_expiries([inst.expiry])
-    idx = bn.index_ws(binance_fx.load("ws_index")[0]["msg"]["data"])
-    f.on_event(next(t for t in idx if t.underlying == inst.underlying))
-    mark = binance_fx.load("ws_optionMarkPrice")
-    for m in mark:
-        for x in m["msg"]["data"]:
-            if x["s"] == d["s"]:
-                f.on_event(bn.mark_top(x))                    # gives the venue delta until our own pricing runs
-    t = bn.trade_ws(d)
-    t = replace(t, ts_ms=f.spot_ts + 1)
-    f.on_event(t)
-    f.recompute(force=True)
-    cells = [c for c in f.fp.candle("1m", t.ts_ms).cells.values() if c.trades]
-    assert cells, f.diag
-    want = index_direction(inst.opt, t.aggressor)
-    assert (cells[0].bull_dq > 0) == (want is Direction.BULLISH) and cells[0].unknown_dq == 0
-    assert f.diag["rule_exchange"] == 1
-
-
-def test_depth_book_is_not_replaced_by_top_of_book(binance_fx):
-    """Binance symbols with a depth stream also get 1-level tops from the mark stream: depth must win."""
-    store = InstrumentStore(Venue.BINANCE).load(bn.instruments(binance_fx.load("exchangeInfo")).values())
-    msg = binance_fx.load("ws_depth20")[0]["msg"]["data"]
-    depth = bn.depth(msg["s"], msg)
-    inst = store.by_key[depth.key]
-    f = UnderlyingFlow(S, "crypto", inst.underlying, store)
-    f.set_expiries([inst.expiry])
-    f.on_event(depth)
-    top = OptionQuote(depth.key, depth.ts_ms + 500, depth.bids[:1], depth.asks[:1], source="top", feed_delta=0.4)
-    f.on_event(top)
-    assert f.books[depth.key] is depth and f.tops[depth.key] is top
-    stale = OptionQuote(depth.key, depth.ts_ms + 11_000, depth.bids[:1], depth.asks[:1], source="top")
-    f.on_event(stale)                                  # depth went quiet (re-centred away): top takes over
-    assert f.books[depth.key] is stale

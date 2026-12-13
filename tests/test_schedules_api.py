@@ -21,7 +21,7 @@ def test_window_and_holiday_rules(tmp_path):
     assert s.window_contains(dt(WED, 9, 15)) and not s.window_contains(dt(WED, 15, 30))
     assert not s.window_contains(dt(WED, 10, 0), holidays=frozenset({WED}))
     assert not s.window_contains(dt(date(2026, 12, 5), 10, 0))                 # Saturday
-    c = Schedule(None, "binance_crypto", "22:00", "02:00", list(range(7)))
+    c = Schedule(None, "custom", "22:00", "02:00", list(range(7)), instruments=["NSE:SBIN"])   # overnight window
     assert c.window_contains(dt(WED, 23, 0)) and c.window_contains(dt(WED, 1, 0))
     assert c.window_contains(dt(WED, 10, 0), holidays=frozenset({WED})) is False   # outside window
     with pytest.raises(ValueError):
@@ -34,7 +34,7 @@ def test_save_inside_window_starts_now_and_end_closes_day(tmp_path):
     gate = RecorderGate(store, holidays=frozenset(), on_window_end=lambda s, now: ended.append(s.id))
     sc = store.save(Schedule(None, "nubra_india", "09:15", "15:30"))
     gate.reconcile(dt(WED, 10, 0))
-    assert gate.records("nubra", "NSE:NIFTY") and not gate.records("binance", "BINANCE:SPOT:BTCUSDT")
+    assert gate.records("nubra", "NSE:NIFTY") and not gate.records("mock", "NSE:SBIN")
     gate.reconcile(dt(WED, 15, 30))
     assert ended == [sc.id] and not gate.records("nubra", "NSE:NIFTY")
 
@@ -59,7 +59,7 @@ def test_api_schedule_start_now(client):
     for s in client.get("/api/schedules").json():
         client.delete(f"/api/schedules/{s['id']}")
     now = datetime.now(IST)
-    r = client.post("/api/schedules", json={"group": "binance_crypto", "start_time": "00:00",
+    r = client.post("/api/schedules", json={"group": "custom", "instruments": ["NSE:NIFTY"], "start_time": "00:00",
                                             "end_time": "23:59:59", "days": list(range(7))})
     assert r.status_code == 200 and r.json()["running"] is True
     later = (now.hour + 2) % 24
@@ -131,7 +131,7 @@ def test_public_view_admin_writes(tmp_path, monkeypatch):
     monkeypatch.setenv("ADMIN_KEY", "adm1n")
     from app import settings
     from app.main import create_app
-    body = {"group": "binance_crypto", "start_time": "00:00", "end_time": "23:59", "days": [0]}
+    body = {"group": "custom", "instruments": ["NSE:SBIN"], "start_time": "00:00", "end_time": "23:59", "days": [0]}
     with TestClient(create_app(settings.load(env_file=tmp_path / "x.env"))) as c:
         assert c.get("/api/universe").status_code == 200                       # anyone can view
         assert c.post("/api/schedules", json=body).status_code == 401           # but not change

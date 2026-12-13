@@ -8,7 +8,7 @@ from datetime import date, datetime, timezone
 import pytest
 from fastapi.testclient import TestClient
 
-from app.compare import (BINANCE_TF, LRU, NUBRA_TF, CompareService, Unsupported, base_tf, bucket, expiry_close_ms,
+from app.compare import (LRU, NUBRA_TF, CompareService, Unsupported, base_tf, bucket, expiry_close_ms,
                          resample, stitch, volume_from_cumulative)
 from app.candles import IST_OFFSET_MS
 from app.models import Instrument
@@ -36,8 +36,8 @@ def test_resample_2m_from_1m():
 
 def test_base_tf_uses_native_or_divisor():
     assert base_tf("2m", NUBRA_TF) == "2m"
-    assert base_tf("2m", BINANCE_TF) == "1m"                    # Binance has no 2m klines
-    assert base_tf("1w", BINANCE_TF) == "1w"
+    assert base_tf("2m", {"1m", "5m"}) == "1m"                  # no native 2m: built from 1m
+    assert base_tf("1w", NUBRA_TF) == "1w"
 
 
 def test_volume_from_cumulative_resets_each_day():
@@ -103,7 +103,7 @@ def test_api_future_and_index_aligned_windows(client):
 
 def test_api_resampled_2m_continuous_and_errors(client):
     to = int(time.time() * 1000)
-    r = client.get(f"/api/compare/candles?instrument=BINANCE:SPOT:BTCUSDT&tf=2m&from={to - 3600_000}&to={to}").json()
+    r = client.get(f"/api/compare/candles?instrument=NSE:NIFTY&tf=2m&from={to - 3600_000}&to={to}").json()
     assert r["t"] and all((t2 - t1) == 120_000 for t1, t2 in zip(r["t"], r["t"][1:]))
     c = client.get(f"/api/compare/candles?instrument=CONT:NSE:NIFTY:FUT&tf=15m&from={to - 86_400_000}&to={to}").json()
     assert c["source"] == "continuous" and c["t"]

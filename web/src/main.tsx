@@ -60,9 +60,7 @@ function App() {
           <Routes>
             <Route path="/" element={<DesktopPage />} />
             <Route path="/chain" element={<OptionChain />} />
-            <Route path="/crypto/chain" element={<OptionChain crypto />} />
             <Route path="/orderflow" element={<OrderFlow />} />
-            <Route path="/crypto/orderflow" element={<OrderFlow crypto />} />
             <Route path="/recorder" element={<Recorder />} />
             <Route path="/settings" element={<Settings />} />
             <Route path="/debug/futures" element={<DebugFutures />} />

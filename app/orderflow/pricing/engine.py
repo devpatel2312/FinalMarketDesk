@@ -26,8 +26,8 @@ IV_MID, IV_LTP, IV_SMILE, IV_NONE = 0, 1, 2, -1
 @dataclass
 class ExpiryInput:
     underlying: str
-    market: str                      # india | crypto
-    exchange: str                    # NSE | BSE | MCX | BINANCE (sessions for trading-time T)
+    market: str                      # india
+    exchange: str                    # NSE | BSE | MCX (sessions for trading-time T)
     expiry: date
     expiry_ts_ms: int
     instruments: list[Instrument]

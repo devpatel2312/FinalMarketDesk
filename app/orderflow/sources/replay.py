@@ -27,7 +27,7 @@ from ..recorder import day_bounds, iter_rows, open_day
 from .base import MarketDataSource, SourceStatus
 
 log = logging.getLogger("orderflow.replay")
-VENUE_OF = {"india": Venue.NUBRA, "crypto": Venue.BINANCE}
+VENUE_OF = {"india": Venue.NUBRA}
 YIELD_EVERY_S = 0.005        # hand the event loop back at least this often (WS handshakes, ticks, REST)
 
 

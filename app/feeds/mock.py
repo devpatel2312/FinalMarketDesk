@@ -1,4 +1,4 @@
-"""USE_MOCK=1: realistic synthetic market (no login, no Binance access).
+"""USE_MOCK=1: realistic synthetic NSE / BSE market (no login).
 
 Every value is a deterministic function of (instrument, time), so the live stream, the
 History page and the Charts page all agree, and any past day can be "played back" offline.
@@ -12,7 +12,7 @@ import math
 import random
 import time
 import zlib
-from datetime import date, datetime, timedelta, timezone
+from datetime import date, datetime, timedelta
 
 from ..candles import TIMEFRAMES, bucket_start, tz_offset_ms
 from ..black_scholes import price_option
@@ -22,8 +22,6 @@ from ..settings import IST
 INDEX = {"NIFTY": ("NSE", 24500, 50, 0.13, 75), "BANKNIFTY": ("NSE", 55000, 100, 0.15, 35),
          "FINNIFTY": ("NSE", 26000, 50, 0.14, 65), "SENSEX": ("BSE", 80500, 100, 0.13, 20)}
 WEEKLY = {"NIFTY": 1, "SENSEX": 3}             # weekday of weekly expiry (Tue / Thu)
-CRYPTO = {"BTC": (95000, 0.5), "ETH": (3400, 0.6), "BNB": (650, 0.5), "SOL": (180, 0.7)}
-CRYPTO_STEP = {"BTC": 1000, "ETH": 50}
 INDEX_STRIKES = 40
 R = 0.065
 
@@ -46,18 +44,6 @@ def last_weekday(y, m, wd):
     while d.weekday() != wd:
         d -= timedelta(days=1)
     return d
-
-
-def quarterlies(t: date, n: int = 2) -> list[date]:
-    """Binance USD-M quarterly delivery dates (last Friday of Mar/Jun/Sep/Dec) on or after t."""
-    out, y, m = [], t.year, t.month
-    while len(out) < n:
-        if m in (3, 6, 9, 12):
-            e = last_weekday(y, m, 4)
-            if e >= t:
-                out.append(e)
-        y, m = (y + 1, 1) if m == 12 else (y, m + 1)
-    return out
 
 
 def _ist_day_frac(t_ms: int) -> float:
@@ -121,30 +107,6 @@ class MockMarket:
                     add(Instrument(option_id("NSE", s, e, K, ot), "nubra", "NSE", "option", s, f"{s}{int(K)}{ot}",
                                    expiry=e, strike=K, option_type=ot, lot_size=lot,
                                    meta={"underlying_prev_close": price}))
-        for c, (base, _) in CRYPTO.items():
-            sym = f"{c}USDT"
-            add(Instrument(f"BINANCE:SPOT:{sym}", "binance", "BINANCE", "spot", c, sym, tick_size=0.01, depth_levels=20))
-            add(Instrument(f"BINANCE:PERP:{sym}", "binance", "BINANCE", "perp", c, sym, tick_size=0.1, depth_levels=20))
-            # USD-M quarterly futures (current + next quarter, last Friday of Mar/Jun/Sep/Dec), as on Binance
-            for e in quarterlies(t, 2):
-                q = f"{sym}_{e:%y%m%d}"
-                add(Instrument(f"BINANCE:FUT:{q}", "binance", "BINANCE", "future", c, q, expiry=e,
-                               tick_size=0.1, depth_levels=20))
-        for c in self.cfg.get("option_underlyings", ["BTC", "ETH"]):
-            base, step = CRYPTO[c][0], CRYPTO_STEP.get(c, 10)
-            d, exps = t + timedelta(days=1), []
-            while len(exps) < int(self.cfg.get("option_expiries", 3)):
-                if d.weekday() == 4:
-                    exps.append(d)
-                d += timedelta(days=1)
-            atm = round(base / step) * step
-            for e in exps:
-                for k in range(-15, 16):
-                    K = float(atm + k * step)
-                    for ot, b in (("CE", "C"), ("PE", "P")):
-                        sym = f"{c}-{e:%y%m%d}-{int(K)}-{b}"
-                        add(Instrument(f"BINANCE:OPT:{sym}", "binance", "BINANCE", "option", c, sym, expiry=e,
-                                       strike=K, option_type=ot, lot_size=1, tick_size=5))
 
     def master_list(self) -> list[Instrument]:
         return list(self.instruments.values())
@@ -153,8 +115,6 @@ class MockMarket:
     def _base(self, u: str) -> tuple[float, float]:
         if u in INDEX:
             return INDEX[u][1], INDEX[u][3]
-        if u in CRYPTO:
-            return CRYPTO[u]
         inst = self.instruments.get(f"NSE:{u}")
         return (inst.prev_close if inst else 1000.0), 0.28
 
@@ -169,26 +129,25 @@ class MockMarket:
         return base * math.exp(x)
 
     def _cum_volume(self, iid: str, t_ms: int, scale: float) -> float:
-        frac = _ist_day_frac(t_ms) if not iid.startswith("BINANCE") else \
-            ((t_ms % 86_400_000) / 86_400_000)
+        frac = _ist_day_frac(t_ms)
         return int(scale * (1.2 + hr("v", iid)) * frac ** 0.85)
 
     def state(self, iid: str, t_ms: int) -> dict:
         inst = self.instruments[iid]
         u = inst.underlying
         S = self.underlying_px(u, t_ms)
-        if inst.kind in ("index", "stock", "spot"):
+        if inst.kind in ("index", "stock"):
             px = S
             if inst.kind == "stock":
                 px = round(S / 0.05) * 0.05
             prev = self.underlying_px(u, self._prev_close_ms(t_ms, inst))
             return {"ltp": round(px, 2), "volume": self._cum_volume(iid, t_ms, 5e6 if inst.kind != "index" else 0),
                     "prev_close": round(prev, 2)}
-        if inst.kind in ("future", "perp"):
+        if inst.kind == "future":
             T = ((inst.expiry - datetime.fromtimestamp(t_ms / 1000, IST).date()).days + 0.5) / 365 if inst.expiry else 0
-            px = S * math.exp(R * T) + (S * 0.0001 * hr("basis", iid) if inst.kind == "perp" else 0)
+            px = S * math.exp(R * T)
             oi = int(1e6 * (1.5 + hr("oi", iid)) * (1 + 0.1 * smooth(iid, t_ms / 1000, 7200)))
-            return {"ltp": round(px, 1 if inst.kind == "perp" else 2), "oi": oi,
+            return {"ltp": round(px, 2), "oi": oi,
                     "volume": self._cum_volume(iid, t_ms, 3e6),
                     "prev_oi": int(1e6 * (1.5 + hr("oi", iid))),
                     "prev_close": round(self.underlying_px(u, self._prev_close_ms(t_ms, inst)) * math.exp(R * T), 2)}
@@ -196,16 +155,13 @@ class MockMarket:
 
     def _prev_close_ms(self, t_ms: int, inst: Instrument) -> int:
         d = datetime.fromtimestamp(t_ms / 1000, IST).date() - timedelta(days=1)
-        if inst.exchange == "BINANCE":
-            return int(datetime.combine(d + timedelta(days=1), datetime.min.time(), timezone.utc).timestamp() * 1000) - 1
         while d.weekday() >= 5:
             d -= timedelta(days=1)
         return int(datetime(d.year, d.month, d.day, 15, 30, tzinfo=IST).timestamp() * 1000)
 
     def _option(self, inst: Instrument, S: float, t_ms: int) -> dict:
         K, ce = inst.strike, inst.option_type == "CE"
-        # NSE/BSE options expire 15:30 IST; Binance options 08:00 UTC (13:30 IST)
-        hh, mm = (13, 30) if inst.exchange == "BINANCE" else (15, 30)
+        hh, mm = 15, 30                                     # NSE/BSE options expire 15:30 IST
         exp_close = datetime.combine(inst.expiry, datetime.min.time(), IST).replace(hour=hh, minute=mm)
         T = max((exp_close.timestamp() * 1000 - t_ms) / 1000 / 86400 / 365, 2e-5)
         _, base_iv = self._base(inst.underlying)
@@ -220,7 +176,7 @@ class MockMarket:
         theta = greeks["theta_per_day"]
         vega = greeks["vega_per_1pct"]
         moneyness = abs(m) / max(base_iv * math.sqrt(max(T, 1 / 365)), 1e-3)
-        scale = 300 if inst.exchange == "BINANCE" else 4e6        # BTC/ETH options trade in single contracts
+        scale = 4e6
         oi_base = scale * math.exp(-0.5 * moneyness * moneyness) * (1.2 + hr("oi", inst.instrument_id))
         if (K > S and ce) or (K < S and not ce):
             oi_base *= 1.35       # OTM writing builds bigger OI
@@ -235,12 +191,7 @@ class MockMarket:
                "volume": self._cum_volume(inst.instrument_id, t_ms, oi_base * 3), "oi": oi, "prev_oi": prev_oi,
                "iv": round(iv * 100, 2), "delta": round(delta, 4), "gamma": round(gamma, 6),
                "theta": round(theta, 3), "vega": round(vega, 3), "lot_size": inst.lot_size}
-        if inst.exchange == "BINANCE":      # extra fields the Binance options ticker / mark payloads carry
-            out.update(mark_price=round(price, 2), bid_iv=round(iv * 100 - 1.2, 2), ask_iv=round(iv * 100 + 1.3, 2),
-                       trade_count=int(out["volume"] / 3) + 1, turnover=round(out["volume"] * ltp, 2),
-                       open=round(ltp * (1 - 0.03 * hr("o", inst.instrument_id, day)), 2))
-        else:                               # Nubra option payload: price_pcp (paise in the feed)
-            out["price_pcp"] = round(ltp * 0.98, 2)
+        out["price_pcp"] = round(ltp * 0.98, 2)           # Nubra option payload: price_pcp (paise in the feed)
         return out
 
     def book(self, iid: str, t_ms: int, levels: int = 20) -> dict:
@@ -268,8 +219,7 @@ class MockMarket:
     def candles(self, iid, tf, frm, to, limit):
         if iid not in self.instruments:
             return []
-        inst = self.instruments[iid]
-        off = tz_offset_ms("binance" if inst.exchange == "BINANCE" else "nubra")
+        off = tz_offset_ms("nubra")
         step = TIMEFRAMES[tf] * 1000
         to = min(to, int(time.time() * 1000))
         start = max(bucket_start(frm, tf, off), to - step * limit)
@@ -325,7 +275,7 @@ class MockFeed:
             if inst is None:
                 continue
             st = self.m.state(iid, now)
-            src = "binance" if inst.exchange == "BINANCE" else "nubra"
+            src = "nubra"
             self.emit(Event(iid, self.env, src, now, now, "greeks", dict(st)))
             if inst.kind != "index":
                 self.emit(Event(iid, self.env, src, now, now, "depth", self.m.book(iid, now)))
@@ -343,11 +293,11 @@ class MockFeed:
                         if k == "stock" and self._rnd.random() < 0.5:
                             self.emit(Event(iid, self.env, "nubra", now, now, "depth", self.m.book(iid, now)))
                     continue
-                p = 0.9 if k in ("future", "spot", "perp") else 0.06
+                p = 0.9 if k == "future" else 0.06
                 if self._rnd.random() < p:
                     st = self.m.state(iid, now)
-                    book = self.m.book(iid, now, 300 if inst.exchange == "BINANCE" and k != "option" else 20)
-                    src = "binance" if inst.exchange == "BINANCE" else "nubra"
+                    book = self.m.book(iid, now, 20)
+                    src = "nubra"
                     if k == "option":
                         self.emit(Event(iid, self.env, src, now, now, "greeks",
                                         {x: v for x, v in st.items() if x not in ("bid", "ask")}))

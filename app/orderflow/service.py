@@ -1,6 +1,6 @@
 """OrderFlowService: runs the pipeline per market and feeds WebSocket clients (docs/WS_PROTOCOL.md).
 
-Runtimes: "india" (NubraSource, live), "crypto" (BinanceSource, live), and at most one "replay"
+Runtimes: "india" (NubraSource, live: NSE / BSE / MCX), and at most one "replay"
 (ReplaySource over a recorded day). Each runtime: source -> FlowRouter (pricing, ladder, footprint),
 ExpirySelector (live) and a recorder (live). A 100 ms tick recomputes due flows and pushes per-client
 diffs (changed ladder buckets, changed footprint candles, stats) - at most 10 messages/s per client, a
@@ -25,15 +25,14 @@ from app.tradingcal import is_trading_day
 from .candles import TF_MINUTES, bucket_start
 from .footprint import CAPTURED, NO_ORDERFLOW
 from .history_approx import HistoryApprox
-from .history_approx_crypto import CryptoHistoryApprox
 from .ladder import LadderRow, diff as ladder_diff
 from .models import MarketState, OptionQuote, SelectionEvent, TradeTick
 from .recorder import OrderFlowRecorder
 from .sources.replay import ReplayEnd, ReplayReset, ReplaySource
 
 log = logging.getLogger("orderflow.service")
-TZ = {"india": "Asia/Kolkata", "crypto": "UTC"}
-TZ_OFFSET_MS = {"india": 19_800_000, "crypto": 0}        # daily-bar boundaries (IST has no DST)
+TZ = {"india": "Asia/Kolkata"}
+TZ_OFFSET_MS = {"india": 19_800_000}        # daily-bar boundaries (IST has no DST)
 SNAPSHOT_CANDLES = 300
 SNAPSHOT_PROFILES = 30
 
@@ -100,7 +99,7 @@ class Runtime:
 
 class OrderFlowService:
     def __init__(self, settings: Settings, app_settings=None, rec=None, data_dir: Path | None = None,
-                 markets: tuple[str, ...] = ("india", "crypto")):
+                 markets: tuple[str, ...] = ("india",)):
         self.s = settings
         self.app_s = app_settings
         self.rec = rec
@@ -113,7 +112,7 @@ class OrderFlowService:
 
     # --------------------------------------------------------------------------------- lifecycle
     def source_for(self, market: str) -> str:
-        """Configured source per venue: settings.sources, overridable by ORDERFLOW_SOURCE_INDIA / _CRYPTO."""
+        """Configured source per venue: settings.sources, overridable by ORDERFLOW_SOURCE_INDIA."""
         env = os.getenv(f"ORDERFLOW_SOURCE_{market.upper()}")
         return (env or getattr(self.s.sources, market)).strip().lower()
 
@@ -174,7 +173,9 @@ class OrderFlowService:
 
     async def _start_live(self, rt: Runtime) -> None:
         try:
-            if rt.market == "india":
+            if rt.market != "india":
+                raise RuntimeError(f"unknown market {rt.market!r} (order flow is NSE / BSE / MCX via Nubra only)")
+            if True:
                 if self.app_s is not None and getattr(self.app_s, "use_mock", False):
                     rt.state, rt.error = "disabled", "USE_MOCK=1 - India order flow runs on real Nubra data only"
                     log.warning(rt.error)
@@ -183,9 +184,6 @@ class OrderFlowService:
                 shared = getattr(getattr(self.rec, "backfill", None), "nubra_rl", None)   # the app's 60/min history limiter
                 rt.source = NubraSource(self.s, session=await self._session(), data_dir=self.app_data_dir,
                                         history_limiter=shared)
-            else:
-                from .sources.binance import BinanceSource
-                rt.source = BinanceSource(self.s)
             await rt.source.start()
             rt.router = FlowRouter(self.s, rt.source.market, rt.source.store)
             es = self.s.expiry_selection
@@ -200,7 +198,7 @@ class OrderFlowService:
             else:
                 log.info("order flow %s live recording disabled", rt.market)
             if self.s.historical_approx.enabled:
-                rt.approx = (HistoryApprox if rt.market == "india" else CryptoHistoryApprox)(self.s, rt.source, self.base)
+                rt.approx = HistoryApprox(self.s, rt.source, self.base)
             rt.tasks += [asyncio.create_task(self._consume(rt), name=f"of-consume-{rt.market}"),
                          asyncio.create_task(self._tick(rt), name=f"of-tick-{rt.market}")]
             rt.expiry_svc.start()
@@ -259,7 +257,7 @@ class OrderFlowService:
 
     def replay_dates(self) -> dict[str, list[str]]:
         out = {}
-        for m in ("india", "crypto"):
+        for m in ("india",):
             d = self.base / "rec" / m
             out[m] = sorted(p.stem for p in d.glob("*.sqlite")) if d.exists() else []
         return out
@@ -504,9 +502,8 @@ class OrderFlowService:
                     if ap is not None:
                         src = ap.candles[tf].get(ts)
                         src = src.view(expiries) if src is not None else None
-                    elif approx and (date.today() - d).days <= (self.s.historical_approx.max_days_back if rt.market == "india"
-                                                                else self.s.historical_approx.crypto_max_days_back) \
-                            and (rt.market != "india" or is_trading_day(d)):
+                    elif approx and (date.today() - d).days <= self.s.historical_approx.max_days_back \
+                            and is_trading_day(d):
                         j = rt.approx.enqueue(u, d)
                         jobs[d.isoformat()] = j.state
             if src is None:

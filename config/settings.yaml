@@ -1,22 +1,20 @@
 # Options Order-Flow Chart - every tunable from docs/SPEC.md.
 # Loaded and validated by app/orderflow/config.py (unknown keys are an error, so typos fail fast).
-# Times are IST for India and UTC for crypto unless stated.
+# NSE / BSE / MCX via Nubra. Times are IST unless stated.
 
 sources:
   india: nubra            # nubra | replay
-  crypto: binance         # binance | replay
   replay_date: null       # YYYY-MM-DD when a source is "replay"
 
 underlyings:
   # Quick tabs in the symbol picker. Every optionable underlying the sources list is still selectable.
-  favourites: [NIFTY, BANKNIFTY, SENSEX, BTC, ETH]
+  favourites: [NIFTY, BANKNIFTY, SENSEX]
   # Default exchange for names listed on several (stock options exist on NSE and BSE).
   stock_exchange: NSE
   # Underlyings kept subscribed even when no chart is open (live recording for later replay).
-  always_on: [NIFTY, BANKNIFTY, SENSEX, BTC, ETH]
+  always_on: [NIFTY, BANKNIFTY, SENSEX]
   include_segments:
     india: [INDEX_FO, STOCK_FO, COM_FO, COM_INDEX_FO]
-    crypto: [CRYPTO, METAL]   # METAL = Binance XAU/XAG options
 
 expiry_selection:
   max_expiries: 3          # 1..5
@@ -26,7 +24,7 @@ expiry_selection:
   # OI: the first such expiry on/after the event. Stops untraded far expiries winning on events alone.
   event_min_oi_share: 0.01
   always_include: [nearest, monthly]
-  # Monthly = last expiry of the calendar month (India) / last-Friday expiry (Binance).
+  # Monthly = last expiry of the calendar month.
 
 sessions:                                # exchange trading hours (local time); holidays from config/holidays.json
   NSE: ["09:15", "15:30"]
@@ -34,15 +32,14 @@ sessions:                                # exchange trading hours (local time); 
   MCX: ["09:00", "23:55"]                # 23:30 in US summer time; the later bound is used so no live data is missed
 
 pricing:
-  model: {india: black76, crypto: bsm}   # black76 on the parity forward | bsm on the index (with carry q from parity)
-  r: {india: 0.065, crypto: 0.0}
+  model: {india: black76}   # black76 on the parity forward | bsm on the index (with carry q from parity)
+  r: {india: 0.065}
   time_basis: calendar                   # calendar | trading
   trading_days_per_year: 252             # used when time_basis = trading
   expiry_close:                          # local close time on expiry day
     NSE: "15:30"
     BSE: "15:30"
     MCX: "23:30"                         # verify per commodity (MCX option expiry session end)
-    BINANCE: "08:00Z"                    # exchangeInfo.expiryDate already carries this
   forward:
     parity_strikes: 5                    # 3..5 strikes nearest ATM
     weight: inverse_spread               # weight each strike's forward by 1/(call spread + put spread)
@@ -72,22 +69,20 @@ orderflow:
   quantity_unit: lots                    # lots | units - ladder + footprint quantity is this x |delta|
   timeframes: [1m, 3m, 5m, 15m]
   aggressor:
-    rule: quote_then_tick                # exchange side is used directly when the feed has it (Binance)
+    rule: quote_then_tick                # exchange side is used directly when the feed has it
     unknown: split_5050
-  buckets:                               # price-bucket size in index points / USDT
+  buckets:                               # price-bucket size in index points
     NIFTY: 5
     BANKNIFTY: 10
     SENSEX: 10
     FINNIFTY: 5
     MIDCPNIFTY: 5
-    BTC: 50
-    ETH: 5
     default: auto                        # auto = ~auto_bucket_pct of price, rounded to a "nice" step
   auto_bucket_pct: 0.0002
 
 profile:                                 # CANDLE PROFILE (docs/SPEC.md, Prompt 9)
   margin_source: estimate                # estimate | api  (api = Nubra funds_required; enable after verifying with the account owner)
-  margin_pct: {india: 0.10, crypto: 0.15} # estimate: margin per lot = pct x index x lot (crypto uses exchangeInfo initialMargin when present)
+  margin_pct: {india: 0.10}              # estimate: margin per lot = pct x index x lot
   margin_refresh_min: 15
   absorption_ratio: 2.0                  # one side's aggressive lots x |delta| >= ratio x the other side ...
   absorption_min_move: {default: 2}      # ... but the index moved less than this many BUCKETS that way (or points per underlying: {NIFTY: 10})
@@ -99,8 +94,6 @@ historical_approx:                       # SPEC "HISTORICAL APPROXIMATE FOOTPRIN
   approx_strikes: 10                     # ATM +/- N strikes per side
   max_days_back: 20
   requests_per_min: 30                   # Nubra history limit is 60/min, shared with the recorder backfill
-  crypto_requests_per_min: 120           # Binance option klines (crypto backfill), inside the 400/min weight budget
-  crypto_max_days_back: 30
 
 limits:
   nubra:
@@ -113,17 +106,8 @@ limits:
     recentre_every_s: 60                 # re-centre the depth set when the budget cannot cover every strike
     switch_timeout_s: 10                 # overlap reconnect: wait this long for the new socket before closing the old
     history_requests_per_min: 60
-  binance:
-    rest_weight_per_min: 400             # exchangeInfo.rateLimits REQUEST_WEIGHT
-    rest_weight_soft_cap: 300            # back off above this (the IP budget is shared with the recorder)
-    depth_strikes: 20                    # strikes nearest ATM (per expiry) on @depth20@100ms
-    max_streams_per_connection: 200
-    reconnect_before_hours: 23
-    recentre_every_s: 30
-    ticker_cache_s: 10
-    live_trades: false                   # live trade executions (footprint / aggression); off = lighter, book + OI only
   reconnect: {initial_s: 1, max_s: 30}
-  stale_after_s: {india_live: 15, crypto: 10}
+  stale_after_s: {india_live: 15}
 
 ui:
   push_max_per_sec: 10                   # per chart

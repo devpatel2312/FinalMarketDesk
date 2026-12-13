@@ -46,7 +46,6 @@ function ScheduleForm({ initial, onClose }: { initial: any | null; onClose: () =
         <label className="block"><span className="mb-1 block text-[13px] font-semibold text-muted">Group</span>
           <select className="field w-full" value={f.group} onChange={(e) => setF({ ...f, group: e.target.value })}>
             <option value="nubra_india">nubra_india (indices, stocks, F&O)</option>
-            <option value="binance_crypto">binance_crypto (24/7)</option>
             <option value="custom">custom list</option>
           </select></label>
         {f.group === "custom" && (

@@ -1,5 +1,5 @@
 /** Always-visible futures row (TASK 4): the index/spot reference, then one chip per active future
- *  (India: current / next / far month; crypto: perpetual + quarterlies). Fixed-width chips with
+ *  (current / next / far month). Fixed-width chips with
  *  tabular figures so nothing jumps; one horizontally scrollable row on phones. A chip whose price is
  *  missing still shows, with "--" and a tooltip giving the reason. */
 import { useNavigate } from "react-router-dom";
@@ -8,7 +8,7 @@ import { fmtNum } from "./chain/ChainTable";
 
 const TONE = { up: "text-up", down: "text-down", flat: "text-muted", none: "text-muted" } as const;
 
-export function FuturesRow({ symbol, crypto, grouping }: { symbol: string; crypto: boolean; grouping: Grouping }) {
+export function FuturesRow({ symbol, grouping }: { symbol: string; grouping: Grouping }) {
   const q = useFuturesSummary(symbol);
   const nav = useNavigate();
   const d = q.data;
@@ -19,8 +19,8 @@ export function FuturesRow({ symbol, crypto, grouping }: { symbol: string; crypt
       <div className="flex w-max gap-2" role="list">
         {/* the reference the difference is measured against */}
         <div role="listitem" className="raised flex w-[150px] shrink-0 flex-col justify-center gap-0.5 px-3 py-2" data-testid="futures-spot"
-          title={d?.spot?.price == null ? reasonText(d?.spot?.missing) : `${crypto ? "Spot" : "Index"} ${d?.spot?.id}`}>
-          <span className="text-[11.5px] font-bold uppercase tracking-wide text-muted">{symbol} {crypto ? "spot" : "index"}</span>
+          title={d?.spot?.price == null ? reasonText(d?.spot?.missing) : `Index ${d?.spot?.id}`}>
+          <span className="text-[11.5px] font-bold uppercase tracking-wide text-muted">{symbol} index</span>
           <b className="num text-[15px]">{d?.spot?.price == null ? "--" : fmtNum(d.spot.price, decimals, grouping)}</b>
           <span className={`num text-[11.5px] ${d?.spot?.change == null ? "text-muted" : d.spot.change >= 0 ? "text-up" : "text-down"}`}>
             {d?.spot?.change == null ? "--" : `${signed(d.spot.change, decimals, grouping)} (${signedPct(d.spot.change_pct)})`}
@@ -44,7 +44,7 @@ export function FuturesRow({ symbol, crypto, grouping }: { symbol: string; crypt
               onClick={() => nav(`/compare?${new URLSearchParams({ s: [f.id, d.spot?.id].filter(Boolean).join(","), ov: "diff", range: "today", tf: "1m" })}`)}
               className="raised flex w-[214px] shrink-0 flex-col gap-0.5 px-3 py-2 text-left transition-colors hover:border-accent focus-visible:border-accent"
               style={{ borderLeft: `4px solid ${edge}` }}
-              aria-label={`${f.label} ${v.price}, change ${v.change}, difference vs ${crypto ? "spot" : "index"} ${v.basis} ${v.basisPct}, ${v.dte}. Open compare chart`}>
+              aria-label={`${f.label} ${v.price}, change ${v.change}, difference vs index ${v.basis} ${v.basisPct}, ${v.dte}. Open compare chart`}>
               <span className="flex items-center justify-between gap-2">
                 <span className="text-[12px] font-bold tracking-wide">{v.label}</span>
                 <span className="num text-[11px] text-muted" title={f.expiry ? `Expiry ${f.expiry}` : "No expiry"}>{v.dte}</span>

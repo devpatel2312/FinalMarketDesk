@@ -24,7 +24,7 @@ def _is_num(v) -> bool:
 class LiveState:
     def __init__(self, master, anchors, depth_levels_of=None, depth_policy=None):
         """depth_policy(iid) -> (live_levels, record_levels, record_every_ms); 0 levels = every level.
-        Binance books are kept whole for the live view, recorded as the top N at most every X ms."""
+"""
         self.master = master
         self.anchors = anchors
         self.state: dict[str, dict] = {}
@@ -110,8 +110,7 @@ class LiveState:
     def watch_candles(self, iid: str, tf: str) -> None:
         key = (iid, tf)
         if key not in self.builders:
-            src = "binance" if iid.startswith("BINANCE:") else "nubra"
-            self.builders[key] = CandleBuilder(tf, tz_offset_ms(src))
+            self.builders[key] = CandleBuilder(tf, tz_offset_ms("nubra"))
 
     def unwatch_candles(self, keys: set[tuple[str, str]]) -> None:
         for k in list(self.builders):

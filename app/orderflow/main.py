@@ -1,4 +1,4 @@
-"""CLI entry:  python -m app.orderflow --source nubra|binance|replay [--underlying NIFTY ...] [--seconds 30]
+"""CLI entry:  python -m app.orderflow --source nubra|replay [--underlying NIFTY ...] [--seconds 30]
 
 Starts the source, runs the smart expiry selector for each underlying, watches the selected expiries
 and prints what arrives (event counts, market state, snapshot time, expiry scores). The pricing /
@@ -26,16 +26,15 @@ log = logging.getLogger("orderflow")
 # name -> "module:Class". Never a mock source.
 SOURCES: dict[str, str] = {
     "nubra": "app.orderflow.sources.nubra:NubraSource",
-    "binance": "app.orderflow.sources.binance:BinanceSource",
 }
-DEFAULT_UNDERLYINGS = {"nubra": ["NIFTY"], "binance": ["BTC"]}
+DEFAULT_UNDERLYINGS = {"nubra": ["NIFTY"]}
 
 
 def _parse(argv: list[str] | None) -> argparse.Namespace:
     ap = argparse.ArgumentParser(prog="python -m app.orderflow", description=__doc__,
                                  formatter_class=argparse.RawDescriptionHelpFormatter)
-    ap.add_argument("--source", choices=["nubra", "binance", "all", "replay"], default="nubra")
-    ap.add_argument("--market", choices=["india", "crypto"], default="india", help="replay: which recording")
+    ap.add_argument("--source", choices=["nubra", "all", "replay"], default="nubra")
+    ap.add_argument("--market", choices=["india"], default="india", help="replay: which recording")
     ap.add_argument("--speed", type=float, default=1.0, help="replay speed (0 = max)")
     ap.add_argument("--serve", action="store_true", help="run the order-flow API/WebSocket server")
     ap.add_argument("--port", type=int, default=8010)
@@ -170,7 +169,7 @@ def main(argv: list[str] | None = None) -> int:
     if a.serve:
         return serve(a, s)
     if a.source not in SOURCES:
-        log.error("streaming to the console needs --source nubra|binance; use --serve for 'all' and 'replay'")
+        log.error("streaming to the console needs --source nubra; use --serve for 'all' and 'replay'")
         return 2
     return asyncio.run(run(a, s))
 
@@ -188,7 +187,7 @@ def serve(a: argparse.Namespace, s: Settings) -> int:
     from .service import OrderFlowService
 
     app_s = app_settings_mod.load()
-    markets = {"nubra": ("india",), "binance": ("crypto",), "all": ("india", "crypto"), "replay": ()}[a.source]
+    markets = {"nubra": ("india",), "all": ("india",), "replay": ()}[a.source]
     svc = OrderFlowService(s, app_settings=app_s, rec=None, markets=markets)
 
     @asynccontextmanager

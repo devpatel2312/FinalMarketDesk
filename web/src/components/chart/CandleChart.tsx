@@ -35,11 +35,10 @@ export function CandleChart({ instrument, tf, indicators = [], height = 460, com
   const [legend, setLegend] = useState<Candle | null>(null);
   const [retry, setRetry] = useState(0);
   const { tz, chartPalette, theme } = usePrefs();
-  const crypto = instrument.startsWith("BINANCE:");
-  const dayOffset = crypto ? 0 : IST_OFFSET_MS;
+  const dayOffset = IST_OFFSET_MS;
   const shift = tzOffsetMs(tz);
   const T = (t: number) => ((t + shift) / 1000) as UTCTimestamp;
-  const decimals = crypto && !instrument.includes("OPT") ? 2 : 2;
+  const decimals = 2;
 
   function paint(all = true) {
     const cs = data.current;
@@ -78,7 +77,7 @@ export function CandleChart({ instrument, tf, indicators = [], height = 460, com
       crosshair: { mode: CrosshairMode.Normal },
       rightPriceScale: { borderColor: line },
       timeScale: { borderColor: line, timeVisible: true, secondsVisible: TF_SECONDS[tf] < 60 },
-      localization: { priceFormatter: (p: number) => (crypto ? p.toLocaleString("en-US", { maximumFractionDigits: 2 }) : indian(p, decimals)) },
+      localization: { priceFormatter: (p: number) => indian(p, decimals) },
     });
     chartRef.current = chart;
     const up = css("--up") || "#22C55E", down = css("--down") || "#EF4444";
@@ -148,7 +147,7 @@ export function CandleChart({ instrument, tf, indicators = [], height = 460, com
   });
 
   const L = legend;
-  const fmt = (v?: number | null) => (v === undefined || v === null ? "—" : crypto ? v.toLocaleString("en-US", { maximumFractionDigits: 2 }) : indian(v, 2));
+  const fmt = (v?: number | null) => (v === undefined || v === null ? "—" : indian(v, 2));
   return (
     <div className="relative" style={{ height }}>
       <div className="num pointer-events-none absolute left-2 top-1 z-10 flex flex-wrap gap-x-3 text-[12.5px]">

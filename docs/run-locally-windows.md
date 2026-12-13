@@ -27,7 +27,7 @@ parent folder.
 
 | What you want | Command | Open |
 |---|---|---|
-| Normal (live Nubra + Binance) | `.\scripts\run-local.ps1` | http://127.0.0.1:8000 |
+| Normal (live Nubra) | `.\scripts\run-local.ps1` | http://127.0.0.1:8000 |
 | Also on your phone (same Wi-Fi) | `.\scripts\run-local.ps1 -Mobile` | the "On phone" address it prints |
 | Synthetic data, no Nubra login | `.\scripts\run-local.ps1 -Mock` | http://127.0.0.1:8000 |
 | Force a web rebuild first | `.\scripts\run-local.ps1 -Build` | |

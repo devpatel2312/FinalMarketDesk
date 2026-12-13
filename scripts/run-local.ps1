@@ -79,7 +79,7 @@ $env:HOST = if ($Mobile) { "0.0.0.0" } else { "127.0.0.1" }
 if ($Mock) { $env:USE_MOCK = "1" } else { Remove-Item Env:USE_MOCK -ErrorAction SilentlyContinue }
 
 Write-Host ""
-Write-Host "Starting Market Desk ($(if ($Mock) { 'MOCK data' } else { 'live Nubra + Binance' }), nothing is saved between runs)" -ForegroundColor Green
+Write-Host "Starting Market Desk ($(if ($Mock) { 'MOCK data' } else { 'live Nubra' }), nothing is saved between runs)" -ForegroundColor Green
 Write-Host "  On this PC:  http://127.0.0.1:$Port"
 if ($Mobile) {
     $ips = Get-NetIPAddress -AddressFamily IPv4 -ErrorAction SilentlyContinue |

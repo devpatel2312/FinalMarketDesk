@@ -4,10 +4,9 @@ Pure functions - everything comes in as arguments, so the rules are unit-tested 
 
     basis_points = future - index           (+ premium, - discount)
     basis_pct    = basis_points / index * 100
-    change       = ltp - previous close     (India: previous session; crypto: previous UTC day)
+    change       = ltp - previous close     (previous session)
 
 India: the first N (default 3: current, next, far) monthly futures with expiry >= today.
-Crypto: the perpetual first, then the quarterly futures (current + next quarter).
 
 A future is never dropped silently: when its price is missing the row is still returned with
 price = None and `missing` = one of the reasons below, shown as "--" with a tooltip in the UI.
@@ -48,22 +47,19 @@ def days_to_expiry(expiry: date | None, today: date) -> int | None:
 
 
 def label(inst: Instrument) -> str:
-    """'DEC FUT' for a monthly / quarterly future, 'PERP' for a perpetual."""
-    if inst.kind == "perp" or inst.expiry is None:
-        return "PERP"
+    """'DEC FUT' for a monthly future."""
     return f"{MONTHS[inst.expiry.month - 1]} FUT"
 
 
 def active_futures(instruments: Iterable[Instrument], symbol: str, today: date, n: int = 3) -> list[Instrument]:
-    """Perpetual first (crypto), then dated futures by expiry, at most n dated ones."""
-    perps = [i for i in instruments if i.kind == "perp" and i.underlying == symbol]
+    """Dated futures by expiry, at most n."""
     dated = sorted((i for i in instruments if i.kind == "future" and i.underlying == symbol
                     and i.expiry is not None and i.expiry >= today), key=lambda i: i.expiry)
-    return perps[:1] + dated[:n]
+    return dated[:n]
 
 
 def spot_instrument(instruments: Iterable[Instrument], symbol: str) -> Instrument | None:
-    rank = {"index": 0, "spot": 1, "stock": 2}
+    rank = {"index": 0, "stock": 2}
     c = [i for i in instruments if i.underlying == symbol and i.kind in rank]
     return min(c, key=lambda i: rank[i.kind]) if c else None
 

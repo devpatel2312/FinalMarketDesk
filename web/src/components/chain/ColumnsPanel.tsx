@@ -1,4 +1,4 @@
-/** Columns panel (TASK 5): every field from Nubra and Binance (lib/fields.json + fields discovered in the
+/** Columns panel (TASK 5): every field from Nubra (lib/fields.json + fields discovered in the
  *  live data), grouped, searchable, with group select / deselect all, drag to reorder, "Select all
  *  fields", "Reset to default" and named presets (save, rename, delete). One selection for calls and
  *  puts (puts mirror the order). Stored in localStorage with the other preferences. */

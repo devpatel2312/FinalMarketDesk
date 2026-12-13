@@ -97,7 +97,7 @@ export function bollinger(vals: number[], n = 20, k = 2): { mid: (number | null)
   return { mid, up, lo };
 }
 
-/** Session VWAP, reset at each day boundary (IST for India, UTC for crypto). */
+/** Session VWAP, reset at each day boundary (IST). */
 export function vwap(cs: Candle[], offsetMs = IST_OFFSET_MS): (number | null)[] {
   let day = -1, pv = 0, vol = 0;
   return cs.map((c) => {

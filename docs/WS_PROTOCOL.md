@@ -1,15 +1,15 @@
 # Order-Flow Chart: API and WebSocket protocol
 
 Served by the Market Desk app under `/api/orderflow`. It can also run standalone:
-`python -m app.orderflow --source nubra|binance|all|replay [--market india|crypto] [--date YYYY-MM-DD] [--speed N] --serve --port 8010`.
+`python -m app.orderflow --source nubra|all|replay [--market india] [--date YYYY-MM-DD] [--speed N] --serve --port 8010`.
 
 All JSON. WebSocket frames are **binary JSON** (UTF-8 orjson bytes, the same as the app's `/live` socket).
 
 Conventions:
 - Times are epoch **milliseconds** UTC.
-- Prices are index points (INR) or USDT.
+- Prices are index points (INR).
 - `dq` = delta-weighted quantity, in underlying units: `qty × |delta|`.
-- Symbols are upper-case underlying names (`NIFTY`, `RELIANCE`, `CRUDEOIL`, `BTC`). Each symbol belongs to exactly one market, so the server finds the market from the symbol.
+- Symbols are upper-case underlying names (`NIFTY`, `RELIANCE`, `CRUDEOIL`).
 - `mode=live` (default) or `mode=replay` selects the live pipeline or the running replay.
 
 ## REST
@@ -17,7 +17,7 @@ Conventions:
 | Method & path | Returns |
 |---|---|
 | `GET /config` | UI settings: `ui` (colours, theme, thresholds), `timeframes`, `buckets`, `mapping_mode`, `footprint_price_source`, `imbalance_ratio`, `favourites`, `max_expiries`, `historical_approx` |
-| `GET /indices` | `{favourites, markets: {india\|crypto\|replay: {mode, state, error, segments: {INDEX: [...], STOCK: [...], COMMODITY: [...], CRYPTO: [...], METAL: [...]}}}}`. `state` is starting, ready, disabled (e.g. `USE_MOCK=1`) or error. |
+| `GET /indices` | `{favourites, markets: {india\|replay: {mode, state, error, segments: {INDEX: [...], STOCK: [...], COMMODITY: [...]}}}}`. `state` is starting, ready, disabled (e.g. `USE_MOCK=1`) or error. |
 | `GET /status` | Per market: source state, connection, subscriptions, open charts, clients, `msg_rate`, `latency_ms`, recorder counters, replay position |
 | `GET /expiries/{symbol}` | The expiry selection. Opens the chart if it isn't open yet. `{underlying, selected: [YYYY-MM-DD], nearest, monthly, computed_at_ms, scores: [{expiry, score, vol_share, oi_share, doi_share, event_bonus, events, reasons, selected, pinned, excluded}]}` |
 | `POST /expiries/{symbol}/pin` `{"expiry": "YYYY-MM-DD"}` | Forces the expiry in, recomputes and returns the new selection |
@@ -29,7 +29,7 @@ Conventions:
 | `POST /mapping/{symbol}` `{"mode": "implied"\|"strike"}` | Switches the mapping mode for that chart. Every client gets a fresh snapshot. |
 | `POST /approx/{symbol}?date=YYYY-MM-DD` | Queues the approximate historical footprint for one day (India only). Returns `{state, done, total, error}`. |
 | `GET /approx/{symbol}?date=` | Job progress |
-| `GET /replay/dates` | `{india: [YYYY-MM-DD], crypto: [...]}`: recorded days |
+| `GET /replay/dates` | `{india: [YYYY-MM-DD]}`: recorded days |
 | `POST /replay/start` `{"market", "date", "speed"}` | Starts a replay (replaces any running replay). `speed` 1/5/20/…, `0` = max. |
 | `POST /replay/control` `{"op": "pause"\|"resume"\|"speed"\|"seek", "speed"?, "to_ms"?}` | Controls the replay. Returns `replay_info`. |
 | `POST /replay/stop` | Stops the replay |
@@ -103,7 +103,7 @@ this is the last-session snapshot. All zeros (never missing) before any book/OI 
 {"CE" | "PE" | "TOTAL": {"bid_lots", "bid_orders", "ask_lots", "ask_orders", "oi_lots"}}
 ```
 
-**profile** (snapshot `profile`: the last 30 candles of `tf`; diff `profile`: candles whose profile changed, in the client's `tf` and expiry filter). Quantities are in lots. "×|Δ|" values are lots × |delta| at trade time. Money is in Rs / USDT and delta-weighted unless the field name ends in `_raw`.
+**profile** (snapshot `profile`: the last 30 candles of `tf`; diff `profile`: candles whose profile changed, in the client's `tf` and expiry filter). Quantities are in lots. "×|Δ|" values are lots × |delta| at trade time. Money is in Rs and delta-weighted unless the field name ends in `_raw`.
 ```jsonc
 {"t": 1797000000000, "tf": "1m", "underlying": "NIFTY",
  "price": {"o": 25921.8, "h": 25930.1, "l": 25915.2, "c": 25925.0, "vwap": 25922.4, "forwards": {"2026-12-15": 25948.8}},

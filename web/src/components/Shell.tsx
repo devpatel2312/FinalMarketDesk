@@ -1,6 +1,6 @@
 import { useQueryClient } from "@tanstack/react-query";
 import {
-  Activity, Bitcoin, ChevronsLeft, ChevronsRight, GitCompare, House, LayoutGrid, RadioTower,
+  Activity, ChevronsLeft, ChevronsRight, GitCompare, House, LayoutGrid, RadioTower,
   Search, Settings, WifiOff,
 } from "lucide-react";
 import { type ReactNode, useEffect, useMemo, useRef, useState } from "react";
@@ -13,8 +13,6 @@ export const APPS = [
   { to: "/chain", name: "Option Chain", icon: LayoutGrid },
   { to: "/orderflow", name: "Order Flow", icon: Activity },
   { to: "/compare", name: "Compare", icon: GitCompare },
-  { to: "/crypto/chain", name: "Crypto Option Chain", icon: Bitcoin },
-  { to: "/crypto/orderflow", name: "Crypto Order Flow", icon: Activity },
   { to: "/recorder", name: "Recorder", icon: RadioTower },
   { to: "/settings", name: "Settings", icon: Settings },
 ] as const;
@@ -97,12 +95,10 @@ function CommandPalette({ open, onClose }: { open: boolean; onClose: () => void 
   const items = [
     ...pages.map((p) => ({ label: p.name, hint: "Page", go: () => nav(p.to) })),
     ...hits.flatMap((i) => {
-      const crypto = i.exchange === "BINANCE";
-      const root = crypto ? "/crypto" : "";
       const symbol = i.underlying || i.symbol;
       return [
-        { label: symbol, hint: `${crypto ? "Crypto " : ""}Option Chain`, go: () => nav(`${root}/chain?s=${encodeURIComponent(symbol)}`) },
-        { label: symbol, hint: `${crypto ? "Crypto " : ""}Order Flow`, go: () => nav(`${root}/orderflow?s=${encodeURIComponent(symbol)}`) },
+        { label: symbol, hint: "Option Chain", go: () => nav(`/chain?s=${encodeURIComponent(symbol)}`) },
+        { label: symbol, hint: "Order Flow", go: () => nav(`/orderflow?s=${encodeURIComponent(symbol)}`) },
       ];
     }),
   ];
@@ -113,7 +109,7 @@ function CommandPalette({ open, onClose }: { open: boolean; onClose: () => void 
       <div className="panel page-in w-full max-w-xl overflow-hidden" onClick={(e) => e.stopPropagation()}>
         <div className="flex items-center gap-3 border-b border-line px-4">
           <Search className="h-5 w-5 text-muted" aria-hidden />
-          <input ref={inputRef} value={q} onChange={(e) => { setQ(e.target.value); setSel(0); }} placeholder="Type a page or a symbol (NIFTY, RELIANCE, BTCUSDT…)"
+          <input ref={inputRef} value={q} onChange={(e) => { setQ(e.target.value); setSel(0); }} placeholder="Type a page or a symbol (NIFTY, RELIANCE, CRUDEOIL…)"
             aria-label="Search" className="h-14 flex-1 bg-transparent text-[16px] outline-none"
             onKeyDown={(e) => {
               if (e.key === "ArrowDown") { e.preventDefault(); setSel((s) => Math.min(items.length - 1, s + 1)); }

@@ -5,14 +5,11 @@ import catalog from "./fields.json";
 import { aggregate } from "./totals";
 import type { Leg, Row } from "./types";
 
-// Field keys a chain leg carries after app/fields.py mapped a Nubra option + order book message and a
-// Binance options ticker + mark + open-interest message (tests/test_fields.py checks the raw -> key side).
+// Field keys a chain leg carries after app/fields.py mapped a Nubra option + order book message
+// (tests/test_fields.py checks the raw -> key side).
 const NUBRA_LEG = ["ltp", "iv", "delta", "gamma", "theta", "vega", "volume", "oi", "prev_oi", "lot_size", "chg_feed", "price_pcp",
   "ltq", "bid", "ask", "bq", "aq", "bid_orders", "ask_orders", "total_bid_qty", "total_ask_qty", "ts",
   "chg", "chg_pct", "oi_chg", "oi_chg_pct", "intrinsic", "time_value", "prev_close_px"];
-const BINANCE_LEG = ["chg_feed", "chg_pct_feed", "ltp", "ltq", "open", "high", "low", "volume", "turnover", "bid", "ask",
-  "open_time", "close_time", "first_trade_id", "trade_count", "exercise_price", "mark_price", "bid_iv", "ask_iv", "iv",
-  "delta", "theta", "gamma", "vega", "high_limit", "low_limit", "risk_free_rate", "oi", "oi_usd", "oi_time", "last_trade_id", "bq", "aq"];
 
 const leg = (o: Record<string, unknown>): Leg => ({ id: "X", chg_from_open: null, chg_from_prev: null, prev_close: null, day_open: null, ...o } as unknown as Leg);
 const row = (strike: number, ce: Record<string, unknown> | null, pe: Record<string, unknown> | null = null): Row =>
@@ -32,22 +29,22 @@ describe("column registry (TASK 5)", () => {
       expect(COL[`${b}_${f}_pct`]).toBeDefined();
     }
     expect(new Set(COLUMNS.map((c) => c.group))).toEqual(new Set(GROUPS));
-    expect(COLUMNS.length).toBeGreaterThanOrEqual(80);
+    expect(COLUMNS.length).toBeGreaterThanOrEqual(70);         // Nubra fields + derived + change columns
   });
 
-  it("covers every field of a Nubra and a Binance option leg (none falls back to 'unknown')", () => {
-    for (const k of [...NUBRA_LEG, ...BINANCE_LEG]) {
+  it("covers every field of a Nubra option leg (none falls back to 'unknown')", () => {
+    for (const k of NUBRA_LEG) {
       expect(COL[k], k).toBeDefined();
       expect(colDef(k)!.dynamic).toBeFalsy();
     }
-    const rows = [row(25000, Object.fromEntries(NUBRA_LEG.map((k, i) => [k, i + 1])), Object.fromEntries(BINANCE_LEG.map((k, i) => [k, i + 1])))];
+    const rows = [row(25000, Object.fromEntries(NUBRA_LEG.map((k, i) => [k, i + 1])), Object.fromEntries(NUBRA_LEG.map((k, i) => [k, i + 1])))];
     expect(discoverColumns(rows)).toEqual([]);
   });
 
   it("a new field from the feed appears automatically in 'Other'", () => {
-    const rows = [row(25000, { ltp: 1, nubra_new_metric: 5, binance_funding_skew: 0.3 })];
+    const rows = [row(25000, { ltp: 1, nubra_new_metric: 5, nubra_funding_skew: 0.3 })];
     const found = discoverColumns(rows);
-    expect(found.map((c) => c.id)).toEqual(["binance_funding_skew", "nubra_new_metric"]);
+    expect(found.map((c) => c.id)).toEqual(["nubra_funding_skew", "nubra_new_metric"]);
     expect(found.every((c) => c.group === "Other" && c.dynamic && c.highlight)).toBe(true);
     expect(found.find((c) => c.id === "nubra_new_metric")!.label).toBe("New Metric (nubra)");
     expect(allColumns(rows).length).toBe(COLUMNS.length + 2);
@@ -70,7 +67,6 @@ describe("column registry (TASK 5)", () => {
     expect(formatValue(COL.oi_chg, 1500, "indian")).toBe("+1,500");
     expect(formatValue(COL.iv, 15.556, "indian")).toBe("15.56%");
     expect(formatValue(COL.ltp, null, "indian")).toBe("—");
-    expect(formatValue(COL.first_trade_id, 1234567, "indian")).toBe("1234567");
     expect(formatValue(COL.ts, Date.UTC(2026, 10, 30, 4, 0, 5), "indian")).toBe("09:30:05");
   });
 

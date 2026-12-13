@@ -182,8 +182,8 @@ def make_router(svc: OrderFlowService) -> APIRouter:
     @r.post("/replay/start")
     async def replay_start(body: dict = Body(...)):
         market = body.get("market", "india")
-        if market not in ("india", "crypto"):
-            raise HTTPException(400, "market must be india or crypto")
+        if market != "india":
+            raise HTTPException(400, "market must be india")
         try:
             rt = await svc.start_replay(market, _d(body.get("date")), float(body.get("speed", 1)))
         except FileNotFoundError as e:

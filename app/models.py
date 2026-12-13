@@ -6,7 +6,7 @@ from datetime import date
 from typing import Any, Literal
 
 Kind = Literal["tick", "snapshot", "depth", "greeks"]
-Source = Literal["nubra", "binance", "mock"]
+Source = Literal["nubra", "mock"]
 
 # Field names a tick/snapshot/greeks event may carry (all optional).
 TICK_FIELDS = ("ltp", "ltq", "volume", "oi", "bid", "ask", "bq", "aq", "iv", "delta", "gamma", "theta",
@@ -18,7 +18,7 @@ class Event:
     """One normalised market event.
 
     kind:
-      tick     - per-trade/quote update (Nubra futures & options, Binance aggTrade)
+      tick     - per-trade/quote update (Nubra futures & options)
       snapshot - periodic ~1 s snapshot (Nubra index & stock feeds - NOT exchange tick-by-tick)
       depth    - order book: fields = {bids: [(price, qty, orders)], asks: [...], ltp, volume}
       greeks   - iv/greeks/oi update for an option
@@ -53,18 +53,17 @@ class Event:
 class Instrument:
     """instrument_id is stable and human readable, e.g.
     NSE:NIFTY (index), NSE:RELIANCE (stock), NSE:NIFTY:FUT:2026-12-29,
-    NSE:NIFTY:2026-12-01:24500:CE, BINANCE:SPOT:BTCUSDT, BINANCE:PERP:BTCUSDT,
-    BINANCE:OPT:BTC-261225-100000-C"""
+    NSE:NIFTY:2026-12-01:24500:CE"""
     instrument_id: str
-    source: str                     # nubra | binance | mock
-    exchange: str                   # NSE | BSE | BINANCE
-    kind: str                       # index | stock | future | option | spot | perp
+    source: str                     # nubra | mock
+    exchange: str                   # NSE | BSE | MCX
+    kind: str                       # index | stock | future | option
     underlying: str                 # NIFTY, RELIANCE, BTC ...
-    symbol: str                     # feed symbol (Nubra stock_name / Binance symbol)
+    symbol: str                     # feed symbol (Nubra stock_name)
     ref_id: int | None = None       # Nubra ref_id (differs between PROD and UAT!)
     expiry: date | None = None
     strike: float | None = None
-    option_type: str | None = None  # CE | PE  (Binance C/P are mapped to CE/PE)
+    option_type: str | None = None  # CE | PE
     lot_size: int = 1
     tick_size: float = 0.05
     prev_close: float | None = None

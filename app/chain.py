@@ -14,7 +14,7 @@ LEG_RESERVED = {"prev_close", "day_open", "chg_from_open", "chg_from_prev", "chg
 
 
 def spot_id(master, symbol: str) -> str | None:
-    for iid in (f"NSE:{symbol}", f"BSE:{symbol}", f"BINANCE:SPOT:{symbol}USDT"):
+    for iid in (f"NSE:{symbol}", f"BSE:{symbol}"):
         if master.get(iid):
             return iid
     return None
@@ -22,9 +22,8 @@ def spot_id(master, symbol: str) -> str | None:
 
 def nearest_future(master, symbol: str, on: date) -> Instrument | None:
     futs = [i for i in master.items.values()
-            if i.kind in ("future", "perp") and i.underlying == symbol and (i.expiry is None or i.expiry >= on)]
-    # crypto chains keep using the perpetual even now that quarterly futures are loaded too
-    futs.sort(key=lambda i: (i.kind != "perp", i.expiry or date.max))
+            if i.kind == "future" and i.underlying == symbol and (i.expiry is None or i.expiry >= on)]
+    futs.sort(key=lambda i: i.expiry or date.max)
     return futs[0] if futs else None
 
 
@@ -42,7 +41,7 @@ def _leg(inst: Instrument, st: dict | None, anchors: AnchorBook | None, basis_pr
         return None
     leg = {k: st.get(k) for k in LEG_KEYS}
     # every other numeric field the feeds delivered (fields.json: open/high/low, mark, bid/ask IV, depth
-    # totals, trades, ...; unknown new fields as nubra_* / binance_*) - the Columns panel offers them all
+    # totals, trades, ...; unknown new fields as nubra_*) - the Columns panel offers them all
     for k, v in st.items():
         if k not in leg and k not in LEG_RESERVED and isinstance(v, (int, float)) and not isinstance(v, bool):
             leg[k] = v

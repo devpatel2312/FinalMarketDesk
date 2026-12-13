@@ -1,4 +1,4 @@
-"""The MarketDataSource interface. Implemented by NubraSource, BinanceSource (Prompt 3) and
+"""The MarketDataSource interface. Implemented by NubraSource and
 ReplaySource (Prompt 6). There is deliberately no mock or simulated source (docs/SPEC.md "NO MOCK DATA").
 
 A source owns its connections and turns venue messages into normalised events. The pipeline
@@ -34,7 +34,7 @@ class MarketDataSource(abc.ABC):
     """Async source of normalised market events for one venue."""
 
     venue: Venue
-    market: str            # "india" | "crypto" (selects events and pricing settings)
+    market: str            # "india" (selects events and pricing settings)
     store: InstrumentStore
 
     def bounds(self, underlying: str, now_ms: int) -> tuple[date | None, date | None]:

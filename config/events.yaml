@@ -8,9 +8,9 @@
 # Fields:
 #   date        YYYY-MM-DD (local date of the decision / release)
 #   name        free text, shown in the UI next to the expiry score
-#   market      india | crypto | all
+#   market      india | all
 #   underlyings all, or a list (e.g. [RELIANCE]) for company events
-#   segments    all, or a list of INDEX | STOCK | COMMODITY | CRYPTO | METAL
+#   segments    all, or a list of INDEX | STOCK | COMMODITY
 #   bonus       0..1 multiplier of w_evt (1 = full bonus)
 #   source      where to verify
 
@@ -26,13 +26,3 @@ events:
   # - {date: 2027-03-10, name: "State election results", market: india, underlyings: all, segments: [INDEX, STOCK], bonus: 0.8, verify: true, source: "eci.gov.in"}
   # Company results for stock options - example format:
   # - {date: 2027-01-16, name: "RELIANCE Q3 results", market: india, underlyings: [RELIANCE], bonus: 1.0, verify: true, source: "NSE corporate announcements"}
-
-  # ------------------------------------------------------------------ Crypto (US macro)
-  - {date: 2027-01-13, name: "US CPI (Dec)", market: crypto, underlyings: all, bonus: 0.5,
-     verify: true, source: "bls.gov/schedule/news_release/cpi.htm"}
-  - {date: 2027-01-27, name: "FOMC decision", market: crypto, underlyings: all, bonus: 0.8,
-     verify: true, source: "federalreserve.gov/monetarypolicy/fomccalendars.htm"}
-  - {date: 2027-02-10, name: "US CPI (Jan)", market: crypto, underlyings: all, bonus: 0.5,
-     verify: true, source: "bls.gov/schedule/news_release/cpi.htm"}
-  - {date: 2027-03-17, name: "FOMC decision", market: crypto, underlyings: all, bonus: 0.8,
-     verify: true, source: "federalreserve.gov/monetarypolicy/fomccalendars.htm"}

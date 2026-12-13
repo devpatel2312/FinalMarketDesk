@@ -10,11 +10,10 @@ from app.storage.schema import ddl
 T0 = 1_764_300_000_000 - 1_764_300_000_000 % 60_000      # minute aligned (UTC == IST for minute buckets)
 
 
-def test_bucket_start_daily_uses_ist_for_india_and_utc_for_crypto():
+def test_bucket_start_daily_uses_ist():
     ts = 1_764_300_000_000
     d_ist = bucket_start(ts, "1d")
-    d_utc = bucket_start(ts, "1d", 0)
-    assert (d_ist + 19_800_000) % 86_400_000 == 0 and d_utc % 86_400_000 == 0
+    assert (d_ist + 19_800_000) % 86_400_000 == 0
 
 
 def test_aggregate_ohlc_and_cumulative_volume():

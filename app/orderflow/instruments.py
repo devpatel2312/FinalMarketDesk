@@ -1,11 +1,10 @@
 """Instrument store: underlyings by segment, expiries, strike steps, lot sizes, nearest/monthly expiry.
 
-Everything comes from the venue's instrument master (Nubra refdata / Binance exchangeInfo); nothing
+Everything comes from the venue's instrument master (Nubra refdata); nothing
 about lots, strikes or expiry dates is hardcoded.
 """
 from __future__ import annotations
 
-import calendar
 from collections import defaultdict
 from dataclasses import dataclass, field
 from datetime import date
@@ -19,25 +18,14 @@ class Segment(StrEnum):
     INDEX = "INDEX"
     STOCK = "STOCK"
     COMMODITY = "COMMODITY"
-    CRYPTO = "CRYPTO"
-    METAL = "METAL"
 
 
 _NUBRA_SEGMENT = {"INDEX_FO": Segment.INDEX, "STOCK_FO": Segment.STOCK,
                   "COM_FO": Segment.COMMODITY, "COM_INDEX_FO": Segment.COMMODITY}
-_METALS = {"XAU", "XAG"}
 
 
 def segment_of(inst: Instrument) -> Segment:
-    if inst.venue is Venue.BINANCE:
-        return Segment.METAL if inst.underlying in _METALS else Segment.CRYPTO
     return _NUBRA_SEGMENT.get(str(inst.native.get("asset_type", "")).upper(), Segment.STOCK)
-
-
-def last_friday(year: int, month: int) -> date:
-    last = calendar.monthrange(year, month)[1]
-    d = date(year, month, last)
-    return d.fromordinal(d.toordinal() - (d.weekday() - 4) % 7)
 
 
 @dataclass
@@ -133,14 +121,9 @@ class InstrumentStore:
 
     def monthly_expiry(self, underlying: str, now_ms: int) -> date | None:
         """Current monthly expiry: India = the first remaining expiry that is the last listed expiry of
-        its calendar month; Binance = the first remaining expiry falling on its month's last Friday."""
+        its calendar month."""
         ex = self.expiries(underlying, now_ms)
         if not ex:
-            return None
-        if self.venue is Venue.BINANCE:
-            for e in ex:
-                if e == last_friday(e.year, e.month):
-                    return e
             return None
         allx = self.expiries(underlying)
         for e in ex:

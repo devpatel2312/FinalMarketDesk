@@ -51,10 +51,9 @@ def test_budget_event_lifts_the_covering_expiry(nubra_fx):
     assert covering in select(sc, nearest, monthly, 3)
 
 
-def test_event_for_other_market_or_past_is_ignored(nubra_fx):
+def test_past_or_other_company_event_is_ignored(nubra_fx):
     _, stats, now_ms, *_ = _setup(nubra_fx, "NIFTY")
-    evs = [Event(date=date(2027, 1, 27), name="FOMC", market="crypto", verify=False),
-           Event(date=date(2020, 1, 1), name="old", market="india", verify=False),
+    evs = [Event(date=date(2020, 1, 1), name="old", market="india", verify=False),
            Event(date=date(2027, 1, 20), name="TCS results", market="india", underlyings=["TCS"], verify=False)]
     sc = score_expiries(stats, evs, "india", "NIFTY", W, _today(now_ms))
     assert all(s.event_bonus == 0 for s in sc.values())

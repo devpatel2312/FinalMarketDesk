@@ -1,4 +1,4 @@
-// Options Order-Flow Chart page (docs/SPEC.md "UI REQUIREMENTS"): /orderflow and /crypto/orderflow.
+// Options Order-Flow Chart page (docs/SPEC.md "UI REQUIREMENTS"): /orderflow (NSE / BSE / MCX via Nubra).
 // React renders the controls and the top bar (refreshed <= 4x/s from OrderFlowState); the chart itself
 // is driven by OrderFlowChart's requestAnimationFrame loop.
 import { useQuery, useQueryClient } from "@tanstack/react-query";
@@ -54,10 +54,10 @@ function useSummary(st: OrderFlowState): Summary {
   return s;
 }
 
-export default function OrderFlowPage({ crypto = false }: { crypto?: boolean }) {
+export default function OrderFlowPage() {
   const [params, setParams] = useSearchParams();
   const qc = useQueryClient();
-  const symbol = (params.get("s") ?? (crypto ? "BTC" : "NIFTY")).toUpperCase();
+  const symbol = (params.get("s") ?? "NIFTY").toUpperCase();
   const pinFromChain = params.get("e");
   const strikeParam = params.get("k");
   const [mode, setMode] = useState<"live" | "replay">("live");
@@ -79,7 +79,7 @@ export default function OrderFlowPage({ crypto = false }: { crypto?: boolean }) 
   const cfg = useQuery({ queryKey: ["of-config"], queryFn: () => api<OfConfig>("/api/orderflow/config"), staleTime: Infinity });
   const indices = useQuery({ queryKey: ["of-indices"], queryFn: () => api("/api/orderflow/indices"),
     refetchInterval: (q) => (Object.values((q.state.data as any)?.markets ?? {}).some((m: any) => m.state === "starting") ? 3000 : 60_000) });
-  const market = crypto ? "crypto" : "india";
+  const market = "india";
   const st = useMemo(() => new OrderFlowState(cfg.data?.ui.ladder_flash_ms, cfg.data?.ui.ladder_fade_ms),
     // a fresh state per chart / mode / replay run
     // eslint-disable-next-line react-hooks/exhaustive-deps
@@ -135,9 +135,8 @@ export default function OrderFlowPage({ crypto = false }: { crypto?: boolean }) 
   const backfill = (tradingDays: number) => {
     const to = Date.now() + 60_000;
     const ha = cfg.data!.historical_approx;
-    const maxBack = crypto ? ha.crypto_max_days_back ?? ha.max_days_back : ha.max_days_back;
-    // India trades 5 days a week: N trading days need ~N x 7/5 calendar days (+2 for a holiday); crypto every day
-    const days = Math.min(maxBack, crypto ? tradingDays : Math.ceil(tradingDays * 7 / 5) + 2);
+    // 5 trading days a week: N trading days need ~N x 7/5 calendar days (+2 for a holiday)
+    const days = Math.min(ha.max_days_back, Math.ceil(tradingDays * 7 / 5) + 2);
     api<{ approx_jobs: Record<string, string> }>(`/api/orderflow/candles/${encodeURIComponent(symbol)}?${qs({
       tf: "15m", mode, approx: true, from: to - days * 86_400_000, to })}`)
       .then((r) => setApproxJobs(Object.fromEntries(Object.entries(r.approx_jobs).map(([d, s]) => [d, { state: s }]))))
@@ -192,7 +191,7 @@ export default function OrderFlowPage({ crypto = false }: { crypto?: boolean }) 
       {/* ---- controls */}
       <div className={phone ? "flex shrink-0 flex-col gap-2" : "panel flex shrink-0 flex-nowrap items-center gap-2 overflow-x-auto p-2"}>
       <div className={phone ? "panel flex items-center gap-2 p-2" : "contents"}>
-        <Link to={`${crypto ? "/crypto" : ""}/chain?${qs({ s: symbol, e: pinFromChain })}`} className="raised inline-flex h-[34px] items-center gap-1 px-2.5 text-[13px] text-muted hover:text-ink">
+        <Link to={`/chain?${qs({ s: symbol, e: pinFromChain })}`} className="raised inline-flex h-[34px] items-center gap-1 px-2.5 text-[13px] text-muted hover:text-ink">
           <ArrowLeft className="h-4 w-4" aria-hidden /><span className="hidden md:inline">Chain</span>
         </Link>
         <SymbolPicker value={symbol} segments={segments} onPick={setSymbol} />
@@ -234,7 +233,7 @@ export default function OrderFlowPage({ crypto = false }: { crypto?: boolean }) 
       <div className="h-[42px] shrink-0">
         {mode === "live" ? (
           <ExpiryBar sel={sum.selection} filter={filter} setFilter={setFilter} onToggle={toggleExpiry}
-            extra={cfg.data.historical_approx.enabled ? <ApproxControl jobs={approxJobs} onStart={backfill} crypto={crypto} /> : null} />
+            extra={cfg.data.historical_approx.enabled ? <ApproxControl jobs={approxJobs} onStart={backfill} /> : null} />
         ) : (
           <ReplayBar market={market} info={status?.replay ?? null}
             onStarted={() => { qc.invalidateQueries({ queryKey: ["of-indices"] }); setReplayGen((g) => g + 1); }} />
@@ -249,7 +248,7 @@ export default function OrderFlowPage({ crypto = false }: { crypto?: boolean }) 
             role={wsError || candleErr ? "alert" : "status"}>
             <span className={wsError || candleErr ? "text-down" : "text-muted"}>
               {wsError ?? (candleErr as Error | null)?.message
-                ?? `${market === "india" ? "India" : "Crypto"} order flow: ${marketInfo?.state}${marketInfo?.error ? ` – ${marketInfo.error}` : "…"}`}
+                ?? `India order flow: ${marketInfo?.state}${marketInfo?.error ? ` – ${marketInfo.error}` : "…"}`}
             </span>
           </div>
         )}
@@ -354,20 +353,19 @@ function TopBar({ stats, status, state, snapshotTs, conn, rtt, mode, phone }:
   );
 }
 
-function ApproxControl({ jobs, onStart, crypto }: { jobs: Record<string, { state: string; done?: number; total?: number }>;
-  onStart: (days: number) => void; crypto: boolean }) {
+function ApproxControl({ jobs, onStart }: { jobs: Record<string, { state: string; done?: number; total?: number }>;
+  onStart: (days: number) => void }) {
   const [days, setDays] = useState(5);
   const list = Object.entries(jobs).sort(([a], [b]) => a.localeCompare(b));
   return (
     <span className="flex items-center gap-1.5">
       <button className="raised rounded-full px-2 py-0.5" onClick={() => onStart(days)}
-        title={crypto ? "Rebuild an approximate footprint from Binance option 1-minute candles (about 1-2 min per day)"
-          : "Rebuild an approximate footprint from Nubra 1-second history (about 4 min per trading day)"}>
+        title="Rebuild an approximate footprint from Nubra 1-second history (about 1 min per trading day)">
         Backfill approx.
       </button>
       <select className="field h-[24px] rounded-full px-1.5 py-0 text-[12px]" value={days} aria-label="Backfill days"
         onChange={(e) => setDays(Number(e.target.value))}>
-        {[1, 3, 5, 10, 20].map((n) => <option key={n} value={n}>{n} {crypto ? "day" : "trading day"}{n > 1 ? "s" : ""}</option>)}
+        {[1, 3, 5, 10, 20].map((n) => <option key={n} value={n}>{n} trading day{n > 1 ? "s" : ""}</option>)}
       </select>
       {list.map(([d, j]) => (
         <span key={d} className={`num rounded-full px-2 py-0.5 ${j.state === "done" ? "bg-up/15 text-up" : j.state === "error" || j.state === "unsupported" ? "bg-down/15 text-down" : "bg-accent/15 text-accent"}`}>

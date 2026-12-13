@@ -1,10 +1,10 @@
 """Recording schedules (SQLite) and the recorder gate.
 
-Schedule = {group: nubra_india | binance_crypto | custom, instruments (custom only), start_time,
+Schedule = {group: nubra_india | custom, instruments (custom only), start_time,
 end_time, days (0=Mon..6=Sun), enabled}. reconcile() is called every few seconds AND right after
 any save, so saving a schedule inside its window starts recording immediately. On boot the first
-reconcile() resumes everything that should be running. nubra_india skips NSE/BSE holidays;
-binance_crypto ignores holidays (24/7). When a window ends the day is flushed, verified and marked.
+reconcile() resumes everything that should be running. nubra_india skips NSE/BSE holidays.
+When a window ends the day is flushed, verified and marked.
 """
 from __future__ import annotations
 
@@ -19,7 +19,7 @@ from pathlib import Path
 from .tradingcal import is_trading_day
 
 log = logging.getLogger("schedules")
-GROUPS = ("nubra_india", "binance_crypto", "custom")
+GROUPS = ("nubra_india", "custom")
 
 
 @dataclass
@@ -61,6 +61,7 @@ class ScheduleStore:
         self.db.execute("""CREATE TABLE IF NOT EXISTS schedules (id INTEGER PRIMARY KEY AUTOINCREMENT,
             grp TEXT, start_time TEXT, end_time TEXT, days TEXT, enabled INTEGER, instruments TEXT, name TEXT)""")
         self.db.execute("CREATE TABLE IF NOT EXISTS prefs (k TEXT PRIMARY KEY, v TEXT)")
+        self.db.execute("DELETE FROM schedules WHERE grp = 'binance_crypto'")      # crypto removed (NSE/BSE/MCX only)
         self.db.commit()
 
     def seed_defaults(self, mock: bool) -> None:
@@ -70,7 +71,6 @@ class ScheduleStore:
             self.save(Schedule(None, "nubra_india", "00:00", "23:59:59", list(range(7)), True, [], "India (mock)"))
         else:
             self.save(Schedule(None, "nubra_india", "09:15", "15:30", [0, 1, 2, 3, 4], True, [], "India market hours"))
-        self.save(Schedule(None, "binance_crypto", "00:00", "23:59:59", list(range(7)), True, [], "Crypto 24/7"))
 
     def _row(self, r) -> Schedule:
         return Schedule(r[0], r[1], r[2], r[3], json.loads(r[4]), bool(r[5]), json.loads(r[6] or "[]"), r[7] or "")
@@ -137,8 +137,6 @@ class RecorderGate:
 
     def records(self, source: str, iid: str) -> bool:
         if source == "nubra" and "nubra_india" in self._groups:
-            return True
-        if source == "binance" and "binance_crypto" in self._groups:
             return True
         return iid in self._custom
 

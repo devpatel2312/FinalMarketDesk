@@ -30,7 +30,7 @@ export function IvSheet({ open, onClose, chain }: { open: boolean; onClose: () =
 export function PcrSheet({ open, onClose, chain }: { open: boolean; onClose: () => void; chain: Chain }) {
   const today = new Date().toLocaleDateString("en-CA", { timeZone: "Asia/Kolkata" });
   const hist = useQuery({
-    queryKey: ["pcr-hist", chain.symbol, chain.expiry, today], enabled: open && !chain.symbol.match(/^(BTC|ETH)$/),
+    queryKey: ["pcr-hist", chain.symbol, chain.expiry, today], enabled: open,
     queryFn: () => fetchInWorker(`/api/history/chain?${qs({ symbol: chain.symbol, expiry: chain.expiry, date: today, res: 60 })}`),
     staleTime: 60_000,
   });
@@ -63,7 +63,7 @@ export function PcrSheet({ open, onClose, chain }: { open: boolean; onClose: () 
   );
 }
 
-export function StrikePanel({ chain, strike, onClose, crypto }: { chain: Chain; strike: number | null; onClose: () => void; crypto: boolean }) {
+export function StrikePanel({ chain, strike, onClose }: { chain: Chain; strike: number | null; onClose: () => void }) {
   const [side, setSide] = useState<"ce" | "pe">("ce");
   const row = chain.rows.find((r) => r.strike === strike);
   const leg = row?.[side];
@@ -72,7 +72,7 @@ export function StrikePanel({ chain, strike, onClose, crypto }: { chain: Chain; 
   const greekRows = ["ltp", "oi", "iv", "delta", "gamma", "theta", "vega"];
   return (
     <Sheet open={strike !== null} onClose={onClose} title={`${chain.symbol} ${chain.expiry} · ${strike}`} wide>
-      <Link to={`${crypto ? "/crypto" : ""}/orderflow?s=${encodeURIComponent(chain.symbol)}&e=${encodeURIComponent(chain.expiry)}&k=${strike}`}
+      <Link to={`/orderflow?s=${encodeURIComponent(chain.symbol)}&e=${encodeURIComponent(chain.expiry)}&k=${strike}`}
         className="raised mb-3 inline-flex items-center gap-1.5 px-3 py-1.5 text-[13px] font-semibold text-accent">Show on order-flow chart →</Link>
       <div className="mb-4"><Segmented label="Side" value={side} onChange={setSide} options={[{ value: "ce", label: "Call (CE)" }, { value: "pe", label: "Put (PE)" }]} /></div>
       {!leg ? <div className="text-muted">No contract on this side.</div> : <>
@@ -103,7 +103,7 @@ export function StrikePanel({ chain, strike, onClose, crypto }: { chain: Chain; 
         </div>
         <h3 className="mb-2 text-[14px] font-semibold">Market depth</h3>
         {depth.isLoading ? <Skeleton rows={6} /> : depth.error ? <ErrorState error={depth.error} onRetry={() => depth.refetch()} /> :
-          <Ladder bids={depth.data.bids} asks={depth.data.asks} crypto={crypto} levels={depth.data.levels} />}
+          <Ladder bids={depth.data.bids} asks={depth.data.asks} levels={depth.data.levels} />}
       </>}
     </Sheet>
   );

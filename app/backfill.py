@@ -1,4 +1,4 @@
-"""Gap backfill: Nubra historical (max 60 requests/minute, queued) and Binance klines.
+"""Gap backfill: Nubra historical (max 60 requests/minute, queued).
 Backfilled candles go to candles_backfill and are flagged `bf=1` in /api/candles."""
 from __future__ import annotations
 
@@ -8,7 +8,7 @@ import time
 from collections import deque
 from datetime import datetime, timezone
 
-import httpx
+
 
 log = logging.getLogger("backfill")
 
@@ -72,15 +72,6 @@ class Backfiller:
                             rows.setdefault(t, {"t": t})[key] = p.value / div
         return list(rows.values())
 
-    async def _binance(self, inst, frm, to) -> list[dict]:
-        base = "https://api.binance.com/api/v3/klines" if inst.kind == "spot" else "https://fapi.binance.com/fapi/v1/klines"
-        async with httpx.AsyncClient(timeout=10) as c:
-            r = await c.get(base, params={"symbol": inst.symbol, "interval": "1m", "startTime": frm, "endTime": to,
-                                          "limit": 1000})
-            r.raise_for_status()
-            return [{"t": k[0], "o": float(k[1]), "h": float(k[2]), "l": float(k[3]), "c": float(k[4]),
-                     "v": float(k[5]), "oi": 0} for k in r.json()]
-
     async def run(self) -> None:
         while True:
             iid, frm, to = await self.q.get()
@@ -88,9 +79,7 @@ class Backfiller:
             if inst is None:
                 continue
             try:
-                if inst.source == "binance" and inst.kind in ("spot", "perp"):
-                    rows = await self._binance(inst, frm, to)
-                elif inst.source == "nubra" and self.session is not None and self.session.sdk is not None:
+                if inst.source == "nubra" and self.session is not None and self.session.sdk is not None:
                     rows = await self._nubra(inst, frm, to)
                 else:
                     continue

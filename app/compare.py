@@ -8,9 +8,6 @@ Sources and their documented limits (also served by GET /api/compare/limits):
                1s: a recent short window only. Expired options: last 3 months. Expired futures: not documented.
     rate       60 requests / minute (shared with the gap backfill through one limiter); up to 5 symbols / request
     units      dates in UTC; timestamps in ns; prices in paise; volume is cumulative (differenced here)
-  Binance klines    spot GET /api/v3/klines (max 1000 / request), USD-M GET /fapi/v1/klines (max 1500)
-    intervals  1s (spot only) 1m 3m 5m 15m 30m 1h 2h 4h 6h 8h 12h 1d 3d 1w 1M - no 2m (built from 1m here)
-    history    since listing
 
 Timeframes the compare chart offers are in COMPARE_TF. When a source lacks one natively it is built
 from a smaller one (resample) and the response says so; a range a source cannot serve is refused with a
@@ -27,7 +24,7 @@ import time
 from collections import OrderedDict
 from datetime import date, datetime, time as dtime, timedelta, timezone
 
-import httpx
+
 
 from .backfill import RateLimiter, _iso
 from .candles import IST_OFFSET_MS
@@ -39,12 +36,9 @@ COMPARE_TF: dict[str, int] = {"1m": 60, "2m": 120, "3m": 180, "5m": 300, "15m": 
                               "1h": 3600, "1d": 86400, "1w": 604800}
 MAX_BARS = 5000
 NUBRA_TF = {"1m", "2m", "3m", "5m", "15m", "30m", "1h", "1d", "1w"}
-BINANCE_TF = {"1m", "3m", "5m", "15m", "30m", "1h", "1d", "1w"}
 NUBRA_INTRADAY_DAYS = 92                    # "intraday (< 1d): up to 3 months"
 NUBRA_DAILY_DAYS = 3650                     # "1d and above: up to 10 years"
 NUBRA_CHUNK_DAYS = {"intraday": 5, "daily": 365}
-BINANCE_LIMIT = {"spot": 1000, "futures": 1000}   # futures max is 1500; 1000 keeps request weight at 5
-SPOT_REST, FUT_REST = "https://api.binance.com", "https://fapi.binance.com"
 WEEK_ANCHOR_MS = 4 * 86_400_000             # epoch day 0 was a Thursday: +4 days -> weeks start on Monday
 
 LIMITS = {
@@ -54,9 +48,6 @@ LIMITS = {
               "notes": ["1s covers a recent short window only",
                         "expired options: last 3 months; expired futures: not documented",
                         "prices in paise, timestamps in ns, dates in UTC; volume is cumulative"]},
-    "binance": {"intervals": ["1s", "1m", "3m", "5m", "15m", "30m", "1h", "2h", "4h", "6h", "8h", "12h", "1d", "3d", "1w", "1M"],
-                "max_per_request": {"spot": 1000, "usdm_futures": 1500}, "history": "since listing",
-                "notes": ["1s klines on spot only", "no 2m interval (built from 1m here)"]},
 }
 
 
@@ -176,7 +167,6 @@ class CompareService:
         self._nubra_lock = asyncio.Lock()
         self._own_rl = RateLimiter(60, 60)
         self.nubra_calls = 0
-        self.binance_calls = 0
 
     @property
     def nubra_rl(self) -> RateLimiter:
@@ -185,7 +175,7 @@ class CompareService:
 
     def status(self) -> dict:
         return {"cache_entries": len(self.cache.d), "cache_hits": self.cache.hits, "cache_misses": self.cache.misses,
-                "nubra_calls": self.nubra_calls, "binance_calls": self.binance_calls,
+                "nubra_calls": self.nubra_calls,
                 "nubra_wait_s": round(self.nubra_rl.wait_time(), 1)}
 
     # ---------------------------------------------------------------- public
@@ -201,7 +191,7 @@ class CompareService:
         inst = self.rec.master.get(iid)
         if inst is None:
             raise KeyError(iid)
-        off = 0 if inst.exchange == "BINANCE" else IST_OFFSET_MS
+        off = IST_OFFSET_MS
         step = COMPARE_TF[tf] * 1000
         frm, to = bucket(frm, tf, off), to
         more_older = False
@@ -214,8 +204,6 @@ class CompareService:
         notes: list[str] = []
         if self.rec.mock is not None:
             rows, native = self._mock(iid, tf, frm, to, off), tf
-        elif inst.source == "binance":
-            rows, native = await self._binance(inst, tf, frm, to, off, notes)
         else:
             rows, native = await self._nubra(inst, tf, frm, to, off, notes)
         if native != tf:
@@ -235,33 +223,6 @@ class CompareService:
         base = "1m" if COMPARE_TF[tf] < 86400 else "1d"
         rows = m.candles(iid, base, frm, to, MAX_BARS * (COMPARE_TF[tf] // COMPARE_TF[base]))
         return resample([{k: r[k] for k in ("t", "o", "h", "l", "c", "v")} for r in rows], tf, off)
-
-    async def _binance(self, inst, tf, frm, to, off, notes) -> tuple[list[dict], str]:
-        if inst.kind == "option":
-            raise Unsupported("Binance option klines are not offered here (use spot, perpetual or futures)")
-        native = base_tf(tf, BINANCE_TF)
-        futures = inst.kind in ("perp", "future")
-        url = f"{FUT_REST}/fapi/v1/klines" if futures else f"{SPOT_REST}/api/v3/klines"
-        limit = BINANCE_LIMIT["futures" if futures else "spot"]
-        rows: list[dict] = []
-        start = frm
-        async with httpx.AsyncClient(timeout=15) as c:
-            while start < to and len(rows) < MAX_BARS * (COMPARE_TF[tf] // COMPARE_TF[native]):
-                r = await c.get(url, params={"symbol": inst.symbol, "interval": native, "startTime": start,
-                                             "endTime": to - 1, "limit": limit})
-                self.binance_calls += 1
-                if r.status_code in (418, 429):
-                    raise Unsupported(f"Binance rate limit (HTTP {r.status_code}) - try again in a minute")
-                r.raise_for_status()
-                k = r.json()
-                if not k:
-                    break
-                rows += [{"t": int(x[0]), "o": float(x[1]), "h": float(x[2]), "l": float(x[3]), "c": float(x[4]),
-                          "v": float(x[5])} for x in k]
-                if len(k) < limit:
-                    break
-                start = int(k[-1][0]) + COMPARE_TF[native] * 1000
-        return (resample(rows, tf, off) if native != tf else rows), native
 
     async def _nubra(self, inst, tf, frm, to, off, notes) -> tuple[list[dict], str]:
         sess = self.rec.session

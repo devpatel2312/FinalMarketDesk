@@ -10,7 +10,7 @@ export type FutureRow = {
   missing: string | null; basis_missing: string | null;
 };
 export type SpotRow = { id: string; kind: string; price: number | null; change: number | null; change_pct: number | null; last_tick_ts: number | null; missing: string | null };
-export type FuturesSummary = { symbol: string; crypto: boolean; market_open: boolean; server_ts: number; spot: SpotRow | null; futures: FutureRow[] };
+export type FuturesSummary = { symbol: string; market_open: boolean; server_ts: number; spot: SpotRow | null; futures: FutureRow[] };
 
 export function useFuturesSummary(symbol: string) {
   return useQuery({

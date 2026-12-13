@@ -1,8 +1,8 @@
 /** Column registry for the option chain (TASK 5).
  *
- *  Built from lib/fields.json - the same catalogue the backend uses to map every raw Nubra / Binance
+ *  Built from lib/fields.json - the same catalogue the backend uses to map every raw Nubra
  *  payload field (app/fields.py) - so the Columns panel lists every field the feeds deliver. Fields a
- *  feed adds later reach the chain leg as nubra_* / binance_* and are picked up by `discoverColumns`
+ *  feed adds later reach the chain leg as nubra_* and are picked up by `discoverColumns`
  *  (group "Other") without code changes.
  *
  *  Each column: display label, type (price | quantity | percent | greek | time), formatter (Indian
@@ -101,7 +101,7 @@ const ACRONYMS = new Set(["iv", "oi", "ltp", "ltq", "pcp", "usd", "id", "ts", "p
 
 /** "nubra_new_field" -> "New Field (nubra)" */
 function labelOf(key: string): string {
-  const m = key.match(/^(nubra|binance)_(.+)$/);
+  const m = key.match(/^(nubra)_(.+)$/);
   const words = (m ? m[2] : key).split("_").filter(Boolean).map((w) => (ACRONYMS.has(w) ? w.toUpperCase() : w[0].toUpperCase() + w.slice(1)));
   return words.join(" ") + (m ? ` (${m[1]})` : "");
 }

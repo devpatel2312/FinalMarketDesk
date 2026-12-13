@@ -35,15 +35,6 @@ full_nearest_expiries = 2          # ... N nearest expiries get full levels
 max_instruments = 10000            # Nubra per-session depth limit
 on_overflow = "trim"               # trim (drop lowest-priority, alert) | refuse
 
-[crypto]
-symbols = ["BTCUSDT", "ETHUSDT", "BNBUSDT", "SOLUSDT"]
-option_underlyings = ["BTC", "ETH"]
-option_expiries = 3
-depth_levels = 20                  # (kept for compatibility; Binance depth is the full order book now)
-live_depth_levels = 0              # 0 = the whole Binance order book on the depth screen
-record_depth_levels = 1000         # levels per side written to storage
-record_depth_every_ms = 1000       # at most one recorded Binance book per instrument per second
-
 [pipeline]
 buffer_mb = 512
 flush_seconds = 2.0

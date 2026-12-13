@@ -25,7 +25,6 @@ class _M(BaseModel):
 
 class Sources(_M):
     india: Literal["nubra", "replay"] = "nubra"
-    crypto: Literal["binance", "replay"] = "binance"
     replay_date: date | None = None
 
 
@@ -33,7 +32,7 @@ class Underlyings(_M):
     favourites: list[str]
     stock_exchange: Literal["NSE", "BSE"] = "NSE"
     always_on: list[str] = []
-    include_segments: dict[Literal["india", "crypto"], list[str]]
+    include_segments: dict[Literal["india"], list[str]]
 
 
 class Weights(_M):
@@ -80,8 +79,8 @@ class ImpliedPrice(_M):
 
 
 class Pricing(_M):
-    model: dict[Literal["india", "crypto"], Literal["black76", "bsm"]]
-    r: dict[Literal["india", "crypto"], float]
+    model: dict[Literal["india"], Literal["black76", "bsm"]]
+    r: dict[Literal["india"], float]
     time_basis: Literal["calendar", "trading"] = "calendar"
     trading_days_per_year: int = 252
     expiry_close: dict[str, str]
@@ -125,7 +124,7 @@ class OrderFlow(_M):
 
 class ProfileCfg(_M):
     margin_source: Literal["estimate", "api"] = "estimate"
-    margin_pct: dict[Literal["india", "crypto"], float]
+    margin_pct: dict[Literal["india"], float]
     margin_refresh_min: int = Field(15, ge=1)
     absorption_ratio: float = Field(2.0, gt=1)
     absorption_min_move: dict[str, float]
@@ -147,8 +146,6 @@ class HistoricalApprox(_M):
     approx_strikes: int = Field(10, ge=1)
     max_days_back: int = Field(20, ge=1)
     requests_per_min: int = Field(30, ge=1, le=60)
-    crypto_requests_per_min: int = Field(120, ge=1, le=300)   # Binance option klines (weight 1 each, 400/min IP budget)
-    crypto_max_days_back: int = Field(30, ge=1)
 
 
 class NubraLimits(_M):
@@ -163,17 +160,6 @@ class NubraLimits(_M):
     history_requests_per_min: int = Field(60, ge=1)
 
 
-class BinanceLimits(_M):
-    rest_weight_per_min: int = 400
-    rest_weight_soft_cap: int = 300
-    depth_strikes: int = Field(20, ge=1)
-    max_streams_per_connection: int = Field(200, ge=1, le=1024)
-    reconnect_before_hours: float = Field(23, gt=0, lt=24)
-    recentre_every_s: float = Field(30, gt=0)
-    ticker_cache_s: float = Field(10, gt=0)
-    live_trades: bool = False      # @optionTrade executions -> live footprint / aggression (off: book + OI only)
-
-
 class Reconnect(_M):
     initial_s: float = 1
     max_s: float = 30
@@ -181,9 +167,8 @@ class Reconnect(_M):
 
 class Limits(_M):
     nubra: NubraLimits
-    binance: BinanceLimits
     reconnect: Reconnect
-    stale_after_s: dict[Literal["india_live", "crypto"], float]
+    stale_after_s: dict[Literal["india_live"], float]
 
 
 class Colors(_M):
@@ -234,9 +219,9 @@ class Settings(_M):
 class Event(_M):
     date: date
     name: str
-    market: Literal["india", "crypto", "all"]
+    market: Literal["india", "all"]
     underlyings: Literal["all"] | list[str] = "all"
-    segments: Literal["all"] | list[Literal["INDEX", "STOCK", "COMMODITY", "CRYPTO", "METAL"]] = "all"
+    segments: Literal["all"] | list[Literal["INDEX", "STOCK", "COMMODITY"]] = "all"
     bonus: float = Field(1.0, ge=0, le=1)
     verify: bool = True
     source: str = ""

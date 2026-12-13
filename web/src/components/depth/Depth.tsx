@@ -3,21 +3,18 @@ import { useEffect, useRef, useState } from "react";
 import { barWidths, cumulative, heatmapGrid, type Level, scale } from "../../lib/depth";
 import { compactIndian, indian } from "../../lib/format";
 
-const fmtP = (p: number, crypto: boolean) => (crypto ? p.toLocaleString("en-US", { maximumFractionDigits: 4 }) : indian(p, 2));
-const fmtQ = (q: number, crypto: boolean) => (crypto ? q.toLocaleString("en-US", { maximumFractionDigits: 4 }) : indian(q));
-export const fmtFunds = (v: number, crypto: boolean) => (crypto ? `USDT ${v.toLocaleString("en-US", { maximumFractionDigits: 2 })}` : `₹${indian(v)}`);
-export const fmtFundsCompact = (v: number, crypto: boolean) => (crypto
-  ? `${Intl.NumberFormat("en-US", { notation: "compact", maximumFractionDigits: 1 }).format(v)} USDT`
-  : `₹${compactIndian(v)}`);
+const fmtP = (p: number) => indian(p, 2);
+const fmtQ = (q: number) => indian(q);
+export const fmtFunds = (v: number) => `₹${indian(v)}`;
+export const fmtFundsCompact = (v: number) => `₹${compactIndian(v)}`;
 
 const LADDER_ROW = 41;
 
-/** Order book ladder. Only the rows in view are drawn, so a full Binance book (thousands of levels per
- *  side) scrolls as smoothly as a 20-level Nubra one. */
-export function Ladder({ bids, asks, crypto, levels, recorded }: { bids: Level[]; asks: Level[]; crypto: boolean; levels: number; recorded?: number | null }) {
+/** Order book ladder. Only the rows in view are drawn, so deep books scroll smoothly. */
+export function Ladder({ bids, asks, levels, recorded }: { bids: Level[]; asks: Level[]; levels: number; recorded?: number | null }) {
   const n = Math.max(bids.length, asks.length, 1);
   const w = barWidths(bids, asks, "notional");
-  const showOrders = !crypto;
+  const showOrders = true;
   const scrollRef = useRef<HTMLDivElement>(null);
   const virt = useVirtualizer({ count: n, getScrollElement: () => scrollRef.current, estimateSize: () => LADDER_ROW, overscan: 12 });
   return (
@@ -43,22 +40,22 @@ export function Ladder({ bids, asks, crypto, levels, recorded }: { bids: Level[]
                 <div className={`num relative grid ${showOrders ? "grid-cols-3" : "grid-cols-2"}`}>
                   {showOrders && <span className="text-muted">{b ? b[2] : ""}</span>}
                   <span className="flex flex-col items-end leading-tight">
-                    <span>{b ? fmtQ(b[1], crypto) : ""}</span>
-                    {b && <span className="text-[10px] font-medium text-muted" title={`Estimated notional: ${fmtFunds(b[0] * b[1], crypto)}`}>
-                      {fmtFundsCompact(b[0] * b[1], crypto)}
+                    <span>{b ? fmtQ(b[1]) : ""}</span>
+                    {b && <span className="text-[10px] font-medium text-muted" title={`Estimated notional: ${fmtFunds(b[0] * b[1])}`}>
+                      {fmtFundsCompact(b[0] * b[1])}
                     </span>}
                   </span>
-                  <span className="text-right font-semibold text-up">{b ? fmtP(b[0], crypto) : ""}</span>
+                  <span className="text-right font-semibold text-up">{b ? fmtP(b[0]) : ""}</span>
                 </div>
               </div>
               <div className="relative px-3 py-2">
                 {a && <div aria-hidden className="absolute inset-y-0 left-0 bg-down/15" style={{ width: `${w.asks[i] * 100}%` }} />}
                 <div className={`num relative grid ${showOrders ? "grid-cols-3" : "grid-cols-2"}`}>
-                  <span className="font-semibold text-down">{a ? fmtP(a[0], crypto) : ""}</span>
+                  <span className="font-semibold text-down">{a ? fmtP(a[0]) : ""}</span>
                   <span className="flex flex-col items-end leading-tight">
-                    <span>{a ? fmtQ(a[1], crypto) : ""}</span>
-                    {a && <span className="text-[10px] font-medium text-muted" title={`Estimated notional: ${fmtFunds(a[0] * a[1], crypto)}`}>
-                      {fmtFundsCompact(a[0] * a[1], crypto)}
+                    <span>{a ? fmtQ(a[1]) : ""}</span>
+                    {a && <span className="text-[10px] font-medium text-muted" title={`Estimated notional: ${fmtFunds(a[0] * a[1])}`}>
+                      {fmtFundsCompact(a[0] * a[1])}
                     </span>}
                   </span>
                   {showOrders && <span className="text-right text-muted">{a ? a[2] : ""}</span>}
@@ -71,8 +68,8 @@ export function Ladder({ bids, asks, crypto, levels, recorded }: { bids: Level[]
       </div>
       <div className="border-t border-line px-3 py-2 text-[12px] text-muted" data-testid="depth-levels">
         Showing {levels.toLocaleString("en-US")} levels per side ({bids.length.toLocaleString("en-US")} bids, {asks.length.toLocaleString("en-US")} asks)
-        {crypto ? " · the full Binance order book" : " · every level Nubra sends for this contract"}
-        {recorded ? ` · recorded: top ${recorded.toLocaleString("en-US")}${crypto ? " per side, once per second" : ""}` : ""}
+        {" · every level Nubra sends for this contract"}
+        {recorded ? ` · recorded: top ${recorded.toLocaleString("en-US")}` : ""}
       </div>
     </div>
   );
@@ -103,7 +100,7 @@ function useCanvas(draw: (ctx: CanvasRenderingContext2D, w: number, h: number) =
 
 const cssVar = (v: string) => getComputedStyle(document.documentElement).getPropertyValue(v).trim();
 
-export function DepthArea({ bids, asks, crypto }: { bids: Level[]; asks: Level[]; crypto: boolean }) {
+export function DepthArea({ bids, asks }: { bids: Level[]; asks: Level[] }) {
   const [hover, setHover] = useState<{ x: number; y: number; price: number; bidQty: number; askQty: number; bidFunds: number; askFunds: number } | null>(null);
   const pad = { l: 82, r: 18, t: 28, b: 48 };
   const ref = useCanvas((ctx, w, h) => {
@@ -124,7 +121,7 @@ export function DepthArea({ bids, asks, crypto }: { bids: Level[]; asks: Level[]
       ctx.beginPath(); ctx.moveTo(pad.l, y); ctx.lineTo(w - pad.r, y);
       ctx.strokeStyle = line; ctx.globalAlpha = i === 0 ? 0.75 : 0.45; ctx.lineWidth = 1; ctx.stroke();
       ctx.globalAlpha = 1; ctx.fillStyle = muted; ctx.textAlign = "right";
-      ctx.fillText(fmtFundsCompact(q, crypto), pad.l - 9, y);
+      ctx.fillText(fmtFundsCompact(q), pad.l - 9, y);
     }
     // Fewer price labels on narrow screens to prevent overlap.
     const xTickCount = w < 520 ? 2 : 4;
@@ -133,7 +130,7 @@ export function DepthArea({ bids, asks, crypto }: { bids: Level[]; asks: Level[]
       ctx.beginPath(); ctx.moveTo(x, pad.t); ctx.lineTo(x, h - pad.b);
       ctx.strokeStyle = line; ctx.globalAlpha = 0.28; ctx.stroke(); ctx.globalAlpha = 1;
       ctx.fillStyle = muted; ctx.textAlign = i === 0 ? "left" : i === xTickCount ? "right" : "center";
-      ctx.fillText(fmtP(p, crypto), x, h - pad.b + 15);
+      ctx.fillText(fmtP(p), x, h - pad.b + 15);
     }
     ctx.fillStyle = muted; ctx.textAlign = "left";
     ctx.fillText("Cumulative estimated value", pad.l, 12);
@@ -169,7 +166,7 @@ export function DepthArea({ bids, asks, crypto }: { bids: Level[]; asks: Level[]
       ctx.save(); ctx.setLineDash([3, 3]); ctx.beginPath(); ctx.moveTo(x, pad.t); ctx.lineTo(x, h - pad.b);
       ctx.strokeStyle = muted; ctx.globalAlpha = 0.9; ctx.stroke(); ctx.restore();
     }
-  }, [bids, asks, crypto, hover]);
+  }, [bids, asks, hover]);
 
   function onPointerMove(e: React.PointerEvent<HTMLCanvasElement>) {
     const canvas = e.currentTarget;
@@ -202,16 +199,16 @@ export function DepthArea({ bids, asks, crypto }: { bids: Level[]; asks: Level[]
         className="h-[320px] w-full md:h-[420px]" role="img" aria-label="Cumulative bid and ask depth by price" />
       {hover && <div className="pointer-events-none absolute z-10 rounded-lg border border-line bg-surface/95 px-3 py-2 text-[12px] shadow-lg"
         style={{ left: Math.min(width - 180, Math.max(8, hover.x + 12)), top: 24 + Math.max(36, hover.y - 58) }}>
-        <div className="num mb-1 font-semibold">Price {fmtP(hover.price, crypto)}</div>
-        <div className="num text-up">Bid value {fmtFunds(hover.bidFunds, crypto)}</div>
-        <div className="num text-down">Ask value {fmtFunds(hover.askFunds, crypto)}</div>
-        <div className="num mt-1 text-muted">Bid qty {fmtQ(hover.bidQty, crypto)} · Ask qty {fmtQ(hover.askQty, crypto)}</div>
+        <div className="num mb-1 font-semibold">Price {fmtP(hover.price)}</div>
+        <div className="num text-up">Bid value {fmtFunds(hover.bidFunds)}</div>
+        <div className="num text-down">Ask value {fmtFunds(hover.askFunds)}</div>
+        <div className="num mt-1 text-muted">Bid qty {fmtQ(hover.bidQty)} · Ask qty {fmtQ(hover.askQty)}</div>
       </div>}
     </div>
   );
 }
 
-export function Heatmap({ snaps, crypto }: { snaps: { ts: number; bids: Level[]; asks: Level[]; ltp?: number | null }[]; crypto: boolean }) {
+export function Heatmap({ snaps }: { snaps: { ts: number; bids: Level[]; asks: Level[]; ltp?: number | null }[] }) {
   const ref = useCanvas((ctx, w, h) => {
     const rows = 60;
     const g = heatmapGrid(snaps, rows, "notional");
@@ -235,8 +232,8 @@ export function Heatmap({ snaps, crypto }: { snaps: { ts: number; bids: Level[];
     });
     ctx.strokeStyle = "#F59E0B"; ctx.lineWidth = 1.5; ctx.stroke();
     ctx.fillStyle = cssVar("--muted"); ctx.font = "11px JetBrains Mono, monospace"; ctx.textAlign = "left";
-    ctx.fillText(fmtP(g.hi, crypto), w - pad.r + 4, pad.t + 10);
-    ctx.fillText(fmtP(g.lo, crypto), w - pad.r + 4, h - pad.b);
+    ctx.fillText(fmtP(g.hi), w - pad.r + 4, pad.t + 10);
+    ctx.fillText(fmtP(g.lo), w - pad.r + 4, h - pad.b);
     ctx.fillText("-10 min", pad.l, h - 5);
     ctx.textAlign = "right"; ctx.fillText("now", w - pad.r, h - 5);
   }, [snaps]);

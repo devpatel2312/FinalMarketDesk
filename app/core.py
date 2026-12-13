@@ -35,7 +35,7 @@ class Recorder:
         self.mock = None
         if s.use_mock:
             from .feeds.mock import MockMarket
-            self.mock = MockMarket({**s.c("india", default={}), **s.c("crypto", default={})})
+            self.mock = MockMarket(s.c("india", default={}))
         self.store = store or self._make_store()
         self.wal = Wal(s.data_dir / "wal", self.env)
         mb = int(s.c("pipeline", "buffer_mb", default=512))
@@ -47,7 +47,7 @@ class Recorder:
         self.gate = RecorderGate(self.schedules, on_window_end=self._window_end, calendar=not s.use_mock)
         open_t, close_t = (dtime(0, 0), dtime(23, 59, 59)) if s.use_mock else (s.session_open, s.session_close)
         self.anchors = AnchorBook(self.env, open_t, close_t)
-        self.master = InstrumentMaster(s, self._load_master, extra=lambda: self.crypto_instruments)
+        self.master = InstrumentMaster(s, self._load_master)
         self.live = LiveState(self.master, self.anchors, depth_policy=self._depth_policy)
         self.depth_cap = int(s.c("depth", "max_levels", default=20))      # raised by the startup probe
         from .sr_manager import SRManager
@@ -60,7 +60,6 @@ class Recorder:
         self.started_at = int(time.time() * 1000)
         self._fired: set[tuple[str, date]] = set()
         self._tasks: list[asyncio.Task] = []
-        self.crypto_instruments = []
         self._master_retry = time.time()
         self._refdata_prev: tuple[str, str, list] | None = None       # (fetched on, list date, rows)
         self.errors: dict[str, str] = {}
@@ -112,7 +111,7 @@ class Recorder:
                 rows = older
                 self.master.provisional = (f"Nubra has not published today's contract list yet; using the list of {day} "
                                            "(contracts listed today are missing until it appears). Checking every 10 minutes.")
-        return from_nubra_rows(rows, idx)          # crypto is merged by the master (never cached)
+        return from_nubra_rows(rows, idx)
 
     def _refdata_previous(self, sdk, exchanges: list[str]) -> tuple[str, list[dict]]:
         """The most recent non-empty Nubra refdata list from the last 7 days (kept in memory: one download)."""
@@ -159,13 +158,10 @@ class Recorder:
         if n:
             log.info("replayed %d WAL segments", n)
         if not self.s.use_mock:
-            # Serve immediately with crypto; Nubra (login can take minutes when its API is slow)
-            # comes up in the background and is merged in when ready.
+            # Serve immediately; Nubra (login can take minutes when its API is slow) comes up in the
+            # background and is merged in when ready.
             from .auth import NubraSession
             self.session = NubraSession(self.s, self.alerter)
-            await self._load_crypto()
-            self.master.set(list(self.crypto_instruments))
-            await self.rebuild_universe(reason="startup (crypto; Nubra pending)")
             self._tasks.append(asyncio.create_task(self._nubra_boot(), name="nubra-boot"))
         else:
             await asyncio.to_thread(self.master.load)
@@ -202,31 +198,10 @@ class Recorder:
                 await asyncio.sleep(delay)
                 delay = min(delay * 2, 600)
 
-    async def _load_crypto(self) -> None:
-        import httpx
-        from .feeds.binance import RegionBlocked, check_access, load_instruments
-        c = self.s.c("crypto", default={})
-        try:
-            async with httpx.AsyncClient(timeout=10) as client:
-                await check_access(client)
-                self.crypto_instruments = await load_instruments(client, c.get("symbols", []),
-                                                                 c.get("option_underlyings", []),
-                                                                 int(c.get("option_expiries", 3)))
-        except RegionBlocked as e:
-            self.errors["binance"] = str(e)
-            self.alerter.alert("binance-blocked", str(e))
-        except Exception as e:
-            self.errors["binance"] = f"Binance unavailable: {type(e).__name__}: {e}"[:300]
-
     def _depth_policy(self, iid: str) -> tuple[int, int, int]:
-        """(live levels, recorded levels, record every ms) - 0 levels = every level.
-        Binance: the whole local book live; the top N recorded at most once per interval (the full
-        book changes every 100 ms and can hold thousands of levels). Nubra: its full depth, every change."""
+        """(live levels, recorded levels, record every ms) - 0 levels = every level. Nubra: its full depth,
+        every change."""
         inst = self.master.get(iid)
-        if inst is not None and inst.exchange == "BINANCE" and inst.kind != "option":
-            c = self.s.c("crypto", default={})
-            return (int(c.get("live_depth_levels", 0)), int(c.get("record_depth_levels", 1000)),
-                    int(c.get("record_depth_every_ms", 1000)))
         n = (inst.depth_levels if inst is not None else 0) or self.depth_cap
         return n, n, 0
 
@@ -257,21 +232,20 @@ class Recorder:
         except Exception as e:
             log.warning("Nubra depth probe failed (keeping %d levels): %s", self.depth_cap, str(e)[:200])
 
-    def futures_symbols(self) -> tuple[list[str], list[str], list[str]]:
-        """(indices, stocks, crypto bases) whose futures are tracked."""
+    def futures_symbols(self) -> tuple[list[str], list[str]]:
+        """(indices, stocks) whose futures are tracked."""
         ind = list(self.s.c("india", "indices", default=[]))
         stocks = sorted(set(self.s.c("india", "nifty50", default=[])) | set(self.s.c("india", "banknifty", default=[])))
-        crypto = [x.removesuffix("USDT") for x in self.s.c("crypto", "symbols", default=[])]
-        return ind, stocks, crypto
+        return ind, stocks
 
     def _log_futures(self, u: Universe) -> None:
-        """Log the futures instrument keys resolved for every index / crypto pair (and a stock summary),
+        """Log the futures instrument keys resolved for every index (and a stock summary),
         flagging any that are missing from the subscription universe or have no Nubra ref id."""
         from .futures import resolved_keys
         today = datetime.now(IST).date()
         n = int(self.s.c("india", "futures_expiries", default=3))
         subs = {i.instrument_id for i in u.instruments}
-        ind, stocks, crypto = self.futures_symbols()
+        ind, stocks = self.futures_symbols()
         items = list(self.master.items.values())
 
         def desc(i):
@@ -279,9 +253,9 @@ class Recorder:
             ref = f" ref={i.ref_id}" if i.ref_id is not None else ""
             return f"{i.instrument_id}{ref}" + (f" [{', '.join(flags)}]" if flags else "")
 
-        for sym, futs in resolved_keys(items, ind + crypto, today, n).items():
+        for sym, futs in resolved_keys(items, ind, today, n).items():
             if not futs:
-                if self.master.get(f"BINANCE:SPOT:{sym}USDT") or any(i.underlying == sym for i in items if i.kind == "index"):
+                if any(i.underlying == sym for i in items if i.kind == "index"):
                     log.warning("futures %s: none found in the instrument master", sym)
                 continue
             log.info("futures %s: %s", sym, "; ".join(desc(i) for i in futs))
@@ -301,8 +275,6 @@ class Recorder:
         spot = {k: v for k, v in spot.items() if v}
         india = build_india(list(self.master.items.values()), self.s.c("india", default={}), now, spot,
                             {**self.s.c("depth", default={}), "max_levels": self.depth_cap})
-        crypto = [i for i in self.master.items.values() if i.exchange == "BINANCE"]
-        india.instruments += crypto
         for w in india.warnings:
             log.warning("universe: %s", w)
         self.universe = india
@@ -328,10 +300,6 @@ class Recorder:
             except Exception as e:
                 self.errors["nubra_feed"] = f"{type(e).__name__}: {e}"[:300]
                 self.alerter.alert("nubra-feed", f"Nubra feed failed to start: {e}")
-        if crypto and "binance" not in self.feeds and "binance" not in self.errors:
-            from .feeds.binance import BinanceFeed
-            bf = self.feeds["binance"] = BinanceFeed(self.env, self.on_event, self.s.c("crypto", default={}), self.alerter)
-            await bf.start(crypto)
 
     def _rest_snapshot(self) -> list[Event]:
         """Last traded prices + full index option chains from Nubra REST. Used while the market is
@@ -562,7 +530,7 @@ class Recorder:
         try:
             await self.pipeline.flush()
             day = now.date().isoformat()
-            source = {"nubra_india": "nubra", "binance_crypto": "binance"}.get(sched.group, "nubra")
+            source = "nubra"
             stored = await self.store.count_day(self.env, day, source)
             expected = self.pipeline.day_counts.get((day, source), 0)
             complete = stored >= expected and self.pipeline.stats["insert_errors"] == 0

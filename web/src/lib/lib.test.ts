@@ -82,9 +82,8 @@ describe("live tick into candle merge", () => {
     mergeCandle(cs, { t: T0, o: 10.5, h: 13, l: 10, c: 12, v: 9 });
     expect(cs[0]).toMatchObject({ o: 10, h: 13, l: 9, c: 12, v: 9 });
   });
-  it("daily buckets start at IST midnight for India, UTC for crypto", () => {
+  it("daily buckets start at IST midnight", () => {
     expect((bucketStart(T0, "1d") + IST_OFFSET_MS) % 86_400_000).toBe(0);
-    expect(bucketStart(T0, "1d", 0) % 86_400_000).toBe(0);
   });
   it("caps at 5,000 candles when prepending older pages", () => {
     const cur = Array.from({ length: 4000 }, (_, i) => ({ t: 10_000 + i, o: 1, h: 1, l: 1, c: 1 }));

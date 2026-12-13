@@ -10,7 +10,6 @@ Per event (cheap, in arrival order), each option is compared with ITS OWN previo
     rule on the option's LTP, then index direction as a tie-breaker, else 50/50 split (aggressor.classify).
     Shrinking levels are consumed up to the executed qty on the aggressed side, the rest is cancelled;
     dropped order counts on consumed levels become consumed orders.
-  * Binance trade: the exchange's taker side is the aggressor (BUY = ask traded, SELL = bid traded).
   * Chain updates: LTP (premium -> MTM), OI changes (-> opening / closing / transfer), chain-only trades.
   * Volume baselines are per source (depth / chain): a REST snapshot then a live book is never a trade.
 Everything is queued in arrival order and processed by flush() with one vectorised price/|delta| mapping,
@@ -105,7 +104,7 @@ class UnderlyingFlow:
         self.bucket: float | None = None
         self.ladder: Ladder | None = None
         self.pricings: list[ExpiryPricing] = []
-        tz = "UTC" if market == "crypto" else "Asia/Kolkata"
+        tz = "Asia/Kolkata"
         self.tz = ZoneInfo(tz)
         self.fp = FootprintStore(settings.orderflow.timeframes, settings.orderflow.imbalance_ratio,
                                  settings.orderflow.imbalance_min_dq, tz)
@@ -230,7 +229,7 @@ class UnderlyingFlow:
                     self.diag[f"rule_{res}"] += 1
                     executed[aggr] = q.volume - last
                     trade = self._queue_trade(q.ts_ms, q.key, price, q.volume - last, aggr, res, ip)
-        else:                                            # Binance: trades arrived on their own stream
+        else:                                            # feeds with their own trade stream
             executed = dict(self.pending_exec.pop(q.key, {}))
         if active and prev is not None and prev.source == q.source:
             for ch in book_changes(prev, q, executed, self.max_levels):
@@ -358,7 +357,7 @@ class UnderlyingFlow:
         return Fs - basis, np.abs(dl)
 
     def _margin(self, inst: Instrument, index: float | None) -> tuple[float, bool]:
-        """(margin per lot in Rs/USDT, estimated?). Crypto: exchangeInfo initialMargin x index x unit."""
+        """(margin per lot in Rs, estimated?)."""
         lot = inst.lot_size or 1.0
         if index is None:
             return 0.0, True

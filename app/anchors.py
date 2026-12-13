@@ -96,7 +96,7 @@ class AnchorBook:
 
     def on_update(self, iid: str, ts: int, state: dict, source: str = "nubra") -> None:
         """Called with the merged state after every update of an instrument."""
-        if self.trade_date is None or (self.india_only and source == "binance"):
+        if self.trade_date is None:
             return
         d = self.trade_date
         open_ms, close_ms = _ms(d, self.open_t), _ms(d, self.close_t)

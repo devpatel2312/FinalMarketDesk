@@ -32,7 +32,7 @@ export function cumulative(bids: Level[], asks: Level[], basis: "quantity" | "no
 
 /** Bar width (0..1) for a ladder row relative to the largest level on either side. */
 export function barWidths(bids: Level[], asks: Level[], basis: "quantity" | "notional" = "quantity"): { bids: number[]; asks: number[] } {
-  // a loop, not Math.max(...): a full Binance book has thousands of levels; crypto sizes are often < 1
+  // a loop, not Math.max(...): deep books can hold thousands of levels
   let m = 0;
   const amount = ([p, q]: Level) => basis === "notional" ? p * q : q;
   for (const x of bids) if (amount(x) > m) m = amount(x);
