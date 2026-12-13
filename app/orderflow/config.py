@@ -147,11 +147,10 @@ class HistoricalApprox(_M):
 class NubraLimits(_M):
     depth_levels: int = Field(20, ge=1, le=20)
     max_depth_instruments: int = 10000
-    depth_budget_share: float = Field(0.2, gt=0, le=1)
-    event_queue_max: int = Field(10000, ge=1000)
+    depth_budget_share: float = Field(0.5, gt=0, le=1)
     subscribe_batch: int = Field(500, ge=1)
     rest_requests_per_sec: float = Field(4, gt=0)
-    closed_snapshot_strikes: int = Field(10, ge=1)
+    closed_snapshot_strikes: int = Field(25, ge=1)
     recentre_every_s: float = Field(60, gt=0)
     switch_timeout_s: float = Field(10, gt=0)
     history_requests_per_min: int = Field(60, ge=1)

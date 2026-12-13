@@ -72,7 +72,7 @@ class NubraSource(MarketDataSource):
     venue = Venue.NUBRA
     market = "india"
 
-    def __init__(self, settings: Settings, session=None, data_dir: Path | None = None, queue_max: int = 10_000,
+    def __init__(self, settings: Settings, session=None, data_dir: Path | None = None, queue_max: int = 200_000,
                  history_limiter=None):
         self.s = settings
         self._session = session

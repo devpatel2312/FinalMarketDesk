@@ -140,7 +140,7 @@ class OrderFlowService:
             from .sources.nubra import NubraSource
             shared = getattr(self.rec, "history_limiter", None)                  # the app's 60/min history limiter
             rt.source = NubraSource(self.s, session=await self._session(), data_dir=self.app_data_dir,
-                                    queue_max=self.s.limits.nubra.event_queue_max, history_limiter=shared)
+                                    history_limiter=shared)
             await rt.source.start()
             rt.router = FlowRouter(self.s, rt.source.market, rt.source.store)
             es = self.s.expiry_selection
