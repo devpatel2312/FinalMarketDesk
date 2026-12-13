@@ -297,3 +297,6 @@ def create_app(s: settings_mod.Settings | None = None) -> FastAPI:
         return PlainTextResponse("Web app not built. Run: cd web && npm install && npm run build", status_code=503)
 
     return app
+
+
+app = create_app()
