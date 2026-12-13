@@ -1,9 +1,7 @@
 import { describe, expect, it } from "vitest";
-import { isPlaceholder } from "./analytics";
 import { findLevel, levelRange } from "./levels";
 import { bucketStart, type Candle, IST_OFFSET_MS, MAX_CANDLES, mergeCandle, mergeTick, prepend, rsi, sma, vwap } from "./candles";
 import { applyChainDiff } from "./chainDiff";
-import { frameChain, maxPain, valueAt } from "./chainCalc";
 import { barWidths, cumulative, depthStats, heatmapGrid, type Level, scale } from "./depth";
 import { compactIndian, indian, pct } from "./format";
 import { clampThreshold, columnStats, mark, percentOfMax } from "./highlight";
@@ -125,7 +123,7 @@ describe("depth chart math", () => {
   });
 });
 
-describe("chain diff + history frames", () => {
+describe("chain diff", () => {
   const leg = (oi: number) => ({ id: "x", ltp: 1, oi, chg_from_open: { iv: 0 } } as any);
   const chain: any = { rows: [{ strike: 100, ce: leg(10), pe: leg(20) }, { strike: 110, ce: leg(5), pe: null }], totals: {}, analytics: {} };
   it("applies changed cells only and reports direction", () => {
@@ -135,31 +133,8 @@ describe("chain diff + history frames", () => {
     expect(c.rows[1]).toBe(chain.rows[1]);                 // untouched rows keep identity
     expect(changed.get("100|ce|oi")).toBe(1); expect((c as any).spot).toBe(101);
   });
-  it("valueAt forward-fills", () => {
-    const s = { t: [10, 20], ltp: [1, 2] };
-    expect(valueAt(s, 5)).toBeNull(); expect(valueAt(s, 15)).toEqual({ ltp: 1 }); expect(valueAt(s, 99)).toEqual({ ltp: 2 });
-  });
-  it("max pain matches the server implementation", () => {
-    const rows: any = [{ strike: 100, ce: { oi: 50 }, pe: { oi: 300 } }, { strike: 110, ce: { oi: 200 }, pe: { oi: 100 } },
-      { strike: 120, ce: { oi: 400 }, pe: { oi: 10 } }];
-    expect(maxPain(rows)).toBe(110);
-  });
-  it("builds a frame with anchor changes", () => {
-    const h = { symbol: "NIFTY", expiry: "2026-12-01", spot: { t: [0], ltp: [105] },
-      contracts: [{ id: "c", strike: 100, type: "CE", lot: 75 }],
-      series: { c: { t: [0], ltp: [8], oi: [120], iv: [12] } }, anchors: { c: { day_open: { ltp: 6, oi: 100, iv: 11 }, prev_close: { ltp: 5, oi: 90 } } } };
-    const f = frameChain(h, 1);
-    const ce = f.rows[0].ce!;
-    expect(ce.chg_from_open!.ltp).toBe(2); expect(ce.oi_chg).toBe(30); expect(ce.intrinsic).toBe(5); expect(ce.time_value).toBe(3);
-    expect(f.atm).toBe(100); expect(f.lot_size).toBe(75);
-  });
 });
 
-describe("analytics formatter", () => {
-  it("renders stubs neutrally", () => {
-    expect(isPlaceholder("NIFTY - scenario formula to supply")).toBe(true);
-  });
-});
 
 describe("support / resistance levels", () => {
   // strikes 25400..26100 step 100, ATM 25700

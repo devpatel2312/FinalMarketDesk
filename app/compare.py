@@ -6,7 +6,7 @@ Sources and their documented limits (also served by GET /api/compare/limits):
     intervals  1s 1m 2m 3m 5m 15m 30m 1h 1d 1w 1mth
     history    intraday (< 1d): about the last 3 months; 1d and above: up to 10 years (stocks / indices);
                1s: a recent short window only. Expired options: last 3 months. Expired futures: not documented.
-    rate       60 requests / minute (shared with the gap backfill through one limiter); up to 5 symbols / request
+    rate       60 requests / minute (one limiter shared with the order-flow chart); up to 5 symbols / request
     units      dates in UTC; timestamps in ns; prices in paise; volume is cumulative (differenced here)
 
 Timeframes the compare chart offers are in COMPARE_TF. When a source lacks one natively it is built
@@ -22,15 +22,15 @@ import asyncio
 import logging
 import time
 from collections import OrderedDict
-from datetime import date, datetime, time as dtime, timedelta, timezone
+from datetime import date, datetime, time as dtime
 
 
 
-from .backfill import RateLimiter, _iso
-from .candles import IST_OFFSET_MS
+from .ratelimit import RateLimiter, iso_utc as _iso
 from .settings import IST
 
 log = logging.getLogger("compare")
+IST_OFFSET_MS = 19_800_000
 
 COMPARE_TF: dict[str, int] = {"1m": 60, "2m": 120, "3m": 180, "5m": 300, "15m": 900, "30m": 1800,
                               "1h": 3600, "1d": 86400, "1w": 604800}
@@ -165,13 +165,8 @@ class CompareService:
         self.rec = rec
         self.cache = LRU(256)
         self._nubra_lock = asyncio.Lock()
-        self._own_rl = RateLimiter(60, 60)
+        self.nubra_rl: RateLimiter = getattr(rec, "history_limiter", None) or RateLimiter(60, 60)
         self.nubra_calls = 0
-
-    @property
-    def nubra_rl(self) -> RateLimiter:
-        bf = getattr(self.rec, "backfill", None)
-        return bf.nubra_rl if bf is not None else self._own_rl          # one quota for backfill + compare
 
     def status(self) -> dict:
         return {"cache_entries": len(self.cache.d), "cache_hits": self.cache.hits, "cache_misses": self.cache.misses,
@@ -202,28 +197,16 @@ class CompareService:
         if hit is not None:
             return {**hit, "cached": True}
         notes: list[str] = []
-        if self.rec.mock is not None:
-            rows, native = self._mock(iid, tf, frm, to, off), tf
-        else:
-            rows, native = await self._nubra(inst, tf, frm, to, off, notes)
+        rows, native = await self._nubra(inst, tf, frm, to, off, notes)
         if native != tf:
             notes.append(f"{tf} is not a native {inst.source} interval: built from {native} candles")
-        body = {"instrument": iid, "tf": tf, "source": "mock" if self.rec.mock is not None else inst.source,
+        body = {"instrument": iid, "tf": tf, "source": inst.source,
                 "native_tf": native, "from": frm, "to": to, "more_older": more_older or bool(rows and rows[0]["t"] > frm + step),
                 "candles": rows, "rolls": [], "notes": notes}
         self.cache.put(key, body, 30 if to > now - 2 * step else 1800)
         return body
 
     # ---------------------------------------------------------------- sources
-    def _mock(self, iid: str, tf: str, frm: int, to: int, off: int) -> list[dict]:
-        from .candles import TIMEFRAMES
-        m = self.rec.mock
-        if tf in TIMEFRAMES:
-            return [{k: r[k] for k in ("t", "o", "h", "l", "c", "v")} for r in m.candles(iid, tf, frm, to, MAX_BARS)]
-        base = "1m" if COMPARE_TF[tf] < 86400 else "1d"
-        rows = m.candles(iid, base, frm, to, MAX_BARS * (COMPARE_TF[tf] // COMPARE_TF[base]))
-        return resample([{k: r[k] for k in ("t", "o", "h", "l", "c", "v")} for r in rows], tf, off)
-
     async def _nubra(self, inst, tf, frm, to, off, notes) -> tuple[list[dict], str]:
         sess = self.rec.session
         if sess is None or sess.sdk is None:

@@ -35,12 +35,6 @@ export interface Stats {
 export interface Status {
   type: "status"; state: string; snapshot_ts: number | null; connected?: boolean; feed_last_ms?: number | null;
   latency_ms?: number | null; msg_rate?: number; subscriptions?: number; errors?: string[]; mode?: string;
-  replay?: ReplayInfo; position_ms?: number;
-}
-
-export interface ReplayInfo {
-  date: string; market: string; speed: number; paused: boolean; position_ms: number | null;
-  first_ms: number | null; last_ms: number | null; done: boolean; emitted: number;
 }
 
 export interface ExpiryScore {

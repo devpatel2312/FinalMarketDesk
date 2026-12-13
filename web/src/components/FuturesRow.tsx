@@ -17,15 +17,15 @@ export function FuturesRow({ symbol, grouping }: { symbol: string; grouping: Gro
     <div className="-mx-3 mb-3 overflow-x-auto px-3 pb-1 md:mx-0 md:px-0 [scrollbar-width:thin]" data-testid="futures-row"
       role="region" aria-label={`${symbol} futures`}>
       <div className="flex w-max gap-2" role="list">
-        {/* the reference the difference is measured against */}
-        <div role="listitem" className="raised flex w-[150px] shrink-0 flex-col justify-center gap-0.5 px-3 py-2" data-testid="futures-spot"
+        {/* the reference the difference is measured against (MCX commodities have no index) */}
+        {d?.spot !== null && <div role="listitem" className="raised flex w-[150px] shrink-0 flex-col justify-center gap-0.5 px-3 py-2" data-testid="futures-spot"
           title={d?.spot?.price == null ? reasonText(d?.spot?.missing) : `Index ${d?.spot?.id}`}>
           <span className="text-[11.5px] font-bold uppercase tracking-wide text-muted">{symbol} index</span>
           <b className="num text-[15px]">{d?.spot?.price == null ? "--" : fmtNum(d.spot.price, decimals, grouping)}</b>
           <span className={`num text-[11.5px] ${d?.spot?.change == null ? "text-muted" : d.spot.change >= 0 ? "text-up" : "text-down"}`}>
             {d?.spot?.change == null ? "--" : `${signed(d.spot.change, decimals, grouping)} (${signedPct(d.spot.change_pct)})`}
           </span>
-        </div>
+        </div>}
 
         {q.isLoading && Array.from({ length: 3 }, (_, i) => <div key={i} className="skeleton h-[74px] w-[214px] shrink-0" />)}
         {q.isError && !d && (

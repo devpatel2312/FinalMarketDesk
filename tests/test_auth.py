@@ -162,10 +162,6 @@ def test_env_validation_messages(kw, msg):
         validate(s)
 
 
-def test_mock_mode_needs_no_credentials():
-    validate(Settings(use_mock=True))
-
-
 def test_relogin_cooldown_prevents_login_storm(tmp_path, monkeypatch):
     calls = []
     sess = NubraSession(_settings(tmp_path, monkeypatch), sdk_module=_module(0, calls), sleep=lambda s: None)

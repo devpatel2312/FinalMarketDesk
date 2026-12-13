@@ -1,6 +1,5 @@
 """Support/resistance engine - windows, guards, challengers, confusion, baseline/restore, samples.
 State transitions (docs/SR_SPEC.md section 2) are tested in test_sr_states.py."""
-import pytest
 
 from app.sr_engine import FLAG_RECONSTRUCTED, SRConfig, SREngine, confusion_tier, pick_candidate, window
 

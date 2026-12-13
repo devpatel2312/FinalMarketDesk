@@ -1,9 +1,10 @@
 import { useQuery } from "@tanstack/react-query";
 import { Search } from "lucide-react";
-import { useMemo } from "react";
-import { Link } from "react-router-dom";
+import { useMemo, useState } from "react";
+import { Link, useNavigate } from "react-router-dom";
 import { APPS } from "../components/Shell";
-import { Dot, Sparkline } from "../components/ui";
+import { StateChip } from "../components/sr/LevelCard";
+import { Dot, Segmented, Sparkline } from "../components/ui";
 import { api, useConfig, useMarket, useStatus } from "../lib/api";
 import { duration, indian, pct } from "../lib/format";
 import type { Quote } from "../lib/types";
@@ -13,7 +14,7 @@ function useSpark(id: string | null) {
     queryKey: ["spark", id], enabled: !!id, refetchInterval: 60_000, staleTime: 30_000,
     queryFn: async () => {
       const to = Date.now();
-      const j = await api(`/api/candles?instrument=${encodeURIComponent(id!)}&tf=5m&from=${to - 7 * 3600_000}&to=${to}`);
+      const j = await api(`/api/compare/candles?instrument=${encodeURIComponent(id!)}&tf=5m&from=${to - 3 * 86_400_000}&to=${to}`);
       return (j.c as number[]).slice(-80);
     },
   });
@@ -36,6 +37,54 @@ function QuoteCard({ q, i }: { q: Quote; i: number }) {
   );
 }
 
+interface OverviewRow {
+  symbol: string; segment: "INDEX" | "STOCK" | "MCX"; id: string | null; ltp: number | null; chg_pct: number | null;
+  expiry: string | null; resistance: { strike: number; state: string } | null; support: { strike: number; state: string } | null;
+}
+
+/** Every underlying with live support / resistance detection: price, change and both levels with their state. */
+function LiveDetection() {
+  const nav = useNavigate();
+  const [seg, setSeg] = useState<"ALL" | "INDEX" | "STOCK" | "MCX">("ALL");
+  const [q, setQ] = useState("");
+  const data = useQuery({ queryKey: ["overview"], queryFn: () => api<{ rows: OverviewRow[] }>("/api/overview"), refetchInterval: 5_000 });
+  const rows = (data.data?.rows ?? []).filter((r) => (seg === "ALL" || r.segment === seg) && r.symbol.includes(q.trim().toUpperCase()));
+  const level = (l: OverviewRow["support"]) => l?.strike != null
+    ? <span className="inline-flex items-center gap-2"><b className="num">{indian(l.strike, 0)}</b>{l.state && <StateChip code={l.state} />}</span>
+    : <span className="text-muted">—</span>;
+  return (
+    <section aria-label="Live support and resistance" className="panel rise mb-8 p-4" style={{ animationDelay: "160ms" }}>
+      <div className="mb-3 flex flex-wrap items-center gap-3">
+        <h2 className="mr-auto text-[16px] font-semibold">Live support / resistance <span className="text-[13px] font-normal text-muted">· {data.data?.rows.length ?? 0} underlyings, nearest expiry</span></h2>
+        <input className="field h-[34px] w-[160px] uppercase" placeholder="Search" value={q} onChange={(e) => setQ(e.target.value)} aria-label="Search symbol" />
+        <Segmented label="Segment" value={seg} onChange={setSeg}
+          options={[{ value: "ALL", label: "All" }, { value: "INDEX", label: "Indices" }, { value: "STOCK", label: "Stocks" }, { value: "MCX", label: "MCX" }]} />
+      </div>
+      <div className="max-h-[560px] overflow-auto">
+        <table className="w-full text-[14px]">
+          <thead className="sticky top-0 bg-surface text-left text-[12.5px] text-muted">
+            <tr><th className="py-2 pr-3">Symbol</th><th className="pr-3 text-right">LTP</th><th className="pr-3 text-right">Chg %</th>
+              <th className="pr-3">Resistance</th><th className="pr-3">Support</th><th className="pr-3">Expiry</th></tr>
+          </thead>
+          <tbody>
+            {rows.map((r) => (
+              <tr key={r.symbol} className="cursor-pointer border-t border-line hover:bg-raised" onClick={() => nav(`/chain?s=${encodeURIComponent(r.symbol)}`)}>
+                <td className="py-2 pr-3 font-semibold">{r.symbol} <span className="ml-1 text-[11px] font-normal text-muted">{r.segment}</span></td>
+                <td className="num pr-3 text-right">{r.ltp == null ? "—" : indian(r.ltp, 2)}</td>
+                <td className={`num pr-3 text-right ${(r.chg_pct ?? 0) >= 0 ? "text-up" : "text-down"}`}>{pct(r.chg_pct)}</td>
+                <td className="pr-3">{level(r.resistance)}</td>
+                <td className="pr-3">{level(r.support)}</td>
+                <td className="num pr-3 text-muted">{r.expiry ?? "—"}</td>
+              </tr>
+            ))}
+            {!rows.length && <tr><td colSpan={6} className="py-6 text-center text-muted">{data.isLoading ? "Loading…" : "No underlyings yet (waiting for the Nubra login)."}</td></tr>}
+          </tbody>
+        </table>
+      </div>
+    </section>
+  );
+}
+
 export default function DesktopPage() {
   const market = useMarket();
   const status = useStatus(10_000);
@@ -45,11 +94,8 @@ export default function DesktopPage() {
   const lines = useMemo<Record<string, string>>(() => {
     if (!st) return {} as Record<string, string>;
     const nifty = m?.indices?.[0];
-    const running = st.schedules?.filter((s: any) => s.running).length ?? 0;
-    const p = st.pipeline;
     return {
       "/chain": nifty?.ltp ? `${nifty.name} ${indian(nifty.ltp, 2)} · ${pct(nifty.chg_pct)}` : "Live chain",
-      "/recorder": `${running} schedule${running === 1 ? "" : "s"} running · ${indian(p?.inserted ?? 0)} rows`,
       "/settings": "Theme, highlights, columns",
     };
   }, [st, m]);
@@ -63,7 +109,7 @@ export default function DesktopPage() {
         <div className="mr-auto">
           <h1 className="text-[26px] font-semibold tracking-tight">Market Terminal</h1>
           <div className="text-[14px] text-muted">
-            {cfg.data?.mock ? "Mock data (USE_MOCK=1)" : `Nubra ${cfg.data?.env ?? ""}`} · NSE · BSE · MCX
+            Nubra {cfg.data?.env ?? ""} · NSE · BSE · MCX
           </div>
         </div>
         <button className="raised flex items-center gap-2 px-4 py-2 text-[14px] text-muted"
@@ -72,37 +118,7 @@ export default function DesktopPage() {
         </button>
       </header>
 
-      <section aria-label="Status" className="mb-6 grid gap-3 md:grid-cols-3">
-        <div className="panel rise flex items-center gap-3 p-4">
-          <Dot ok={ms ? ms.open : null} />
-          <div>
-            <div className="text-[13px] font-semibold text-muted">Indian market</div>
-            <div className="text-[16px] font-semibold">{ms ? (ms.open ? (ms.mock ? "Open (mock)" : "Open") : `Closed · opens in ${duration(ms.seconds_to_open)}`) : "—"}</div>
-          </div>
-        </div>
-        <Link to="/recorder" className="panel rise flex items-center gap-3 p-4 hover:border-accent" style={{ animationDelay: "40ms" }}>
-          <Dot ok={feedsOk} />
-          <div className="min-w-0">
-            <div className="text-[13px] font-semibold text-muted">Recorder health</div>
-            <div className="truncate text-[16px] font-semibold">
-              {st ? `${Object.entries(st.feeds ?? {}).map(([k, f]: any) => `${k}: ${f.state}`).join(" · ")}` : "—"}
-            </div>
-          </div>
-        </Link>
-        <div className="panel rise flex items-center gap-3 p-4" style={{ animationDelay: "80ms" }}>
-          <Dot ok={st ? st.pipeline.insert_errors === 0 : null} />
-          <div>
-            <div className="text-[13px] font-semibold text-muted">Storage</div>
-            <div className="num text-[16px] font-semibold">{st ? `${indian(st.pipeline.inserted)} rows · WAL ${st.pipeline.wal_segments}` : "—"}</div>
-          </div>
-        </div>
-      </section>
-
-      <section aria-label="Indices" className="mb-8 grid grid-cols-1 gap-3 sm:grid-cols-2 xl:grid-cols-4">
-        {(m?.indices ?? []).map((q: Quote, i: number) => <QuoteCard key={q.name} q={q} i={i} />)}
-      </section>
-
-      <nav aria-label="Apps" className="grid grid-cols-2 gap-3 sm:grid-cols-3 xl:grid-cols-5">
+      <nav aria-label="Apps" className="mb-8 grid grid-cols-2 gap-3 sm:grid-cols-3 xl:grid-cols-5">
         {APPS.map((a, i) => (
           <Link key={a.to} to={a.to} className="panel rise group flex flex-col gap-3 p-5 transition-colors hover:border-accent"
             style={{ animationDelay: `${200 + i * 35}ms` }}>
@@ -114,6 +130,39 @@ export default function DesktopPage() {
           </Link>
         ))}
       </nav>
+
+      <section aria-label="Status" className="mb-6 grid gap-3 md:grid-cols-3">
+        <div className="panel rise flex items-center gap-3 p-4">
+          <Dot ok={ms ? ms.open : null} />
+          <div>
+            <div className="text-[13px] font-semibold text-muted">Indian market</div>
+            <div className="text-[16px] font-semibold">{ms ? (ms.open ? "Open" : `Closed · opens in ${duration(ms.seconds_to_open)}`) : "—"}</div>
+          </div>
+        </div>
+        <div className="panel rise flex items-center gap-3 p-4" style={{ animationDelay: "40ms" }}>
+          <Dot ok={feedsOk} />
+          <div className="min-w-0">
+            <div className="text-[13px] font-semibold text-muted">Nubra feed</div>
+            <div className="truncate text-[16px] font-semibold">
+              {st ? `${Object.entries(st.feeds ?? {}).map(([k, f]: any) => `${k}: ${f.state}`).join(" · ") || "starting"}` : "—"}
+            </div>
+          </div>
+        </div>
+        <div className="panel rise flex items-center gap-3 p-4" style={{ animationDelay: "80ms" }}>
+          <Dot ok={st ? !!st.login?.logged_in : null} />
+          <div>
+            <div className="text-[13px] font-semibold text-muted">Nubra login</div>
+            <div className="text-[16px] font-semibold">{st ? (st.login?.logged_in ? "Logged in" : "Not logged in") : "—"}</div>
+          </div>
+        </div>
+      </section>
+
+      <section aria-label="Indices" className="mb-8 grid grid-cols-1 gap-3 sm:grid-cols-2 xl:grid-cols-4">
+        {(m?.indices ?? []).map((q: Quote, i: number) => <QuoteCard key={q.name} q={q} i={i} />)}
+      </section>
+
+      <LiveDetection />
+
     </div>
   );
 }

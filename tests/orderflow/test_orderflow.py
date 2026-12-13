@@ -2,10 +2,8 @@
 before/after changes - no random or generated books."""
 from __future__ import annotations
 
-from dataclasses import replace
 from datetime import datetime
 
-import numpy as np
 import pytest
 
 from app.orderflow.aggressor import Direction, classify, index_direction
@@ -15,7 +13,7 @@ from app.orderflow.flow import UnderlyingFlow
 from app.orderflow.footprint import NO_ORDERFLOW, Cell
 from app.orderflow.instruments import InstrumentStore
 from app.orderflow.ladder import Ladder, bucket_floor
-from app.orderflow.models import Aggressor, BookLevel, OptionQuote, OptType, TradeTick, Venue
+from app.orderflow.models import Aggressor, BookLevel, OptionQuote, OptType, Venue
 from app.orderflow.normalize import nubra as nb
 
 S = load_settings()

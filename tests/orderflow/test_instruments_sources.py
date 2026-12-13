@@ -8,7 +8,7 @@ from types import SimpleNamespace
 from app.orderflow.candles import resample
 from app.orderflow.config import load_settings
 from app.orderflow.instruments import InstrumentStore, Segment
-from app.orderflow.models import Aggressor, OptionQuote, TradeTick, UnderlyingTick, Venue
+from app.orderflow.models import OptionQuote, UnderlyingTick, Venue
 from app.orderflow.normalize import nubra as nb
 from app.orderflow.sources.nubra import NubraSource
 

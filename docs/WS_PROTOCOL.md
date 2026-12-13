@@ -1,7 +1,6 @@
 # Order-Flow Chart: API and WebSocket protocol
 
-Served by the Market Desk app under `/api/orderflow`. It can also run standalone:
-`python -m app.orderflow --source nubra|all|replay [--market india] [--date YYYY-MM-DD] [--speed N] --serve --port 8010`.
+Served by the Market Desk app under `/api/orderflow` (NSE / BSE / MCX via Nubra; live only, nothing is recorded).
 
 All JSON. WebSocket frames are **binary JSON** (UTF-8 orjson bytes, the same as the app's `/live` socket).
 
@@ -10,15 +9,14 @@ Conventions:
 - Prices are index points (INR).
 - `dq` = delta-weighted quantity, in underlying units: `qty × |delta|`.
 - Symbols are upper-case underlying names (`NIFTY`, `RELIANCE`, `CRUDEOIL`).
-- `mode=live` (default) or `mode=replay` selects the live pipeline or the running replay.
 
 ## REST
 
 | Method & path | Returns |
 |---|---|
 | `GET /config` | UI settings: `ui` (colours, theme, thresholds), `timeframes`, `buckets`, `mapping_mode`, `footprint_price_source`, `imbalance_ratio`, `favourites`, `max_expiries`, `historical_approx` |
-| `GET /indices` | `{favourites, markets: {india\|replay: {mode, state, error, segments: {INDEX: [...], STOCK: [...], COMMODITY: [...]}}}}`. `state` is starting, ready, disabled (e.g. `USE_MOCK=1`) or error. |
-| `GET /status` | Per market: source state, connection, subscriptions, open charts, clients, `msg_rate`, `latency_ms`, recorder counters, replay position |
+| `GET /indices` | `{favourites, markets: {india: {mode, state, error, segments: {INDEX: [...], STOCK: [...], COMMODITY: [...]}}}}`. `state` is starting, ready, disabled (e.g. `USE_MOCK=1`) or error. |
+| `GET /status` | Per market: source state, connection, subscriptions, open charts, clients, `msg_rate`, `latency_ms` counters, replay position |
 | `GET /expiries/{symbol}` | The expiry selection. Opens the chart if it isn't open yet. `{underlying, selected: [YYYY-MM-DD], nearest, monthly, computed_at_ms, scores: [{expiry, score, vol_share, oi_share, doi_share, event_bonus, events, reasons, selected, pinned, excluded}]}` |
 | `POST /expiries/{symbol}/pin` `{"expiry": "YYYY-MM-DD"}` | Forces the expiry in, recomputes and returns the new selection |
 | `POST /expiries/{symbol}/unpin` `{"expiry": ...}` | Removes a pin. If the expiry wasn't pinned, excludes it, even if it is the nearest or monthly expiry. |
@@ -29,10 +27,6 @@ Conventions:
 | `POST /mapping/{symbol}` `{"mode": "implied"\|"strike"}` | Switches the mapping mode for that chart. Every client gets a fresh snapshot. |
 | `POST /approx/{symbol}?date=YYYY-MM-DD` | Queues the approximate historical footprint for one day (India only). Returns `{state, done, total, error}`. |
 | `GET /approx/{symbol}?date=` | Job progress |
-| `GET /replay/dates` | `{india: [YYYY-MM-DD]}`: recorded days |
-| `POST /replay/start` `{"market", "date", "speed"}` | Starts a replay (replaces any running replay). `speed` 1/5/20/…, `0` = max. |
-| `POST /replay/control` `{"op": "pause"\|"resume"\|"speed"\|"seek", "speed"?, "to_ms"?}` | Controls the replay. Returns `replay_info`. |
-| `POST /replay/stop` | Stops the replay |
 
 ### Candles
 `{symbol, tf, candles: [...], approx_jobs: {date: state}}`.
@@ -49,7 +43,7 @@ At most **one message per 100 ms tick per client** (≤ 10/s). Status messages c
 ### Server → client
 
 ```jsonc
-// on connect, after tf/expiry/mapping changes, after a replay seek, after a resync
+// on connect, after tf/expiry/mapping changes, after a resync
 {"type": "snapshot", "symbol": "NIFTY", "market": "india", "mode": "live",
  "state": "LIVE" | "MARKET_CLOSED" | "STALE" | "REPLAY",
  "snapshot_ts": 1796984099999,          // MARKET_CLOSED: time of the last-session data (badge); REPLAY: position
@@ -70,12 +64,10 @@ At most **one message per 100 ms tick per client** (≤ 10/s). Status messages c
  "stats": {...}}                        // only when changed; every key is optional except type/t
 
 {"type": "status", "state": "LIVE", "snapshot_ts": null, "connected": true, "feed_last_ms": 1797000000050,
- "latency_ms": 42.0, "msg_rate": 61.1, "subscriptions": 756, "errors": [], "mode": "live",
- "replay": {"date", "market", "speed", "paused", "position_ms", "first_ms", "last_ms", "done", "emitted"}}   // replay only
-{"type": "status", "state": "REPLAY_DONE" | "REPLAY_STOPPED", ...}
+ "latency_ms": 42.0, "msg_rate": 61.1, "subscriptions": 756, "errors": [], "mode": "live"}
 {"type": "selection", "selection": {...}}   // the 15-minute recompute or a pin changed the selected expiries
 {"type": "pong", "t": <client t>, "server_t": 1797000000000}
-{"type": "error", "error": "..."}            // then the socket closes with code 4404 (unknown symbol / no replay)
+{"type": "error", "error": "..."}            // then the socket closes with code 4404 (unknown symbol)
 ```
 
 **candle**

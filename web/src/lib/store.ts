@@ -4,11 +4,13 @@ import { persist } from "zustand/middleware";
 import { DEFAULT_COLUMNS, migrateColumns } from "../components/chain/columns";
 
 export type Theme = "system" | "dark" | "light";
-export type Baseline = "open" | "prev";
 
-/** call side, outward -> strike (CE OI Chg | CE OI | CE Volume | CE LTP | Strike | ...mirrored) */
+/** call side, outward -> strike; default is CE Volume | CE OI | CE LTP | Strike | mirrored puts */
 export const DEFAULT_CALL_COLUMNS = DEFAULT_COLUMNS;
-const OLD_DEFAULT = ["delta", "iv", "oi_chg", "oi", "volume"];
+const OLD_DEFAULTS = [
+  ["delta", "iv", "oi_chg", "oi", "volume"],
+  ["oi", "volume", "iv", "ltp"],
+];
 
 export interface ColumnPreset { id: string; name: string; columns: string[] }
 
@@ -18,11 +20,11 @@ export interface Prefs {
   highlightOn: boolean;
   maxOn: boolean;
   nearOn: boolean;
+  highlightColumns: string[];
   colorMax: string;
   colorNear: string;
   columns: string[];               // call side, left -> strike; put side mirrors it
   columnPresets: ColumnPreset[];   // named presets saved from the Columns panel
-  baseline: Baseline;
   basis: "spot" | "future";
   tz: string;
   strikesAround: number;           // 0 = all strikes
@@ -32,22 +34,22 @@ export interface Prefs {
 }
 
 export const usePrefs = create<Prefs>()(
-  persist(
+    persist(
     (set) => ({
-      theme: "system", threshold: 75, highlightOn: true, maxOn: true, nearOn: true,
-      colorMax: "#3B7BFF", colorNear: "#FFD23F", columns: DEFAULT_CALL_COLUMNS, columnPresets: [], baseline: "open",
+      theme: "system", threshold: 75, highlightOn: true, maxOn: true, nearOn: true, highlightColumns: ["volume", "oi"],
+      colorMax: "#3B7BFF", colorNear: "#FFD23F", columns: DEFAULT_CALL_COLUMNS, columnPresets: [],
       basis: "spot", tz: "Asia/Kolkata", strikesAround: 0, dockCollapsed: false, chartPalette: "classic",
       set: (p) => set(p),
     }),
     {
-      name: "prefs", version: 3,
-      // v2: S-Reversal column removed. v3 (TASK 5): column registry from fields.json - d_* ids become
-      // dopen_* / dprev_* (they followed the baseline setting), the untouched old default becomes the new one.
+      name: "prefs", version: 5,
+      // v5: reduce the built-in Default preset to Volume, OI and LTP. Preserve custom selections.
       migrate: (state: any) => {
         const cols: string[] = state?.columns ?? DEFAULT_CALL_COLUMNS;
-        const same = cols.length === OLD_DEFAULT.length && cols.every((c, i) => c === OLD_DEFAULT[i]);
-        return { ...state, columnPresets: state?.columnPresets ?? [],
-          columns: same ? DEFAULT_CALL_COLUMNS : migrateColumns(cols, state?.baseline === "prev" ? "prev" : "open") };
+        const same = OLD_DEFAULTS.some((old) => cols.length === old.length && cols.every((c, i) => c === old[i]));
+        const { baseline: _b, ...rest } = state ?? {};
+        return { ...rest, columnPresets: state?.columnPresets ?? [],
+          columns: same ? DEFAULT_CALL_COLUMNS : migrateColumns(cols) };
       },
     },
   ),

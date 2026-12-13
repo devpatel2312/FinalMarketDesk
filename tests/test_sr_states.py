@@ -1,8 +1,6 @@
 """TASK 2 acceptance - support/resistance states (docs/SR_SPEC.md section 2): every transition."""
-import pytest
 
 from app.sr_engine import FLAG_RECONSTRUCTED, SRConfig, SREngine
-from app.sr_scenario import STEPS, ScenarioPlayer
 
 STRIKES = [23500 + 50 * i for i in range(21)]        # 23,500 .. 24,500
 PRICE = 24010.0                                      # ATM 24,000: puts scanned <= 24,050, calls >= 23,950
@@ -240,19 +238,3 @@ def test_baseline_from_prev_close_starts_plain_states():
     ev = e.seed_baseline(c, p, PRICE, T0, DAY, reconstructed=True)
     assert e.sides["S"].state == "S_WTB" and e.sides["R"].state == "R_STRONG"
     assert all(x["kind"] == "BASELINE" and x["flags"] & FLAG_RECONSTRUCTED for x in ev)
-
-
-def test_scenario_player_shows_every_state_in_order():
-    p = ScenarioPlayer("MOCK", step_seconds=8)
-    t0 = p.started
-    seen = {"support": [], "resistance": []}
-    for sec in range(8 * len(STEPS)):
-        p.tick(t0 + sec + 0.5)
-        if sec % 8 == 7:                                               # end of each step
-            cur = p.current(t0 + sec + 0.5)
-            i = cur["scenario"]["step"] - 1
-            for side, col in (("support", 3), ("resistance", 4)):
-                assert cur[side]["state"]["code"] == STEPS[i][col], (sec, side, STEPS[i][0])
-                seen[side].append(cur[side]["state"]["code"])
-    assert set(seen["support"]) == {"S_STRONG", "S_WTT", "S_SHIFT_UP", "S_SHIFT_UP_WTT", "S_WTB", "S_SHIFT_DOWN", "S_SHIFT_DOWN_WTB"}
-    assert set(seen["resistance"]) == {"R_STRONG", "R_WTT", "R_SHIFT_UP", "R_SHIFT_UP_WTT", "R_WTB", "R_SHIFT_DOWN", "R_SHIFT_DOWN_WTB"}

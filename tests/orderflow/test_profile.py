@@ -2,20 +2,17 @@
 data (NIFTY instruments, books, prices, Nubra's own deltas and OI) with explicit before/after edits."""
 from __future__ import annotations
 
-import asyncio
 from datetime import date
 
 import pytest
 
 from app.orderflow.config import load_settings
-from app.orderflow.flow import FlowRouter, UnderlyingFlow
+from app.orderflow.flow import UnderlyingFlow
 from app.orderflow.footprint import CandleFlow, Cell
 from app.orderflow.instruments import InstrumentStore
-from app.orderflow.models import BookLevel, OptionQuote, OptType, SelectionEvent, UnderlyingTick, Venue
+from app.orderflow.models import BookLevel, OptionQuote, OptType, UnderlyingTick, Venue
 from app.orderflow.normalize import nubra as nb
 from app.orderflow.profile import Acc, ProfileEngine, ProfileTrade, allocate, buildup
-from app.orderflow.recorder import OrderFlowRecorder
-from app.orderflow.sources.replay import ReplayEnd, ReplaySource
 
 S = load_settings()
 
@@ -275,67 +272,6 @@ def test_absorption_vs_push(nubra_fx):
     a = Acc(bull_dq=1.0, bear_dq=1.2)
     assert _engine().verdict(a, 100, 100, None, 10)["label"] == "BALANCED"
     assert _engine().verdict(Acc(bull_dq=1, bear_dq=5), 100, 85, None, 10)["label"] == "SELLERS PUSH"
-
-
-# ------------------------------------------------------------------- record -> replay: identical
-def test_replay_rebuilds_identical_profiles(nubra_fx, tmp_path):
-    store, master, books, exp, chain = _real(nubra_fx)
-    base = max(q.ts_ms for q in books.values())
-    t = base - base % 60_000 + 60_000
-    ce_k = max((k for k in books if master[k].opt is OptType.CE and master[k].expiry == exp and books[k].asks),
-               key=lambda k: len(books[k].asks))
-    ce, lot = books[ce_k], master[ce_k].lot_size
-    oi0 = float(chain.quotes[ce_k].oi or 0)
-    events = [SelectionEvent("NIFTY", t, [exp]), chain] + list(books.values())
-    vol = ce.volume
-    for i in range(6):                                  # trades on both sides + OI updates + index moves
-        vol += lot * (i % 3 + 1)
-        price = ce.asks[0].price if i % 2 == 0 else ce.bids[0].price
-        events.append(_copy(ce, ts_ms=t + 1000 * (i + 1), ltp=price, volume=vol))
-        events.append(UnderlyingTick(Venue.NUBRA, "NIFTY", t + 1000 * (i + 1) + 300, chain.underlying_price + i, "index"))
-        if i % 2 == 1:
-            events.append(OptionQuote(ce_k, t + 1000 * (i + 1) + 500, ltp=price, oi=oi0 + lot * i, source="chain"))
-    rec = OrderFlowRecorder(tmp_path, "india", "Asia/Kolkata", flush_s=0.01)
-    rec.start()
-    rec.record_instruments("NIFTY", list(master.values()), t)
-    live = FlowRouter(S, "india", store)
-    live.flow("NIFTY")
-    recv = t
-    for ev in events:                                    # the service's consume loop, live
-        recv += 37
-        live.advance(recv)
-        if isinstance(ev, SelectionEvent):
-            live.flow("NIFTY").set_expiries(ev.expiries)
-        else:
-            live.on_event(ev)
-        rec.record_event(ev, "NIFTY", recv)
-    live.advance(recv + 1000)
-    rec.stop()
-    day = date.fromisoformat(rec.dates()[0])
-
-    async def replay():
-        src = ReplaySource(S, "india", day, tmp_path, speed=0)
-        await src.start()
-        r = FlowRouter(S, "india", src.store)
-        r.flow("NIFTY")
-        async for ev in src.events():
-            if isinstance(ev, ReplayEnd):
-                break
-            r.advance(src.position_ms)
-            if isinstance(ev, SelectionEvent):
-                r.flow("NIFTY").set_expiries(ev.expiries)
-            else:
-                r.on_event(ev)
-        r.advance(src.position_ms + 1000)
-        await src.stop()
-        return r
-    rp = asyncio.run(replay())
-    lf, rf = live.flows["NIFTY"], rp.flows["NIFTY"]
-    assert lf.profile_series("1m") and lf.profile_series("1m") == rf.profile_series("1m")
-    assert [c.to_dict(3, 0) for c in lf.fp.series("1m")] == [c.to_dict(3, 0) for c in rf.fp.series("1m")]
-    traded = next(p for p in lf.profile_series("1m") if p["t"] == t)              # the minute with the trades
-    assert traded["TOTAL"]["volume"]["trades"] == 6
-    assert traded["TOTAL"]["oi"]["change_lots"] != 0 and traded["TOTAL"]["oi"]["unallocated"] == pytest.approx(0)
 
 
 # ------------------------------------------------------------------------------- Prompt 10 additions

@@ -47,22 +47,4 @@ export function useExpiries(symbol: string, date?: string) {
     enabled: !!symbol, staleTime: 60_000 });
 }
 
-/** Large payloads (history, candles) are fetched + parsed in a Web Worker. */
-let worker: Worker | null = null;
-let seq = 0;
-const pending = new Map<number, { res: (v: any) => void; rej: (e: any) => void }>();
 
-export function fetchInWorker<T = any>(url: string): Promise<T> {
-  if (typeof Worker === "undefined") return api<T>(url);
-  if (!worker) {
-    worker = new Worker(new URL("./decode.worker.ts", import.meta.url), { type: "module" });
-    worker.onmessage = (e: MessageEvent) => {
-      const p = pending.get(e.data.id);
-      if (!p) return;
-      pending.delete(e.data.id);
-      e.data.error ? p.rej(new ApiError(e.data.status ?? 0, e.data.error)) : p.res(e.data.data);
-    };
-  }
-  const id = ++seq;
-  return new Promise<T>((res, rej) => { pending.set(id, { res, rej }); worker!.postMessage({ id, url: new URL(url, location.href).href }); });
-}

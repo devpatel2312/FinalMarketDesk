@@ -1,4 +1,4 @@
-"""Shared feed plumbing: generation switching for overlap reconnects, gap tracking, timestamps."""
+"""Shared feed plumbing: generation switching for overlap reconnects, silent-shard tracking, timestamps."""
 from __future__ import annotations
 
 import time
@@ -62,30 +62,24 @@ class GenerationGate:
 
 
 class GapTracker:
-    """Opens a gap when a shard goes silent, closes it when data resumes."""
+    """Tracks silent shards (a gap opens when a shard goes quiet and closes when data resumes), for the
+    outage alert."""
 
     def __init__(self, env: str, source: str):
         self.env, self.source = env, source
         self.open_gaps: dict[str, dict] = {}
-        self.closed: list[dict] = []
 
     def open(self, shard: str, start_ms: int, reason: str) -> bool:
         if shard in self.open_gaps:
             return False
-        self.open_gaps[shard] = {"env": self.env, "source": self.source, "shard": shard, "start": start_ms,
-                                 "end": None, "reason": reason, "backfilled": 0}
+        self.open_gaps[shard] = {"shard": shard, "start": start_ms, "end": None, "reason": reason}
         return True
 
     def close(self, shard: str, end_ms: int) -> dict | None:
         g = self.open_gaps.pop(shard, None)
         if g:
             g["end"] = end_ms
-            self.closed.append(g)
         return g
-
-    def drain(self) -> list[dict]:
-        c, self.closed = self.closed, []
-        return c
 
     def outage_ms(self, now: int) -> int:
         return max((now - g["start"] for g in self.open_gaps.values()), default=0)

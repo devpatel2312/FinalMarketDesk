@@ -7,7 +7,8 @@
  *
  *  Each column: display label, type (price | quantity | percent | greek | time), formatter (Indian
  *  grouping for the India chain), footer aggregate (sum for quantities, average for prices / ratios,
- *  latest for times - labelled) and highlight participation (every numeric column). */
+ *  latest for times - labelled) and highlight participation (every numeric column). Only fields Nubra sends:
+ *  nothing is computed in the browser. */
 import catalog from "../../lib/fields.json";
 import { indian } from "../../lib/format";
 import type { Agg } from "../../lib/totals";
@@ -41,52 +42,21 @@ const field = (l: Leg | null, k: string) => n((l as any)?.[k]);
 const DECIMALS: Record<Kind, number> = { price: 2, quantity: 0, percent: 2, greek: 4, time: 0 };
 const AGG: Record<Kind, Agg> = { price: "avg", quantity: "sum", percent: "avg", greek: "avg", time: "latest" };
 
-/** Columns computed in the browser from other fields of the leg / row. */
-const DERIVED: Record<string, ColDef["get"]> = {
-  prev_close_px: (l) => field(l, "prev_close_px") ?? n((l as any)?.prev_close?.ltp),
-  spread: (l) => { const b = field(l, "bid"), a = field(l, "ask"); return a !== null && b !== null && a > 0 && b > 0 ? a - b : null; },
-  spread_pct: (l) => {
-    const b = field(l, "bid"), a = field(l, "ask");
-    return a !== null && b !== null && a > 0 && b > 0 ? ((a - b) / ((a + b) / 2)) * 100 : null;
-  },
-  moneyness_pct: (_l, c) => (c.basis ? ((c.strike - c.basis) / c.basis) * 100 : null),
-  pcr_strike: (_l, c) => { const pe = field(c.row?.pe ?? null, "oi"), ce = field(c.row?.ce ?? null, "oi"); return pe !== null && ce ? pe / ce : null; },
-  premium_lot: (l) => { const p = field(l, "ltp"), lot = field(l, "lot_size"); return p !== null && lot ? p * lot : null; },
-  oi_value: (l) => { const p = field(l, "ltp"), oi = field(l, "oi"); return p !== null && oi !== null ? p * oi : null; },
-};
-
 function make(f: { key: string; label: string; type: string; group: string; decimals?: number; agg?: string; signed?: boolean; grouping?: boolean; derived?: string }): ColDef {
   const kind = f.type as Kind;
   const agg = f.agg === "none" ? null : ((f.agg as Agg) ?? AGG[kind]);
   return {
     id: f.key, label: f.label, kind, group: f.group, decimals: f.decimals ?? DECIMALS[kind], agg,
     highlight: kind !== "time" && agg !== null, signed: f.signed, grouping: f.grouping, hint: f.derived,
-    get: DERIVED[f.key] ?? ((l) => field(l, f.key)),
+    get: (l) => field(l, f.key),
   };
 }
 
-function changeColumns(): ColDef[] {
-  const out: ColDef[] = [];
-  const labels = Object.fromEntries(catalog.fields.map((f) => [f.key, f.label]));
-  for (const [prefix, b] of Object.entries(catalog.changes.baselines)) {
-    for (const f of catalog.changes.fields) {
-      const kind: Kind = f === "ltp" ? "price" : f === "oi" ? "quantity" : f === "iv" ? "percent" : "greek";
-      const dec = f === "gamma" ? 5 : f === "delta" ? 4 : DECIMALS[kind];
-      const src = b.source as "chg_from_open" | "chg_from_prev";
-      out.push({ id: `${prefix}_${f}`, label: `${labels[f] ?? f} Δ ${b.suffix}`, kind, group: b.group, decimals: dec,
-        agg: AGG[kind], highlight: true, signed: true, get: (l) => n(l?.[src]?.[f]), hint: `Change of ${labels[f] ?? f} since the ${prefix === "dopen" ? "day open" : "previous close"}` });
-      out.push({ id: `${prefix}_${f}_pct`, label: `${labels[f] ?? f} Δ% ${b.suffix}`, kind: "percent", group: b.group, decimals: 2,
-        agg: "avg", highlight: true, signed: true, get: (l) => n(l?.[src]?.[`${f}_pct`]), hint: `% change of ${labels[f] ?? f} since the ${prefix === "dopen" ? "day open" : "previous close"}` });
-    }
-  }
-  return out;
-}
-
-export const COLUMNS: ColDef[] = [...catalog.fields.map(make), ...changeColumns()];
+export const COLUMNS: ColDef[] = catalog.fields.map(make);
 export const COL: Record<string, ColDef> = Object.fromEntries(COLUMNS.map((c) => [c.id, c]));
 
 /** leg keys that are structure / anchor records, never columns */
-const NOT_COLUMNS = new Set(["id", "strike", "prev_close", "day_open", "chg_from_open", "chg_from_prev", "ts_received"]);
+const NOT_COLUMNS = new Set(["id", "strike", "ts_received"]);
 
 function guessKind(key: string): Kind {
   const k = key.toLowerCase();
@@ -151,23 +121,15 @@ export function formatValue(d: ColDef, v: number | null, grouping: "indian" | "i
 }
 
 // ---------------------------------------------------------------- defaults, presets, migration
-/** Call side, outward -> strike; puts mirror: CE OI Chg | CE OI | CE Volume | CE LTP | Strike | PE LTP | PE Volume | PE OI | PE OI Chg */
-export const DEFAULT_COLUMNS = ["oi_chg", "oi", "volume", "ltp"];
+/** Call side, outward -> strike; puts mirror: CE Volume | CE OI | CE LTP | Strike | PE LTP | PE OI | PE Volume */
+export const DEFAULT_COLUMNS = ["volume", "oi", "ltp"];
 
 export const BUILTIN_PRESETS: { id: string; name: string; columns: string[] }[] = [
   { id: "builtin:default", name: "Default", columns: DEFAULT_COLUMNS },
-  { id: "builtin:scalper", name: "Scalper", columns: ["ltp", "chg", "volume", "bid", "ask", "spread"] },
-  { id: "builtin:ivtv", name: "I.V. / T.V.", columns: ["ltp", "iv", "intrinsic", "time_value"] },
-  { id: "builtin:greeks", name: "Greeks", columns: ["delta", "gamma", "theta", "vega", "dopen_iv", "dopen_delta", "dopen_theta", "dopen_vega"] },
-  { id: "builtin:depth", name: "Depth", columns: ["oi", "bq", "bid", "ask", "aq", "total_bid_qty", "total_ask_qty", "bid_orders", "ask_orders"] },
+  { id: "builtin:greeks", name: "Greeks", columns: ["iv", "delta", "gamma", "theta", "vega"] },
 ];
 
-/** Greek change columns -> the OI-weighted greek-shift line in the footer */
-export const GREEK_CHANGE = new Set(COLUMNS.filter((c) => /^(dopen|dprev)_(iv|delta|gamma|theta|vega)$/.test(c.id)).map((c) => c.id));
-
-/** Column ids saved by older versions: d_* followed the "Greek change baseline" setting. */
-export function migrateColumns(ids: string[], baseline: "open" | "prev"): string[] {
-  const p = baseline === "prev" ? "dprev" : "dopen";
-  const out = ids.filter((c) => c !== "s_rev").map((c) => (/^d_(ltp|oi|iv|delta|gamma|theta|vega)$/.test(c) ? `${p}_${c.slice(2)}` : c));
-  return [...new Set(out)];
+/** Saved column ids that no longer exist (derived / change columns of older versions) are dropped. */
+export function migrateColumns(ids: string[]): string[] {
+  return [...new Set(ids.filter((c) => COL[c] || /^nubra_/.test(c)))];
 }

@@ -3,14 +3,18 @@ import {
   LineSeries, type UTCTimestamp,
 } from "lightweight-charts";
 import { useEffect, useRef, useState } from "react";
-import { fetchInWorker, qs } from "../../lib/api";
+import { api, qs } from "../../lib/api";
 import {
-  bollinger, type Candle, ema, fromColumnar, IST_OFFSET_MS, MAX_CANDLES, mergeCandle, prepend, rsi, sma, TF_SECONDS, vwap,
+  bollinger, type Candle, ema, fromColumnar, IST_OFFSET_MS, MAX_CANDLES, prepend, rsi, sma, TF_SECONDS, vwap,
 } from "../../lib/candles";
 import { indian } from "../../lib/format";
-import { useLive } from "../../lib/live";
 import { usePrefs } from "../../lib/store";
 import { ErrorState, Skeleton } from "../ui";
+
+/** Candles from Nubra's history API (/api/compare/candles), refreshed every 30 s. */
+const load = (instrument: string, tf: string, from: number, to: number) =>
+  api<any>(`/api/compare/candles?${qs({ instrument, tf, from, to })}`).then((j) => fromColumnar({ ...j, oi: j.t.map(() => null) }));
+const REFRESH_MS = 30_000;
 
 export type Indicator = "sma" | "ema" | "vwap" | "bb" | "rsi";
 
@@ -112,8 +116,7 @@ export function CandleChart({ instrument, tf, indicators = [], height = 460, com
       loadingOlder.current = true;
       const to = data.current[0].t;
       const frm = to - TF_SECONDS[tf] * 1000 * 1500;
-      fetchInWorker(`/api/candles?${qs({ instrument, tf, from: frm, to })}`).then((j) => {
-        const older = fromColumnar(j);
+      load(instrument, tf, frm, to).then((older) => {
         if (older.length) { data.current = prepend(data.current, older); paint(true); }
       }).finally(() => { loadingOlder.current = false; });
     });
@@ -126,9 +129,10 @@ export function CandleChart({ instrument, tf, indicators = [], height = 460, com
     let alive = true;
     setState("loading");
     data.current = [];
-    fetchInWorker(`/api/candles?${qs({ instrument, tf })}`).then((j) => {
+    const to = Date.now();
+    load(instrument, tf, to - TF_SECONDS[tf] * 1000 * 1500, to).then((cs) => {
       if (!alive) return;
-      data.current = fromColumnar(j);
+      data.current = cs;
       setState(data.current.length ? "ok" : "empty");
       setLegend(data.current[data.current.length - 1] ?? null);
       paint(true);
@@ -138,13 +142,20 @@ export function CandleChart({ instrument, tf, indicators = [], height = 460, com
     // eslint-disable-next-line react-hooks/exhaustive-deps
   }, [instrument, tf, retry, indicators.join(","), chartPalette, theme, tz, compact]);
 
-  useLive("candle", `${instrument}|${tf}`, (c: Candle) => {
-    if (!data.current.length) return;
-    const before = data.current.length;
-    mergeCandle(data.current, c);
-    paint(data.current.length !== before && !!(s.current.sma || s.current.ema || s.current.vwap || s.current.bbu || s.current.rsi) ? true : false);
-    setLegend((l) => (l && l.t !== data.current[data.current.length - 1].t ? l : data.current[data.current.length - 1]));
-  });
+  useEffect(() => {                     // refresh the recent candles (no live candle stream)
+    const id = setInterval(() => {
+      if (!data.current.length) return;
+      const last = data.current[data.current.length - 1].t;
+      load(instrument, tf, last, Date.now()).then((cs) => {
+        if (!cs.length) return;
+        data.current = [...data.current.filter((c) => c.t < cs[0].t), ...cs].slice(-MAX_CANDLES);
+        paint(true);
+        setLegend(data.current[data.current.length - 1]);
+      }).catch(() => undefined);
+    }, REFRESH_MS);
+    return () => clearInterval(id);
+    // eslint-disable-next-line react-hooks/exhaustive-deps
+  }, [instrument, tf]);
 
   const L = legend;
   const fmt = (v?: number | null) => (v === undefined || v === null ? "—" : indian(v, 2));
@@ -160,7 +171,7 @@ export function CandleChart({ instrument, tf, indicators = [], height = 460, com
       </div>
       <div ref={el} className="h-full w-full" />
       {state === "loading" && <div className="absolute inset-0 grid place-items-center"><Skeleton className="h-3/4 w-11/12" /></div>}
-      {state === "empty" && <div className="absolute inset-0 grid place-items-center text-sm text-muted">No candles recorded for this range yet.</div>}
+      {state === "empty" && <div className="absolute inset-0 grid place-items-center text-sm text-muted">No candles from Nubra for this range.</div>}
       {state === "error" && <div className="absolute inset-0 grid place-items-center p-4"><ErrorState error={err} onRetry={() => setRetry((r) => r + 1)} /></div>}
     </div>
   );

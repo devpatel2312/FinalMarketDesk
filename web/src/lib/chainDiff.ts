@@ -28,7 +28,7 @@ export function applyChainDiff(chain: Chain, diff: any): { chain: Chain; changed
   });
   return {
     chain: { ...chain, ...(diff.head ?? {}), rows, totals: diff.totals ?? chain.totals,
-      analytics: diff.analytics ?? chain.analytics, oi_weighted: diff.oi_weighted ?? chain.oi_weighted },
+      analytics: diff.analytics ?? chain.analytics },
     changed,
   };
 }

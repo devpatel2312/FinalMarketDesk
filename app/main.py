@@ -1,4 +1,8 @@
-"""FastAPI app: REST + WS /live + the built web app (web/dist), one process."""
+"""FastAPI app: REST + WS /live + the order-flow API + the built web app (web/dist), one process.
+
+Screens: Home (index quotes), Option Chain (NSE/BSE indices + MCX commodities, live S/R), Compare
+(index / stock vs its futures, Nubra history on demand) and Order Flow. Live data only: nothing is stored.
+"""
 from __future__ import annotations
 
 import asyncio
@@ -6,41 +10,23 @@ import logging
 import os
 import time
 from contextlib import asynccontextmanager
-from datetime import date, datetime, time as dtime
-from pathlib import Path
+from datetime import date, datetime
 
 import orjson
 from fastapi import Body, FastAPI, HTTPException, Query, Request, WebSocket, WebSocketDisconnect
-from fastapi.responses import FileResponse, PlainTextResponse, Response, StreamingResponse
+from fastapi.responses import FileResponse, PlainTextResponse, Response
 
 from . import settings as settings_mod
 from . import tradingcal
-from .analytics import chain_analytics
-from .candles import MAX_CANDLES, TIMEFRAMES, columnar
-from .chain import options_of, spot_id
-from .core import Recorder
-from .depth import cumulative, stats as depth_stats
+from .chain import nearest_future, spot_id
 from .compare import COMPARE_TF, LIMITS as COMPARE_LIMITS, CompareService, Unsupported
-from .futures import active_futures, spot_instrument, summary as futures_summary_of
-from .schedules import Schedule
+from .core import LiveCore
+from .futures import basis as futures_basis, missing_reason as futures_missing_reason, summary as futures_summary_of
 from .security import COOKIE, ApiMiddleware, key_ok, supplied_key
 from .settings import IST, ROOT
 
 log = logging.getLogger("api")
 WEB_DIST = ROOT / "web" / "dist"
-
-
-ROUND = {"ltp": 2, "bid": 2, "ask": 2, "iv": 2, "delta": 4, "gamma": 6, "theta": 3, "vega": 3, "volume": 0, "oi": 0}
-
-
-def columnar_series(points: list) -> dict:
-    """[[t, {field: v}], ...] -> {"t": [...], field: [...]} with values rounded for transport."""
-    out: dict[str, list] = {"t": [p[0] for p in points]}
-    for f, nd in ROUND.items():
-        col = [p[1].get(f) for p in points]
-        if any(v is not None for v in col):
-            out[f] = [None if v is None else (int(v) if nd == 0 else round(v, nd)) for v in col]
-    return out
 
 
 class JSON(Response):
@@ -50,60 +36,52 @@ class JSON(Response):
         return orjson.dumps(content, option=orjson.OPT_NON_STR_KEYS | orjson.OPT_SERIALIZE_NUMPY)
 
 
-def immutable(content) -> JSON:
-    return JSON(content, headers={"x-immutable": "1"})
-
-
-def create_app(s: settings_mod.Settings | None = None, store=None) -> FastAPI:
+def create_app(s: settings_mod.Settings | None = None) -> FastAPI:
     s = s or settings_mod.load()
-    rec = Recorder(s, store=store)
+    core = LiveCore(s)
 
-    # Options order-flow chart (docs/SPEC.md): shares the recorder's Nubra session, never logs in again
     from .orderflow.api import make_router as orderflow_router
     from .orderflow.config import load_settings as orderflow_settings
     from .orderflow.service import OrderFlowService
-    # markets: ORDERFLOW_MARKETS (default "india" = NSE / BSE / MCX); none in mock mode (real data only)
-    of_markets = tuple(m for m in os.getenv("ORDERFLOW_MARKETS", "" if s.use_mock else "india").split(",")
-                       if m == "india")
-    orderflow = OrderFlowService(orderflow_settings(), app_settings=s, rec=rec, markets=of_markets)
+    # ORDERFLOW_MARKETS="" turns the order-flow chart off (tests); default: NSE / BSE / MCX via Nubra
+    of_markets = ("india",) if os.getenv("ORDERFLOW_MARKETS", "india").strip() == "india" else ()
+    orderflow = OrderFlowService(orderflow_settings(), app_settings=s, rec=core, markets=of_markets)
+    compare = CompareService(core)
 
     @asynccontextmanager
     async def lifespan(app):
-        await rec.start()
+        await core.start()
         await orderflow.start()
         yield
         await orderflow.stop()
-        await rec.stop()
+        await core.stop()
 
-    app = FastAPI(title="Market Recorder", lifespan=lifespan, default_response_class=JSON)
-    app.state.rec = rec
+    app = FastAPI(title="Market Desk", lifespan=lifespan, default_response_class=JSON)
+    app.state.core = core
     app.add_middleware(ApiMiddleware, api_key=s.api_key, admin_key=s.admin_key,
                        rate=float(s.c("api", "rate_limit_per_sec", default=30)))
 
     def today() -> date:
         return datetime.now(IST).date()
 
-    def parse_date(v: str | None) -> date:
-        try:
-            return date.fromisoformat(v) if v else today()
-        except ValueError:
-            raise HTTPException(400, "date must be YYYY-MM-DD")
-
-    def inst_or_404(iid: str):
-        i = rec.master.get(iid)
-        if i is None:
-            raise HTTPException(404, f"unknown instrument {iid}")
-        return i
-
-    def completed(to_ms: int) -> bool:
-        start_today = datetime.combine(today(), dtime(0), IST).timestamp() * 1000
-        return to_ms < start_today
+    def expiry_or_first(symbol: str, expiry: str | None) -> date:
+        if expiry:
+            try:
+                return date.fromisoformat(expiry)
+            except ValueError:
+                raise HTTPException(400, "expiry must be YYYY-MM-DD")
+        exps = core.expiries(symbol)
+        if not exps:
+            note = f" - {core.master.note}" if core.master.incomplete else ""
+            raise HTTPException(503 if core.master.incomplete or not core.nubra_ready else 404,
+                                f"no active expiries for {symbol}{note}")
+        return date.fromisoformat(exps[0])
 
     # ------------------------------------------------------------ meta
     @app.get("/api/config")
     async def config():
-        return {**s.public(), "timeframes": list(TIMEFRAMES), "max_candles": MAX_CANDLES,
-                "indices": s.c("india", "indices", default=[])}
+        return {**s.public(), "indices": s.c("india", "indices", default=[]), "stocks": core.stocks(),
+                "commodities": s.c("mcx", "commodities", default=[])}
 
     @app.post("/api/login")
     async def login(request: Request, body: dict = Body(...)):
@@ -121,192 +99,137 @@ def create_app(s: settings_mod.Settings | None = None, store=None) -> FastAPI:
 
     @app.get("/api/health")
     async def health():
-        st = rec.status()
-        ok = st["pipeline"]["insert_errors"] == 0 or st["pipeline"]["wal_segments"] < 100
-        return {"ok": ok, "env": rec.env, "mock": s.use_mock, "login": st["login"],
-                "feeds": {k: v.get("state") for k, v in st["feeds"].items()},
-                "wal_segments": st["pipeline"]["wal_segments"]}
+        st = core.status()
+        return {"ok": True, "env": core.env, "login": st["login"], "feeds": {k: v.get("state") for k, v in st["feeds"].items()}}
 
     @app.get("/api/status")
     async def status():
-        return rec.status()
+        return core.status()
 
     @app.get("/api/market")
     async def market():
-        now = datetime.now(IST)
-        ms = tradingcal.market_status(now, s.session_open, s.session_close)
-        if s.use_mock:
-            ms = {**ms, "open": True, "mock": True}
-        out = {"status": ms, "indices": []}
+        out = {"status": tradingcal.market_status(datetime.now(IST), s.session_open, s.session_close), "indices": []}
         for name in s.c("india", "indices", default=[]):
-            iid = spot_id(rec.master, name)
-            st = rec.live.snapshot(iid) if iid else None
-            out["indices"].append(_quote(name, iid, st))
+            iid = spot_id(core.master, name)
+            st = (core.live.snapshot(iid) if iid else None) or {}
+            ltp, pc = st.get("ltp"), st.get("prev_close")
+            out["indices"].append({"name": name, "id": iid, "ltp": ltp, "prev_close": pc,
+                                   "chg": (ltp - pc) if ltp and pc else None,
+                                   "chg_pct": ((ltp - pc) / pc * 100) if ltp and pc else None})
         return out
 
-    def _quote(name, iid, st):
-        st = st or {}
-        ltp, pc = st.get("ltp"), st.get("prev_close")
-        a = rec.anchors.prev_close.get(iid or "") or {}
-        pc = pc or a.get("ltp")
-        return {"name": name, "id": iid, "ltp": ltp, "prev_close": pc,
-                "chg": (ltp - pc) if ltp and pc else None, "chg_pct": ((ltp - pc) / pc * 100) if ltp and pc else None}
+    @app.get("/api/overview")
+    async def overview():
+        """Every underlying with live S/R detection (indices, stocks, MCX): price, day change and the current
+        support / resistance (strike + state) of its nearest expiry. One row per symbol, for the Home page."""
+        indices = set(s.c("india", "indices", default=[]))
+        mcx = set(s.c("mcx", "commodities", default=[]))
+        basis = core.sr.default_basis
+        rows = []
+        for sym in core.chain_symbols():
+            iid = spot_id(core.master, sym)
+            if iid is None:                                  # MCX: the nearest future is the price
+                fut = nearest_future(core.master, sym, today())
+                iid = fut.instrument_id if fut else None
+            st = (core.live.snapshot(iid) if iid else None) or {}
+            ltp, pc = st.get("ltp"), st.get("prev_close")
+            exps = core.expiries(sym)
+            e = core.sr.engines.get(core.sr.key(sym, exps[0], basis)) if exps else None
+            cur = e.current(int(time.time() * 1000)) if e is not None and e.price is not None else {}
+            side = lambda x: {"strike": x.get("strike"), "state": (x.get("state") or {}).get("code")} if x else None
+            rows.append({"symbol": sym, "segment": "INDEX" if sym in indices else "MCX" if sym in mcx else "STOCK",
+                         "id": iid, "ltp": ltp, "chg_pct": ((ltp - pc) / pc * 100) if ltp and pc else None,
+                         "expiry": exps[0] if exps else None,
+                         "resistance": side(cur.get("resistance")), "support": side(cur.get("support"))})
+        return {"rows": rows, "market_open": core.india_open(), "ts": int(time.time() * 1000)}
 
-    # ------------------------------------------------------------ futures (docs: app/futures.py)
-    def _fut_ctx():
-        subs = rec.universe.ids() if rec.universe else set()
-        return subs, today(), rec.india_open()
+    # ------------------------------------------------------------ instruments
+    @app.get("/api/search")
+    async def search(q: str = Query(..., min_length=1), limit: int = Query(30, le=100)):
+        return [i.to_dict() for i in core.master.search(q, limit)]
 
-    def _prev_close(iid: str):
-        return (rec.anchors.prev_close.get(iid) or {}).get("ltp")
+    @app.get("/api/expiries")
+    async def expiries(symbol: str):
+        return core.expiries(symbol.upper())
 
     @app.get("/api/futures/summary")
     async def futures_summary(symbol: str = Query(..., min_length=1, max_length=40)):
-        """Every active future of `symbol` (index or stock) with price, day change,
-        difference vs the index/spot (basis_points = future - index, basis_pct) and days to expiry."""
+        """Active futures of an index / stock / commodity: price, day change, basis vs the index, days left."""
         sym = symbol.upper().strip()
-        subs, d, open_ = _fut_ctx()
-        n = int(s.c("india", "futures_expiries", default=3))
-        out = futures_summary_of(sym, rec.master.items.values(), rec.live.snapshot, _prev_close, subs, d, open_, n)
+        prev_close = lambda iid: (core.live.snapshot(iid) or {}).get("prev_close")
+        subs = core.universe.ids() if core.universe else set()
+        open_ = core.india_open()
+        out = futures_summary_of(sym, core.master.items.values(), core.live.snapshot, prev_close, subs, today(), open_,
+                                 int(s.c("india", "futures_expiries", default=3)))
         if out["spot"] is None and not out["futures"]:
             raise HTTPException(404, f"no index/spot or futures for {sym}")
         return {**out, "market_open": open_, "server_ts": int(time.time() * 1000)}
 
-    @app.get("/api/futures/debug")
-    async def futures_debug():
-        """Resolved futures instrument keys per symbol with subscription status and last tick time
-        (shown on the /debug/futures page)."""
-        ind, stocks = rec.futures_symbols()
-        n = int(s.c("india", "futures_expiries", default=3))
-        items = list(rec.master.items.values())
-        subs = rec.universe.ids() if rec.universe else set()
+    @app.get("/api/arbitrage")
+    async def arbitrage():
+        """Stock vs nearest active future, for the live arbitrage spread scanner."""
+        items = list(core.master.items.values())
+        symbols = core.stocks()
+        stocks = {}
+        futures = {}
+        for inst in items:
+            if inst.kind == "stock" and inst.underlying in symbols:
+                # Prefer NSE if the master contains the same equity on multiple exchanges.
+                if inst.underlying not in stocks or inst.exchange == "NSE":
+                    stocks[inst.underlying] = inst
+            elif inst.kind == "future" and inst.underlying in symbols and inst.expiry and inst.expiry >= today():
+                futures.setdefault(inst.underlying, []).append(inst)
+        subs = core.universe.ids() if core.universe else set()
+        open_ = core.india_open()
+        asof = today()
+        rows = []
+        for sym in symbols:
+            spot_inst = stocks.get(sym)
+            active = sorted((f for f in futures.get(sym, []) if f.expiry >= asof), key=lambda f: f.expiry)
+            future = active[0] if active else None
+            spot_state = (core.live.snapshot(spot_inst.instrument_id) or {}) if spot_inst else {}
+            future_state = (core.live.snapshot(future.instrument_id) or {}) if future else {}
+            stock_price, future_price = spot_state.get("ltp"), future_state.get("ltp")
+            points, pct = futures_basis(future_price, stock_price)
+            stock_missing = futures_missing_reason(spot_inst.instrument_id in subs, stock_price is not None, open_) if spot_inst else "stock instrument unavailable"
+            future_missing = futures_missing_reason(future.instrument_id in subs, future_price is not None, open_) if future else "no active future"
+            rows.append({"symbol": sym, "stock_price": stock_price, "stock_id": spot_inst.instrument_id if spot_inst else None,
+                         "future_price": future_price, "future_id": future.instrument_id if future else None,
+                         "future_label": future.expiry.strftime("%b").upper() + " FUT" if future else None,
+                         "expiry": future.expiry.isoformat() if future else None,
+                         "difference_points": points, "difference_pct": pct,
+                         "missing": None if points is not None else (future_missing or stock_missing or "no index/spot price")})
+        return {"rows": rows, "market_open": open_, "server_ts": int(time.time() * 1000)}
 
-        def row(i):
-            st = rec.live.snapshot(i.instrument_id) or {}
-            return {"id": i.instrument_id, "kind": i.kind, "source": i.source, "ref_id": i.ref_id,
-                    "expiry": i.expiry.isoformat() if i.expiry else None, "subscribed": i.instrument_id in subs,
-                    "depth_levels": i.depth_levels, "ltp": st.get("ltp"), "last_tick_ts": st.get("ts")}
-
-        groups = []
-        for grp, syms in (("index", ind), ("stock", stocks)):
-            d = today()
-            for sym in syms:
-                sp = spot_instrument(items, sym)
-                groups.append({"group": grp, "symbol": sym, "spot": row(sp) if sp else None,
-                               "futures": [row(f) for f in active_futures(items, sym, d, n)]})
-        return {"server_ts": int(time.time() * 1000), "india_open": rec.india_open(), "mock": s.use_mock, "futures_expiries": n,
-                "groups": groups}
-
-    # ------------------------------------------------------------ universe / instruments
-    @app.get("/api/universe")
-    async def universe():
-        u = rec.universe
-        if u is None:
-            raise HTTPException(503, "universe not built yet")
-        counts: dict[str, int] = {}
-        for i in u.instruments:
-            k = f"{i.source}:{i.kind}"
-            counts[k] = counts.get(k, 0) + 1
-        return {"counts": counts, "active_expiries": u.active_expiries, "depth_subscriptions": u.depth_count,
-                "depth_limit": u.depth_limit, "warnings": u.warnings,
-                "indices": [i.to_dict() for i in u.instruments if i.kind == "index"],
-                "stocks": sorted(i.underlying for i in u.instruments if i.kind == "stock")}
-
-    @app.get("/api/search")
-    async def search(q: str = Query(..., min_length=1), limit: int = Query(30, le=100)):
-        return [i.to_dict() for i in rec.master.search(q, limit)]
-
-    @app.get("/api/instrument")
-    async def instrument(id: str):
-        return inst_or_404(id).to_dict()
-
-    @app.get("/api/expiries")
-    async def expiries(symbol: str, date: str | None = None):
-        return rec.expiries(symbol.upper(), parse_date(date))
-
-    @app.get("/api/dates")
-    async def dates(symbol: str):
-        sid = spot_id(rec.master, symbol.upper()) or f"NSE:{symbol.upper()}"
-        prefix = sid.rsplit(":", 1)[0] + ":" + symbol.upper()
-        return await rec.store.recorded_dates(rec.env, prefix)
-
-    # ------------------------------------------------------------ chains
-    def _expiry(symbol: str, expiry: str | None) -> date:
-        if expiry:
-            return parse_date(expiry)
-        exps = rec.expiries(symbol)
-        if not exps:
-            raise HTTPException(503 if rec.master.incomplete else 404, f"no active expiries for {symbol}"
-                                + (f" - {rec.master.note}" if rec.master.incomplete else ""))
-        return date.fromisoformat(exps[0])
-
+    # ------------------------------------------------------------ option chain + support / resistance
     @app.get("/api/chain/live")
     async def chain_live(symbol: str, expiry: str | None = None, basis: str = Query("spot", pattern="^(spot|future)$")):
         sym = symbol.upper()
-        return rec.chain(sym, _expiry(sym, expiry), basis)
+        return core.chain(sym, expiry_or_first(sym, expiry), basis)
 
-    @app.get("/api/analytics/chain")
-    async def analytics(symbol: str, expiry: str | None = None, basis: str = "spot"):
-        sym = symbol.upper()
-        return chain_analytics(rec.chain(sym, _expiry(sym, expiry), basis))
-
-    # ------------------------------------------------------------ support / resistance (docs/sr-engine-spec.md)
     @app.get("/api/sr/current")
     async def sr_current(symbol: str, expiry: str | None = None, basis: str = Query("spot", pattern="^(spot|future)$")):
         sym = symbol.upper()
-        exp = _expiry(sym, expiry).isoformat()
-        cur = await rec.sr.current(sym, exp, basis)
+        cur = core.sr.current(sym, expiry_or_first(sym, expiry).isoformat(), basis)
         if cur is None or cur.get("price") is None:
             raise HTTPException(503, "support/resistance not available yet (waiting for chain data)")
         return cur
 
-    @app.get("/api/sr/scenario")
-    async def sr_scenario():
-        """USE_MOCK only: the scripted scenario player (every support and resistance state in turn)."""
-        if rec.sr.scenario is None:
-            raise HTTPException(404, "the scenario player runs only with USE_MOCK=1")
-        return rec.sr.scenario.current()
-
-    @app.get("/api/sr/scenario/story")
-    async def sr_scenario_story():
-        """USE_MOCK only: the S/R story (events, path, samples) of the scenario player."""
-        if rec.sr.scenario is None:
-            raise HTTPException(404, "the scenario player runs only with USE_MOCK=1")
-        return rec.sr.scenario.story()
-
-    @app.post("/api/sr/scenario/restart")
-    async def sr_scenario_restart():
-        if rec.sr.scenario is None:
-            raise HTTPException(404, "the scenario player runs only with USE_MOCK=1")
-        rec.sr.scenario.restart()
-        return {"ok": True}
-
     @app.get("/api/sr/story")
-    async def sr_story(symbol: str, expiry: str | None = None, date: str | None = None):
+    async def sr_story(symbol: str, expiry: str | None = None):
         sym = symbol.upper()
-        exp = _expiry(sym, expiry).isoformat()
-        d = parse_date(date)
-        body = await rec.sr.story(sym, exp, d.isoformat())
-        return immutable(body) if d < today() else body
+        return core.sr.story(sym, expiry_or_first(sym, expiry).isoformat())
 
-    # ------------------------------------------------------------ candles / depth
-    @app.get("/api/candles")
-    async def candles(instrument: str, tf: str = "1m", frm: int | None = Query(None, alias="from"),
-                      to: int | None = None):
-        if tf not in TIMEFRAMES:
-            raise HTTPException(400, f"tf must be one of {list(TIMEFRAMES)}")
-        inst_or_404(instrument)
-        to = to or int(time.time() * 1000)
-        frm = frm or to - TIMEFRAMES[tf] * 1000 * MAX_CANDLES
-        rows = await rec.store.candles(rec.env, instrument, tf, frm, to, MAX_CANDLES)
-        bf = {c["t"] for c in rows if c.get("bf")}
-        body = {"instrument": instrument, "tf": tf, **columnar(rows, bf), "more": len(rows) >= MAX_CANDLES}
-        return immutable(body) if completed(to) else body
+    @app.get("/api/depth/snapshot")
+    async def depth_snapshot(instrument: str):
+        if core.master.get(instrument) is None:
+            raise HTTPException(404, f"unknown instrument {instrument}")
+        b = core.live.depth_snapshot(instrument)
+        if b is None:
+            raise HTTPException(404, "no depth received yet for this instrument")
+        return {**b, "levels": max(len(b["bids"]), len(b["asks"]))}
 
-    # ------------------------------------------------------------ compare chart (on demand, never stored)
-    compare = CompareService(rec)
-    app.state.compare = compare
-
+    # ------------------------------------------------------------ compare (Nubra history on demand, cached briefly)
     @app.get("/api/compare/limits")
     async def compare_limits():
         return {"timeframes": list(COMPARE_TF), "sources": COMPARE_LIMITS, "max_bars": 5000, "status": compare.status()}
@@ -314,8 +237,6 @@ def create_app(s: settings_mod.Settings | None = None, store=None) -> FastAPI:
     @app.get("/api/compare/candles")
     async def compare_candles(instrument: str = Query(..., max_length=120), tf: str = "5m",
                               frm: int = Query(..., alias="from"), to: int = Query(...)):
-        """OHLC for one compare series, fetched from Nubra historical (or the mock) on
-        demand, cached in memory for a short time. 422 with a reason when the interval / range is unsupported."""
         try:
             b = await compare.candles(instrument, tf, frm, to)
         except KeyError:
@@ -330,153 +251,6 @@ def create_app(s: settings_mod.Settings | None = None, store=None) -> FastAPI:
                 "t": [c["t"] for c in cs], "o": [c["o"] for c in cs], "h": [c["h"] for c in cs],
                 "l": [c["l"] for c in cs], "c": [c["c"] for c in cs], "v": [c.get("v") or 0 for c in cs]}
 
-    @app.get("/api/depth/snapshot")
-    async def depth_snapshot(instrument: str):
-        inst = inst_or_404(instrument)
-        b = rec.live.depth_snapshot(instrument)
-        if b is None and rec.mock is not None:
-            b = rec.mock.book(instrument, int(time.time() * 1000))
-        if b is None:
-            raise HTTPException(404, "no depth received yet for this instrument")
-        live_n, rec_n, _ = rec.live.policy(instrument)
-        return {**b, "levels": max(len(b["bids"]), len(b["asks"])), "max_levels": live_n or None,
-                "recorded_levels": rec_n or None,
-                "stats": depth_stats(b["bids"], b["asks"]), "cumulative": cumulative(b["bids"], b["asks"])}
-
-    @app.get("/api/depth/history")
-    async def depth_history(instrument: str, frm: int = Query(..., alias="from"), to: int = Query(...)):
-        inst_or_404(instrument)
-        if to - frm > 10 * 60 * 1000 or to <= frm:
-            raise HTTPException(400, "depth history window must be > 0 and at most 10 minutes")
-
-        async def chunks():
-            t = frm
-            while t < to:
-                end = min(t + 60_000, to)
-                rows = await rec.store.depth_history(rec.env, instrument, t, end)
-                yield orjson.dumps(rows) + b"\n"
-                t = end
-        return StreamingResponse(chunks(), media_type="application/x-ndjson")
-
-    # ------------------------------------------------------------ history
-    @app.get("/api/history/chain")
-    async def history_chain(symbol: str, expiry: str, date: str, frm: str | None = Query(None, alias="from"),
-                            to: str | None = None, res: int = Query(60), strikes: int | None = Query(None, ge=1, le=60)):
-        if res not in (1, 60):
-            raise HTTPException(400, "res must be 60 or 1")
-        sym, d, e = symbol.upper(), parse_date(date), parse_date(expiry)
-        t0 = datetime.combine(d, dtime.fromisoformat(frm) if frm else s.session_open, IST)
-        t1 = datetime.combine(d, dtime.fromisoformat(to) if to else s.session_close, IST)
-        if t1 <= t0:
-            raise HTTPException(400, "`to` must be after `from`")
-        span = (t1 - t0).total_seconds()
-        if res == 1 and span > (1800 if strikes else 600):
-            raise HTTPException(400, "1-second windows: max 10 minutes for all strikes, 30 minutes with `strikes`")
-        opts = options_of(rec.master, sym, e)
-        sid = spot_id(rec.master, sym)
-        a_ms, b_ms = int(t0.timestamp() * 1000), int(min(t1, datetime.now(IST)).timestamp() * 1000)
-        spot_series = (await rec.store.series(rec.env, [sid], a_ms, b_ms, res)).get(sid, []) if sid else []
-        if strikes and opts:
-            ref = next((v["ltp"] for _, v in spot_series if v.get("ltp")), None)
-            ks = sorted({o.strike for o in opts})
-            c = min(range(len(ks)), key=lambda i: abs(ks[i] - ref)) if ref else len(ks) // 2
-            keep = set(ks[max(0, c - strikes): c + strikes + 1])
-            opts = [o for o in opts if o.strike in keep]
-        ids = [o.instrument_id for o in opts]
-        data = await rec.store.series(rec.env, ids, a_ms, b_ms, res) if ids else {}
-        anchors = await _history_anchors(d, ids, a_ms)
-        gaps = [g for g in await rec.store.gaps(rec.env, 500) if g["end"] and g["start"] < b_ms and g["end"] > a_ms]
-        body = {"symbol": sym, "expiry": e.isoformat(), "date": d.isoformat(), "res": res, "from": a_ms, "to": b_ms,
-                "spot": columnar_series(spot_series), "contracts": [{"id": o.instrument_id, "strike": o.strike, "type": o.option_type,
-                                                    "lot": o.lot_size} for o in opts],
-                "series": {k: columnar_series(v) for k, v in data.items()}, "anchors": anchors, "gaps": gaps}
-        return immutable(body) if d < today() else body
-
-    async def _history_anchors(d: date, ids: list[str], a_ms: int) -> dict:
-        rows = await rec.store.anchors_for(rec.env, d.isoformat())
-        out: dict[str, dict] = {}
-        for r in rows:
-            if r["instrument_id"] in ids:
-                out.setdefault(r["instrument_id"], {})[r["kind"]] = r
-        missing = [i for i in ids if i not in out or len(out[i]) < 2]
-        if missing:   # back-dating: derive from stored series (flagged reconstructed)
-            o_ms = int(datetime.combine(d, s.session_open, IST).timestamp() * 1000)
-            first = await rec.store.series(rec.env, missing, o_ms, o_ms + 120_000, 60)
-            prev = tradingcal.prev_trading_day(d)
-            pc_ms = int(datetime.combine(prev, s.session_close, IST).timestamp() * 1000)
-            last = await rec.store.series(rec.env, missing, pc_ms - 120_000, pc_ms + 1, 60)
-            for iid in missing:
-                ent = out.setdefault(iid, {})
-                if "day_open" not in ent and first.get(iid):
-                    ent["day_open"] = {**first[iid][0][1], "ts": first[iid][0][0], "flags": 4}
-                if "prev_close" not in ent and last.get(iid):
-                    ent["prev_close"] = {**last[iid][-1][1], "ts": last[iid][-1][0], "flags": 4}
-        return out
-
-    # ------------------------------------------------------------ recorder
-    @app.get("/api/schedules")
-    async def schedules():
-        return rec.gate.status()
-
-    def _sched(body: dict, sid: int | None) -> Schedule:
-        try:
-            sc = Schedule(sid, body["group"], body["start_time"], body["end_time"], list(body.get("days", [0, 1, 2, 3, 4])),
-                          bool(body.get("enabled", True)), list(body.get("instruments", [])), str(body.get("name", "")))
-            rec.schedules.save(sc)
-        except (KeyError, ValueError) as ex:
-            raise HTTPException(400, f"invalid schedule: {ex}")
-        rec.gate.reconcile(datetime.now(IST))     # saving inside the window starts recording now
-        return sc
-
-    @app.post("/api/schedules")
-    async def create_schedule(body: dict = Body(...)):
-        sc = _sched(body, None)
-        return {"id": sc.id, "running": sc.id in rec.gate.running}
-
-    @app.put("/api/schedules/{sid}")
-    async def update_schedule(sid: int, body: dict = Body(...)):
-        if rec.schedules.get(sid) is None:
-            raise HTTPException(404, "no such schedule")
-        sc = _sched(body, sid)
-        return {"id": sc.id, "running": sc.id in rec.gate.running}
-
-    @app.delete("/api/schedules/{sid}")
-    async def delete_schedule(sid: int):
-        if not rec.schedules.delete(sid):
-            raise HTTPException(404, "no such schedule")
-        rec.gate.reconcile(datetime.now(IST))
-        return {"ok": True}
-
-    @app.get("/api/stats")
-    async def stats():
-        st = await rec.store.stats(rec.env)
-        status = rec.status()
-        per_source: dict[str, int] = {}
-        now = time.time() * 1000
-        for iid, v in rec.live.state.items():
-            if now - (v.get("ts") or 0) < 60_000:
-                per_source["nubra"] = per_source.get("nubra", 0) + 1
-        return {**st, "active_instruments": per_source, "nubra_subscriptions": status["universe"]["depth_subscriptions"],
-                "nubra_limit": status["universe"]["depth_limit"], "wal_bytes": status["pipeline"]["wal_bytes"],
-                "anchor_coverage": status["anchors"], "pipeline": status["pipeline"]}
-
-    @app.get("/api/gaps")
-    async def gaps(limit: int = Query(200, le=2000)):
-        return await rec.store.gaps(rec.env, limit)
-
-    @app.get("/api/recording-days")
-    async def recording_days(limit: int = Query(60, le=400)):
-        return await rec.store.recording_days(rec.env, limit)
-
-    @app.get("/metrics", response_class=PlainTextResponse)
-    async def metrics():
-        p = rec.pipeline.status()
-        lines = [f'md_pipeline_{k} {v}' for k, v in p.items() if isinstance(v, (int, float))]
-        lines += [f'md_events_total{{source="{k}"}} {v}' for k, v in rec.live.counts.items()]
-        lines += [f'md_ws_clients {len(rec.hub.clients)}',
-                  f'md_depth_subscriptions {rec.universe.depth_count if rec.universe else 0}']
-        return "\n".join(lines) + "\n"
-
     # ------------------------------------------------------------ websocket
     @app.websocket("/live")
     async def live(ws: WebSocket):
@@ -484,7 +258,7 @@ def create_app(s: settings_mod.Settings | None = None, store=None) -> FastAPI:
             await ws.close(code=4401)
             return
         await ws.accept()
-        c = rec.hub.add()
+        c = core.hub.add()
 
         async def sender():
             while True:
@@ -498,19 +272,19 @@ def create_app(s: settings_mod.Settings | None = None, store=None) -> FastAPI:
                 if msg.get("op") == "ping":
                     c.push({"pong": msg.get("t")})
                 else:
-                    rec.hub.handle(c, msg)
+                    core.hub.handle(c, msg)
         except (WebSocketDisconnect, RuntimeError, orjson.JSONDecodeError):
             pass
         finally:
             task.cancel()
-            rec.hub.remove(c)
+            core.hub.remove(c)
 
     app.state.orderflow = orderflow
     app.include_router(orderflow_router(orderflow))    # before the SPA catch-all below
 
     # ------------------------------------------------------------ web app
     @app.get("/{path:path}", include_in_schema=False)
-    async def spa(path: str, request: Request):
+    async def spa(path: str):
         if path.startswith(("api/", "live")):
             raise HTTPException(404)
         f = (WEB_DIST / path).resolve()

@@ -1,22 +1,19 @@
 """OrderFlowService: runs the pipeline per market and feeds WebSocket clients (docs/WS_PROTOCOL.md).
 
-Runtimes: "india" (NubraSource, live: NSE / BSE / MCX), and at most one "replay"
-(ReplaySource over a recorded day). Each runtime: source -> FlowRouter (pricing, ladder, footprint),
-ExpirySelector (live) and a recorder (live). A 100 ms tick recomputes due flows and pushes per-client
-diffs (changed ladder buckets, changed footprint candles, stats) - at most 10 messages/s per client, a
-full snapshot on connect / after a mapping-mode change / after a replay seek, status once a second.
+One live runtime, "india" (NubraSource: NSE / BSE / MCX): source -> FlowRouter (pricing, ladder,
+footprint) + ExpirySelector, and the approximate-history builder (HistoryApprox). A 100 ms tick recomputes
+due flows and pushes per-client diffs (changed ladder buckets, changed footprint candles, stats) - at most
+10 messages/s per client, a full snapshot on connect / after a mapping-mode change, status once a second.
 """
 from __future__ import annotations
 
 import asyncio
 import logging
-import os
 import time
 from dataclasses import dataclass, field
 from datetime import date, datetime, timezone
 from pathlib import Path
 
-from . import codec
 from .config import Settings, load_events
 from .expiry_selector import ExpirySelector, ExpiryService, Selection
 from .flow import FlowRouter, UnderlyingFlow
@@ -26,9 +23,7 @@ from .candles import TF_MINUTES, bucket_start
 from .footprint import CAPTURED, NO_ORDERFLOW
 from .history_approx import HistoryApprox
 from .ladder import LadderRow, diff as ladder_diff
-from .models import MarketState, OptionQuote, SelectionEvent, TradeTick
-from .recorder import OrderFlowRecorder
-from .sources.replay import ReplayEnd, ReplayReset, ReplaySource
+from .models import OptionQuote, TradeTick
 
 log = logging.getLogger("orderflow.service")
 TZ = {"india": "Asia/Kolkata"}
@@ -70,12 +65,11 @@ class Client:
 @dataclass(eq=False)
 class Runtime:
     market: str
-    mode: str                                  # live | replay
+    mode: str = "live"
     source: object = None
     router: FlowRouter | None = None
     selector: ExpirySelector | None = None
     expiry_svc: ExpiryService | None = None
-    recorder: OrderFlowRecorder | None = None
     approx: HistoryApprox | None = None
     state: str = "starting"                    # starting | ready | disabled | error
     error: str | None = None
@@ -89,11 +83,8 @@ class Runtime:
     _count_t: float = field(default_factory=time.time)
     _close_timers: dict[str, asyncio.TimerHandle] = field(default_factory=dict)
     _opening: dict[str, asyncio.Task] = field(default_factory=dict)
-    _prof_dirty: dict[str, set] = field(default_factory=dict)
 
     def now_ms(self) -> int:
-        if self.mode == "replay" and self.source is not None and self.source.position_ms:
-            return int(self.source.position_ms)
         return int(time.time() * 1000)
 
 
@@ -104,41 +95,16 @@ class OrderFlowService:
         self.app_s = app_settings
         self.rec = rec
         env = getattr(app_settings, "env", "PROD") if app_settings else "PROD"
-        self.base = Path(data_dir) if data_dir else settings.recording_dir(env)
+        self.base = Path(data_dir) if data_dir else settings.data_dir(env)
         self.app_data_dir = getattr(app_settings, "data_dir", None) if app_settings else None
         self.markets = markets
         self.runtimes: dict[str, Runtime] = {}
         self.events = load_events().events
 
     # --------------------------------------------------------------------------------- lifecycle
-    def source_for(self, market: str) -> str:
-        """Configured source per venue: settings.sources, overridable by ORDERFLOW_SOURCE_INDIA."""
-        env = os.getenv(f"ORDERFLOW_SOURCE_{market.upper()}")
-        return (env or getattr(self.s.sources, market)).strip().lower()
-
-    def replay_day(self) -> date | None:
-        v = os.getenv("ORDERFLOW_REPLAY_DATE")
-        return date.fromisoformat(v) if v else self.s.sources.replay_date
-
     async def start(self) -> None:
-        self.replay_markets: set[str] = set()
         for m in self.markets:
-            if self.source_for(m) == "replay":
-                day = self.replay_day()
-                if day is None:
-                    log.error("%s source is 'replay' but no replay_date / ORDERFLOW_REPLAY_DATE is set", m)
-                    continue
-                if self.replay_markets:
-                    log.error("only one market can replay at a time; %s stays off", m)
-                    continue
-                self.replay_markets.add(m)
-                try:
-                    await self.start_replay(m, day, 1.0)
-                    log.info("order flow %s: replaying %s (configured source)", m, day)
-                except FileNotFoundError as e:
-                    log.error("order flow %s replay: %s", m, e)
-                continue
-            rt = self.runtimes[m] = Runtime(m, "live")
+            rt = self.runtimes[m] = Runtime(m)
             rt.tasks.append(asyncio.create_task(self._start_live(rt), name=f"of-start-{m}"))
 
     async def stop(self) -> None:
@@ -157,8 +123,6 @@ class OrderFlowService:
                 await rt.source.stop()
             except Exception as e:
                 log.debug("stop %s: %s", rt.market, e)
-        if rt.recorder:
-            await asyncio.to_thread(rt.recorder.stop)
 
     async def _session(self):
         """The app's NubraSession (never a second login). Waits for the app's login to finish."""
@@ -173,17 +137,10 @@ class OrderFlowService:
 
     async def _start_live(self, rt: Runtime) -> None:
         try:
-            if rt.market != "india":
-                raise RuntimeError(f"unknown market {rt.market!r} (order flow is NSE / BSE / MCX via Nubra only)")
-            if True:
-                if self.app_s is not None and getattr(self.app_s, "use_mock", False):
-                    rt.state, rt.error = "disabled", "USE_MOCK=1 - India order flow runs on real Nubra data only"
-                    log.warning(rt.error)
-                    return
-                from .sources.nubra import NubraSource
-                shared = getattr(getattr(self.rec, "backfill", None), "nubra_rl", None)   # the app's 60/min history limiter
-                rt.source = NubraSource(self.s, session=await self._session(), data_dir=self.app_data_dir,
-                                        history_limiter=shared)
+            from .sources.nubra import NubraSource
+            shared = getattr(self.rec, "history_limiter", None)                  # the app's 60/min history limiter
+            rt.source = NubraSource(self.s, session=await self._session(), data_dir=self.app_data_dir,
+                                    history_limiter=shared)
             await rt.source.start()
             rt.router = FlowRouter(self.s, rt.source.market, rt.source.store)
             es = self.s.expiry_selection
@@ -192,11 +149,6 @@ class OrderFlowService:
             rt.expiry_svc = ExpiryService(rt.selector, rt.source.market, rt.source.expiry_stats, rt.source.bounds,
                                           lambda sel, rt=rt: self._on_selection(rt, sel), es.recompute_minutes * 60,
                                           segment_fn=lambda u, rt=rt: str(rt.source.store.info(u).segment))
-            if self.s.recording.enabled:
-                rt.recorder = OrderFlowRecorder(self.base, rt.market, TZ[rt.market])
-                rt.recorder.start()
-            else:
-                log.info("order flow %s live recording disabled", rt.market)
             if self.s.historical_approx.enabled:
                 rt.approx = HistoryApprox(self.s, rt.source, self.base)
             rt.tasks += [asyncio.create_task(self._consume(rt), name=f"of-consume-{rt.market}"),
@@ -224,61 +176,19 @@ class OrderFlowService:
                     await rt.source.stop()
                 except Exception:
                     pass
-            if rt.recorder:
-                await asyncio.to_thread(rt.recorder.stop)
-            rt.source = rt.router = rt.selector = rt.expiry_svc = rt.recorder = rt.approx = None
+            rt.source = rt.router = rt.selector = rt.expiry_svc = rt.approx = None
             rt.tasks = [asyncio.current_task()]
             await asyncio.sleep(wait)
             rt.state = "starting"
             await self._start_live(rt)
 
-    # ------------------------------------------------------------------------------------ replay
-    async def start_replay(self, market: str, day: date, speed: float = 1.0) -> Runtime:
-        old = self.runtimes.pop("replay", None)
-        if old:
-            await self._stop_runtime(old)
-        rt = Runtime(market, "replay")
-        rt.source = ReplaySource(self.s, market, day, self.base, speed)
-        await rt.source.start()
-        rt.router = FlowRouter(self.s, market, rt.source.store)
-        rt.state = "ready"
-        self.runtimes["replay"] = rt
-        rt.tasks += [asyncio.create_task(self._consume(rt), name="of-consume-replay"),
-                     asyncio.create_task(self._tick(rt), name="of-tick-replay")]
-        return rt
-
-    async def stop_replay(self) -> None:
-        rt = self.runtimes.pop("replay", None)
-        if rt:
-            for cs in rt.clients.values():
-                for c in cs:
-                    c.push({"type": "status", "state": "REPLAY_STOPPED"})
-            await self._stop_runtime(rt)
-
-    def replay_dates(self) -> dict[str, list[str]]:
-        out = {}
-        for m in ("india",):
-            d = self.base / "rec" / m
-            out[m] = sorted(p.stem for p in d.glob("*.sqlite")) if d.exists() else []
-        return out
-
     # -------------------------------------------------------------------------------- charts
     def runtime_for(self, symbol: str, mode: str = "live") -> Runtime:
         u = symbol.upper()
-        if mode == "replay":
-            rt = self.runtimes.get("replay")
-            if rt is None:
-                raise KeyError("no replay running - POST /api/orderflow/replay/start first")
-            if u not in rt.source.store:
-                raise KeyError(f"{u} is not in the recording")
-            return rt
         for m in self.markets:
             rt = self.runtimes.get(m)
             if rt and rt.state == "ready" and u in rt.source.store:
                 return rt
-        rp = self.runtimes.get("replay")                 # a market configured with source = replay
-        if rp is not None and rp.market in getattr(self, "replay_markets", set()) and u in rp.source.store:
-            return rp
         states = {m: (r.state, r.error) for m, r in self.runtimes.items()}
         raise KeyError(f"{u}: no live market lists it (markets: {states})")
 
@@ -287,7 +197,7 @@ class OrderFlowService:
         t = rt._close_timers.pop(u, None)
         if t:
             t.cancel()
-        if rt.mode == "live" and u not in rt.expiry_svc.underlyings:
+        if u not in rt.expiry_svc.underlyings:
             task = rt._opening.get(u)
             if task is None:                       # concurrent callers share one opening (startup vs a request)
                 rt.router.flow(u)
@@ -298,7 +208,7 @@ class OrderFlowService:
 
     def close_chart_later(self, rt: Runtime, symbol: str, delay_s: float = 60) -> None:
         u = symbol.upper()
-        if rt.mode != "live" or rt.clients.get(u) or u in self.s.underlyings.always_on:
+        if rt.clients.get(u) or u in self.s.underlyings.always_on:
             return
         loop = asyncio.get_running_loop()
         rt._close_timers[u] = loop.call_later(delay_s, lambda: asyncio.ensure_future(self._close_chart(rt, u)))
@@ -315,49 +225,24 @@ class OrderFlowService:
         u = sel.underlying
         rt.selections[u] = sel.selected
         rt.router.flow(u).set_expiries(sel.selected)
-        if rt.recorder:
-            insts = [i for e in rt.source.store.expiries(u) for i in rt.source.store.options(u, e)]
-            rt.recorder.record_instruments(u, insts)
-            rt.recorder.record_event(SelectionEvent(u, int(time.time() * 1000), sel.selected), u)
         await rt.source.watch(u, sel.selected)
         for c in rt.clients.get(u, ()):
             c.push({"type": "selection", "selection": sel.to_dict()})
 
     # ------------------------------------------------------------------------------------ loops
     async def _consume(self, rt: Runtime) -> None:
-        store = rt.source.store
         async for ev in rt.source.events():
-            if isinstance(ev, ReplayReset):
-                rt.router = FlowRouter(self.s, rt.market, store)
-                for u, exps in rt.selections.items():
-                    rt.router.flow(u).set_expiries(exps)
-                for cs in rt.clients.values():
-                    for c in cs:
-                        c.need_snapshot = True
-                continue
-            if isinstance(ev, ReplayEnd):
-                for cs in rt.clients.values():
-                    for c in cs:
-                        c.push({"type": "status", "state": "REPLAY_DONE", "position_ms": ev.position_ms})
-                continue
-            if isinstance(ev, SelectionEvent):
-                rt.selections[ev.underlying] = ev.expiries
-                rt.router.flow(ev.underlying).set_expiries(ev.expiries)
-                continue
-            now = rt.now_ms()                       # receive time: live wall clock / replay recorded time
-            rt.router.advance(now)                  # pricing grid by receive time (identical in replay)
+            now = rt.now_ms()                       # receive time
+            rt.router.advance(now)                  # pricing grid by receive time
             rt.router.on_event(ev)
             rt._count += 1
-            if isinstance(ev, (OptionQuote, TradeTick)) and rt.mode == "live" and ev.ts_ms:
+            if isinstance(ev, (OptionQuote, TradeTick)) and ev.ts_ms:
                 lat = time.time() * 1000 - ev.ts_ms            # negative = local clock behind the exchange
                 if -10_000 < lat < 60_000:
                     rt.latency_ms = lat if rt.latency_ms is None else 0.9 * rt.latency_ms + 0.1 * lat
-            if rt.recorder:
-                rt.recorder.record_event(ev, codec.underlying_of(ev, store.by_key), now)
 
     async def _tick(self, rt: Runtime) -> None:
         last_status = 0.0
-        last_snap = 0.0
         while True:
             await asyncio.sleep(0.1)
             try:
@@ -370,8 +255,6 @@ class OrderFlowService:
                 for u, flow in list(rt.router.flows.items()):
                     dirty = flow.fp.take_dirty()
                     pdirty = flow.profile.take_dirty()
-                    if rt.recorder and pdirty:
-                        rt._prof_dirty.setdefault(u, set()).update(pdirty)
                     for c in list(rt.clients.get(u, ())):
                         msg = self._client_update(rt, flow, c, dirty, now, pdirty)
                         if msg:
@@ -380,16 +263,6 @@ class OrderFlowService:
                             c.push(self.status_msg(rt, u))
                 if status_due:
                     last_status = t
-                if rt.recorder and t - last_snap >= self.s.recording.snapshot_every_s:
-                    last_snap = t
-                    for u, flow in rt.router.flows.items():
-                        if flow.ladder is not None:
-                            rt.recorder.record_snapshot(u, now, {"ladder": [row(r) for r in flow.ladder_view().values()],
-                                                                 "stats": self.stats(flow, now)})
-                        for t1 in sorted(rt._prof_dirty.pop(u, set())):
-                            prof = flow.profile_candle("1m", t1)
-                            if prof:
-                                rt.recorder.record_profile(u, t1, prof)
             except asyncio.CancelledError:
                 raise
             except Exception:
@@ -404,10 +277,8 @@ class OrderFlowService:
         return st
 
     def market_state(self, rt: Runtime, u: str) -> tuple[str, int | None]:
-        if rt.mode == "replay":
-            return MarketState.REPLAY.value, rt.source.position_ms
         st = rt.source.market_state(u)
-        snap = getattr(rt.source, "snapshot_ts_ms", {}).get(u) if st is MarketState.MARKET_CLOSED else None
+        snap = getattr(rt.source, "snapshot_ts_ms", {}).get(u) if st.value == "MARKET_CLOSED" else None
         return st.value, snap
 
     def status_msg(self, rt: Runtime, u: str) -> dict:
@@ -417,8 +288,6 @@ class OrderFlowService:
                "feed_last_ms": src.last_msg_ms, "latency_ms": None if rt.latency_ms is None else round(rt.latency_ms, 1),
                "msg_rate": round(rt.msg_rate, 1), "subscriptions": src.subscriptions, "errors": src.errors[-3:],
                "mode": rt.mode}
-        if rt.mode == "replay":
-            msg["replay"] = rt.source.replay_info()
         return msg
 
     def snapshot(self, rt: Runtime, flow: UnderlyingFlow, c: Client, now_ms: int) -> dict:

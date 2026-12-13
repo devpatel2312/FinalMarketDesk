@@ -85,10 +85,12 @@ def complete(items: list[Instrument]) -> bool:
 
 
 class InstrumentMaster:
-    def __init__(self, settings, loader):
-        """loader() -> list[Instrument] (network call; Nubra or mock) - cached for the day."""
+    def __init__(self, settings, loader, exchanges=lambda: ()):
+        """loader() -> list[Instrument] (network call to Nubra) - cached for the day. exchanges() lists the
+        exchanges the list must cover: a cached list missing one of them (e.g. MCX added) is downloaded again."""
         self.s = settings
         self.loader = loader
+        self.exchanges = exchanges
         self.path = Path(settings.data_dir) / "instruments.json"
         self.items: dict[str, Instrument] = {}
         self.by_ref: dict[int, Instrument] = {}
@@ -104,7 +106,8 @@ class InstrumentMaster:
         use and `incomplete` is set so the recorder retries."""
         cached = load_cache(self.path, self.s.env)
         today = date.today().isoformat()
-        if not force and cached and cached[1] == today and complete(cached[0]):
+        covers = cached and set(self.exchanges()) <= {i.exchange for i in cached[0]}
+        if not force and cached and cached[1] == today and complete(cached[0]) and covers:
             items, self.incomplete, self.note = cached[0], False, ""
         else:
             self.provisional = ""

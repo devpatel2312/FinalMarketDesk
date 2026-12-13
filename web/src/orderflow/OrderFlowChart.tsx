@@ -57,7 +57,7 @@ export function OrderFlowChart({ st, cfg, toggles, symbol, mode, expiries, tf, o
       autoSize: true,
       layout: { background: { type: ColorType.Solid, color: dark ? TERMINAL.bg : "transparent" }, textColor: c0.muted,
         fontFamily: "JetBrains Mono, monospace", fontSize: 13, panes: { separatorColor: c0.line, enableResize: true } },
-      grid: { vertLines: { color: dark ? TERMINAL.grid : `${c0.line}66` }, horzLines: { color: dark ? TERMINAL.grid : `${c0.line}66` } },
+      grid: { vertLines: { visible: false }, horzLines: { visible: false } },
       handleScroll: { mouseWheel: true, pressedMouseMove: true, horzTouchDrag: true, vertTouchDrag: false },
       handleScale: { mouseWheel: true, pinch: true, axisPressedMouseMove: true },
       kineticScroll: { touch: true, mouse: false },

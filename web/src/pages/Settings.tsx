@@ -1,6 +1,6 @@
 import { useState } from "react";
 import { ColumnsPanel } from "../components/chain/ColumnsPanel";
-import { colDef } from "../components/chain/columns";
+import { COLUMNS, colDef } from "../components/chain/columns";
 import { PageTitle, Segmented } from "../components/ui";
 import { api, useConfig } from "../lib/api";
 import { clampThreshold } from "../lib/highlight";
@@ -29,7 +29,7 @@ export default function SettingsPage() {
           <Segmented label="Theme" value={p.theme} onChange={(t) => { p.set({ theme: t }); applyTheme(t); }}
             options={[{ value: "system", label: "System" }, { value: "dark", label: "Dark" }, { value: "light", label: "Light" }]} />
         </Row>
-        <Row label="Highlight threshold" hint="Cells at or above this % of the column maximum are yellow. The maximum itself is blue.">
+        <Row label="Highlight threshold" hint="For selected columns, cells at or above this % of the column maximum are yellow. The maximum itself is blue.">
           <input type="range" min={50} max={99} value={p.threshold} onChange={(e) => p.set({ threshold: clampThreshold(Number(e.target.value)) })}
             aria-label="Highlight threshold slider" className="w-44" />
           <input type="number" min={50} max={99} value={p.threshold} onChange={(e) => p.set({ threshold: clampThreshold(Number(e.target.value)) })}
@@ -40,6 +40,25 @@ export default function SettingsPage() {
           <label className="flex items-center gap-2"><input type="checkbox" checked={p.highlightOn} onChange={(e) => p.set({ highlightOn: e.target.checked })} /> All</label>
           <label className="flex items-center gap-2"><input type="checkbox" checked={p.maxOn} onChange={(e) => p.set({ maxOn: e.target.checked })} /> Highest (blue)</label>
           <label className="flex items-center gap-2"><input type="checkbox" checked={p.nearOn} onChange={(e) => p.set({ nearOn: e.target.checked })} /> Near-highest (yellow)</label>
+        </Row>
+        <Row label="Highlight columns" hint="Blue/yellow fills and the % of maximum label apply only to selected columns.">
+          <div className="w-full max-w-xl">
+            <div className="mb-2 flex gap-2">
+              <button type="button" className="btn-ghost px-3 py-1.5 text-[12px]" onClick={() => p.set({ highlightColumns: COLUMNS.filter((c) => c.highlight).map((c) => c.id) })}>Select all</button>
+              <button type="button" className="btn-ghost px-3 py-1.5 text-[12px]" onClick={() => p.set({ highlightColumns: [] })}>Clear</button>
+            </div>
+            <div className="grid max-h-52 grid-cols-2 gap-x-4 gap-y-2 overflow-y-auto rounded-xl border border-line p-3 sm:grid-cols-3">
+              {COLUMNS.filter((c) => c.highlight).map((c) => (
+                <label key={c.id} className="flex items-center gap-2 text-[13px]">
+                  <input type="checkbox" checked={p.highlightColumns.includes(c.id)}
+                    onChange={(e) => p.set({ highlightColumns: e.target.checked
+                      ? [...new Set([...p.highlightColumns, c.id])]
+                      : p.highlightColumns.filter((id) => id !== c.id) })} />
+                  {c.label}
+                </label>
+              ))}
+            </div>
+          </div>
         </Row>
         <Row label="Highlight colours">
           <label className="flex items-center gap-2 text-[13px]">Highest <input type="color" value={p.colorMax} onChange={(e) => p.set({ colorMax: e.target.value })} aria-label="Highest colour" /></label>
@@ -55,9 +74,6 @@ export default function SettingsPage() {
         </Row>
         <Row label="Strikes shown" hint="Around ATM; 0 shows every strike">
           <input type="number" min={0} max={100} value={p.strikesAround} onChange={(e) => p.set({ strikesAround: Math.max(0, Number(e.target.value) || 0) })} className="field num w-20" aria-label="Strikes around ATM" />
-        </Row>
-        <Row label="Greek-change baseline">
-          <Segmented label="Baseline" value={p.baseline} onChange={(v) => p.set({ baseline: v })} options={[{ value: "open", label: "Day open" }, { value: "prev", label: "Previous close" }]} />
         </Row>
         <Row label="ATM basis" hint="Price used to pick the ATM strike and the spot divider">
           <Segmented label="Basis" value={p.basis} onChange={(v) => p.set({ basis: v })} options={[{ value: "spot", label: "Spot" }, { value: "future", label: "Future" }]} />

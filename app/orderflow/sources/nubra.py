@@ -32,7 +32,7 @@ IST_OFFSET_MS = 19_800_000
 from ..config import Settings
 from ..expiry_selector import ExpiryStats
 from ..instruments import InstrumentStore, Segment
-from ..models import Candle, ChainSnapshot, MarketState, OptionQuote, UnderlyingTick, Venue
+from ..models import Candle, ChainSnapshot, MarketState, UnderlyingTick, Venue
 from ..normalize import nubra as nb
 from ..ratelimit import Backoff, SlidingWindow, TokenBucket
 from .base import MarketDataSource, SourceEvent, SourceStatus
@@ -431,7 +431,7 @@ class NubraSource(MarketDataSource):
         info = self.store.info(u)
         path = self._snapshot_path(u, self.last_session_date(info.exchange))
         cache: dict[str, dict] = {}
-        if path.exists() and self.s.recording.closed_snapshot_cache:
+        if path.exists() and self.s.cache.closed_snapshot_cache:
             with gzip.open(path, "rt", encoding="utf-8") as f:
                 cache = json.load(f)
         n = self.s.limits.nubra.closed_snapshot_strikes
@@ -447,7 +447,7 @@ class NubraSource(MarketDataSource):
         fetched = unsaved = 0
 
         def save() -> None:
-            if self.s.recording.closed_snapshot_cache and cache:
+            if self.s.cache.closed_snapshot_cache and cache:
                 tmp = path.with_suffix(".tmp")
                 with gzip.open(tmp, "wt", encoding="utf-8") as f:
                     json.dump(cache, f, separators=(",", ":"))

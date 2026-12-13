@@ -14,8 +14,7 @@ import { ColumnsPanel } from "../components/chain/ColumnsPanel";
 import { FuturesRow } from "../components/FuturesRow";
 import { LevelCard } from "../components/sr/LevelCard";
 import { SRDrawer } from "../components/sr/SRDrawer";
-import { restartSRScenario, useSR, useSRScenario } from "../lib/sr";
-import { Play, RotateCcw, Square } from "lucide-react";
+import { useSR } from "../lib/sr";
 import type { Chain, Row } from "../lib/types";
 import { WEAK_COLOR } from "../components/chain/ChainTable";
 
@@ -56,7 +55,7 @@ export default function OptionChainPage() {
   const cfg = useConfig();
   const [params, setParams] = useSearchParams();
   const p = usePrefs();
-  const symbols: string[] = cfg.data?.indices ?? ["NIFTY", "SENSEX", "BANKNIFTY", "FINNIFTY"];
+  const symbols: string[] = [...(cfg.data?.indices ?? ["NIFTY", "SENSEX", "BANKNIFTY", "FINNIFTY"]), ...(cfg.data?.commodities ?? []), ...(cfg.data?.stocks ?? [])];
   const symbol = params.get("s") ?? symbols[0] ?? "NIFTY";
   const exps = useExpiries(symbol);
   const [strike, setStrike] = useState<number | null>(null);
@@ -98,10 +97,7 @@ export default function OptionChainPage() {
   const sr = useSR(symbol, expiry, basis, !!expiry);
   const fk = (n: number) => fmtNum(n, 0, grouping);
   const srStatus = sr.isLoading ? "loading…" : sr.error ? "not available yet" : undefined;
-  // USE_MOCK: scenario player walks both sides through every state (SR_SPEC section 2)
-  const [playing, setPlaying] = useState(false);
-  const scen = useSRScenario(!!cfg.data?.mock && playing);
-  const srShown = playing && scen.data ? scen.data : sr.data;
+  const srShown = sr.data;
   // S/R history drawer (SR_SPEC section 3): opened from the cards or the S/R chips in the chain
   const [srSide, setSrSide] = useState<"S" | "R" | null>(null);
 
@@ -204,28 +200,11 @@ export default function OptionChainPage() {
         <div className="mb-3 grid gap-3 md:grid-cols-[1fr_auto_1fr]">
           <LevelCard title="Resistance" side={srShown?.resistance} fmt={fk} tone="up" status={srStatus} onOpen={() => setSrSide("R")} />
           <div className="panel flex flex-wrap items-center justify-center gap-x-5 gap-y-1 px-4 py-3 text-[14px]">
-            <span>Spot <b className="num">{fmtNum(chain.spot, 2, grouping)}</b></span>
+            {chain.spot !== null ? <span>Spot <b className="num">{fmtNum(chain.spot, 2, grouping)}</b></span>
+              : <span>Future <b className="num">{fmtNum(chain.basis_price, 2, grouping)}</b></span>}
             <span>Lot <b className="num">{chain.lot_size}</b></span>
           </div>
           <LevelCard title="Support" side={srShown?.support} fmt={fk} tone="down" align="end" status={srStatus} onOpen={() => setSrSide("S")} />
-          {cfg.data?.mock && (
-            <div className="flex flex-wrap items-center gap-2 text-[13px] md:col-span-3" data-testid="sr-scenario">
-              <button type="button" className="chip" aria-pressed={playing} onClick={() => setPlaying((x) => !x)}>
-                {playing ? <Square className="h-3.5 w-3.5" aria-hidden /> : <Play className="h-3.5 w-3.5" aria-hidden />}
-                {playing ? "Stop scenario player" : "Scenario player (mock)"}
-              </button>
-              {playing && scen.data && (
-                <>
-                  <span className="font-semibold" data-testid="sr-scenario-step">Step {scen.data.scenario.step}/{scen.data.scenario.steps}:</span>
-                  <span>{scen.data.scenario.title}</span>
-                  <span className="num text-muted">· next in {Math.ceil(scen.data.scenario.next_in)}s</span>
-                  <button type="button" className="icon-btn" aria-label="Restart scenario" title="Restart from step 1"
-                    onClick={() => restartSRScenario().then(() => scen.refetch())}><RotateCcw className="h-4 w-4" /></button>
-                  <span className="text-muted">Scripted demo levels (strikes 24,000-26,000), not the chain below.</span>
-                </>
-              )}
-            </div>
-          )}
         </div>
       )}
 
@@ -235,7 +214,6 @@ export default function OptionChainPage() {
           {p.highlightOn && p.maxOn && <span className="inline-flex items-center gap-1.5"><i className="h-3 w-3 rounded" style={{ background: p.colorMax }} /> Highest (100%)</span>}
           {p.highlightOn && p.nearOn && <span className="inline-flex items-center gap-1.5"><i className="h-3 w-3 rounded" style={{ background: WEAK_COLOR }} /> WTT / WTB (2nd highest ≥ {p.threshold}%)</span>}
           {p.highlightOn && p.nearOn && <span className="inline-flex items-center gap-1.5"><i className="h-3 w-3 rounded" style={{ background: p.colorNear }} /> ≥ {p.threshold}% of max</span>}
-          <span>Greek change vs <b>{p.baseline === "open" ? "day open" : "previous close"}</b></span>
         </div>
       )}
       </div>
@@ -248,7 +226,7 @@ export default function OptionChainPage() {
       <ColumnsPanel open={colsOpen} onClose={() => setColsOpen(false)} rows={chain?.rows} />
 
       <SRDrawer open={srSide !== null} onClose={() => setSrSide(null)} side={srSide ?? "S"} onSide={setSrSide}
-        symbol={symbol} expiry={expiry} scenario={playing && !!cfg.data?.mock} current={srShown} fmt={fk} />
+        symbol={symbol} expiry={expiry} current={srShown} fmt={fk} />
       {chain && strike !== null && (
         <Suspense fallback={null}><StrikePanel chain={chain} strike={strike} onClose={() => setStrike(null)} /></Suspense>
       )}

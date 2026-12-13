@@ -1,12 +1,12 @@
 """Active-expiry rule, universe building, 10,000-instrument depth cap, shard plan, overlap gate."""
-from datetime import date, datetime, timedelta
+from datetime import date, datetime
 
 import pytest
 
 from app.feeds.base import GenerationGate
 from app.models import Instrument, future_id, option_id
 from app.tradingcal import active_expiries
-from app.universe import DepthLimitExceeded, build_india, check_depth_cap, plan_shards
+from app.universe import build_india, plan_shards
 
 
 def at(d, h=10, m=0, ist=None):
@@ -71,8 +71,7 @@ def master(n_strikes=40):
 
 CFG = {"indices": ["NIFTY"], "nifty50": ["SBIN", "NOPE"], "banknifty": [], "futures_expiries": 2,
        "stock_option_expiries": 1, "stock_option_strikes": 10}
-DEPTH = {"full_levels": 20, "reduced_levels": 5, "full_atm_strikes": 20, "full_nearest_expiries": 2,
-         "max_instruments": 10000}
+DEPTH = {"max_levels": 20, "max_instruments": 10000}
 
 
 def test_universe_building():
@@ -86,50 +85,33 @@ def test_universe_building():
     nifty_opts = [o for o in kinds["option"] if o.underlying == "NIFTY"]
     assert len(nifty_opts) == 2 * 81 * 2                                          # ALL strikes, CE+PE
     sbin = [o for o in kinds["option"] if o.underlying == "SBIN"]
-    assert len(sbin) == 21 * 2 and {o.expiry for o in sbin} == {DEC[-1]}         # ATM +/- 10, nearest expiry
+    assert len(sbin) == 41 * 2 and {o.expiry for o in sbin} == {DEC[-1]}         # every strike, nearest expiry
+    booked = [o for o in sbin if o.depth_levels]
+    assert len(booked) == 21 * 2 and all(abs(o.strike - 800) <= 100 for o in booked)   # order book only ATM +/- 10
     assert len([f for f in kinds["future"] if f.underlying == "NIFTY"]) == 2     # current + next
     assert any("NOPE" in w for w in u.warnings)
 
 
-def test_depth_levels_by_class():
+def test_full_depth_except_index_and_far_stock_strikes():
     u = build_india(master(), CFG, at(date(2026, 12, 2)), {"NIFTY": 24000, "SBIN": 800}, DEPTH)
     lv = {i.instrument_id: i.depth_levels for i in u.instruments}
     assert lv["NSE:NIFTY"] == 0
-    assert lv[future_id("NSE", "NIFTY", DEC[1])] == 20 and lv["NSE:SBIN"] == 20
-    assert lv[option_id("NSE", "NIFTY", DEC[1], 24000, "CE")] == 20               # ATM, nearest expiry
-    assert lv[option_id("NSE", "NIFTY", DEC[1], 24000 + 50 * 21, "CE")] == 5      # beyond ATM +/- 20
-    assert lv[option_id("NSE", "SBIN", DEC[-1], 800, "CE")] == 5                  # stock options reduced
-    u2 = build_india(master(), CFG, at(date(2026, 12, 2)), {"NIFTY": 24000}, {**DEPTH, "all_20": True})
-    assert {i.depth_levels for i in u2.instruments if i.kind == "option"} == {20}
+    assert {i.depth_levels for i in u.instruments if i.kind != "index" and i.instrument_id not in u.no_depth} == {20}
+    assert all(i.depth_levels == 0 for i in u.instruments if i.instrument_id in u.no_depth)
+    assert u.depth_count == len(u.instruments) - 1 - len(u.no_depth)
 
 
-def test_depth_cap_trims_lowest_priority():
-    u = build_india(master(), CFG, at(date(2026, 12, 2)), {"NIFTY": 24000, "SBIN": 800},
-                    {**DEPTH, "max_instruments": 100})
-    assert u.depth_count == 100 and u.trimmed > 0
-    kept = [i for i in u.instruments if i.depth_levels]
-    assert all(i.kind in ("future", "stock") for i in kept[:3]) or any(i.kind == "future" for i in kept)
-    far = option_id("NSE", "NIFTY", DEC[2], 24000 + 50 * 40, "CE")
-    assert next(i for i in u.instruments if i.instrument_id == far).depth_levels == 0
-    assert any("exceed" in w for w in u.warnings)
+def test_depth_limit_drops_far_options_first():
+    u = build_india(master(), CFG, at(date(2026, 12, 2)), {"NIFTY": 24000, "SBIN": 800}, {**DEPTH, "max_instruments": 100})
+    assert u.depth_count == 100 and any("exceed" in w for w in u.warnings)
+    assert all(i.depth_levels for i in u.instruments if i.kind in ("future", "stock"))
 
 
-def test_depth_cap_refuse_mode():
-    with pytest.raises(DepthLimitExceeded):
-        build_india(master(), CFG, at(date(2026, 12, 2)), {"NIFTY": 24000}, {**DEPTH, "max_instruments": 50,
-                                                                           "on_overflow": "refuse"})
-    check_depth_cap(10000)
-    with pytest.raises(DepthLimitExceeded):
-        check_depth_cap(10001)
-
-
-def test_shards_grouped_by_depth_level():
+def test_shards_split_by_size():
     u = build_india(master(), CFG, at(date(2026, 12, 2)), {"NIFTY": 24000, "SBIN": 800}, DEPTH)
     shards = plan_shards(u, per_shard=100)
-    meta = shards[0]
-    assert ("NIFTY", "NSE") in meta.index_symbols and ("NIFTY", "20261208", "NSE") in meta.option_chains
-    lv = {s.depth_levels for s in shards[1:]}
-    assert lv == {20, 5} and all(len(s.orderbook_ref_ids) <= 100 for s in shards[1:])
+    assert ("NIFTY", "NSE") in shards[0].index_symbols and ("NIFTY", "20261208", "NSE") in shards[0].option_chains
+    assert all(len(s.orderbook_ref_ids) <= 100 for s in shards[1:])
     assert sum(len(s.orderbook_ref_ids) for s in shards[1:]) == u.depth_count
 
 

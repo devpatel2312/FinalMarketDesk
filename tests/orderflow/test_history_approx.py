@@ -1,6 +1,4 @@
-"""Recorder, codec and the approximate historical footprint - all on REAL data:
-tests/fixtures/nubra = captured Nubra responses (instruments, chains, order books, 1-second history).
-Replay itself has no recorded fixture yet (record an NSE session, then add one under tests/fixtures/recordings)."""
+"""The approximate historical footprint on REAL data (tests/fixtures/nubra: captured Nubra 1-second history)."""
 from __future__ import annotations
 
 from datetime import date
@@ -8,54 +6,13 @@ from datetime import date
 import numpy as np
 import pytest
 
-from app.orderflow import codec
 from app.orderflow.config import load_settings
 from app.orderflow.footprint import APPROX, FootprintStore
 from app.orderflow.history_approx import aggregate, from_json, option_flow, series, to_json
-from app.orderflow.models import ChainSnapshot, SelectionEvent
 from app.orderflow.normalize import nubra as nb
-from app.orderflow.recorder import OrderFlowRecorder, iter_rows, open_day
 
 S = load_settings()
 DAY = date(2026, 12, 11)
-
-
-# ------------------------------------------------------------------------------------- codec
-def test_codec_round_trip_real_events(nubra_fx):
-    master = nb.instruments(nubra_fx.load("instruments_NIFTY"))
-    evs = [nb.orderbook(b) for _, b in list(nubra_fx.load_all("depth_NIFTY_*"))[:5]]
-    evs.append(nb.chain(nubra_fx.load("chain_NIFTY_*"), master))
-    evs.append(SelectionEvent("NIFTY", 1, [DAY]))
-    for ev in evs:
-        kind, ts, payload = codec.encode(ev)
-        back = codec.decode(kind, payload, master)
-        if isinstance(ev, ChainSnapshot):
-            assert back.quotes == ev.quotes and back.instruments.keys() == ev.instruments.keys()
-            assert (back.expiry, back.underlying_price, back.all_expiries) == (ev.expiry, ev.underlying_price, ev.all_expiries)
-        else:
-            assert back == ev
-
-
-# ----------------------------------------------------------------------------------- recorder
-def test_recorder_writes_and_rotates(tmp_path, nubra_fx):
-    rec = OrderFlowRecorder(tmp_path, "india", "Asia/Kolkata", flush_s=0.05)
-    rec.start()
-    evs = [nb.orderbook(b) for _, b in nubra_fx.load_all("depth_NIFTY_*")]
-    insts = list(nb.instruments(nubra_fx.load("instruments_NIFTY")).values())[:10]
-    rec.record_instruments("NIFTY", insts)
-    rec.record_instruments("NIFTY", insts)                     # once per day file
-    for e in evs:
-        rec.record_event(e, "NIFTY")
-    rec.record_snapshot("NIFTY", 1, {"ladder": [[1.0, 2.0]]})
-    rec.stop()
-    assert rec.dropped == 0 and rec.written == len(evs) + 2
-    days = rec.dates()
-    assert len(days) >= 1
-    rows = [r for d in days for r in iter_rows(open_day(tmp_path, "india", date.fromisoformat(d)))]
-    assert [r[3] for r in rows].count("i") == len(days)
-    kind = codec.encode(evs[0])[0]
-    back = [codec.decode(r[3], r[5]) for r in rows if r[3] == kind]
-    assert back == evs
 
 
 def test_approx_footprint_from_real_1s_history(nubra_fx):

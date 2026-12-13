@@ -6,7 +6,8 @@ from __future__ import annotations
 
 import logging
 import math
-from datetime import date
+
+from datetime import date  # noqa: F401 - used by the pydantic models at runtime
 from pathlib import Path
 from typing import Literal
 
@@ -21,11 +22,6 @@ EVENTS_PATH = ROOT / "config" / "events.yaml"
 
 class _M(BaseModel):
     model_config = ConfigDict(extra="forbid", frozen=True)
-
-
-class Sources(_M):
-    india: Literal["nubra", "replay"] = "nubra"
-    replay_date: date | None = None
 
 
 class Underlyings(_M):
@@ -191,16 +187,12 @@ class UI(_M):
     colors: Colors
 
 
-class Recording(_M):
-    enabled: bool = True
-    dir: str = "data/{env}/orderflow"
-    snapshot_every_s: float = 1
-    rotate: Literal["daily"] = "daily"
+class Cache(_M):
+    dir: str = "data/{env}/orderflow"             # approximate-history cache + market-closed book snapshots
     closed_snapshot_cache: bool = True
 
 
 class Settings(_M):
-    sources: Sources
     sessions: dict[str, tuple[str, str]]
     underlyings: Underlyings
     expiry_selection: ExpirySelection
@@ -210,10 +202,10 @@ class Settings(_M):
     historical_approx: HistoricalApprox
     limits: Limits
     ui: UI
-    recording: Recording
+    cache: Cache
 
-    def recording_dir(self, env: str) -> Path:
-        return ROOT / self.recording.dir.format(env=env)
+    def data_dir(self, env: str) -> Path:
+        return ROOT / self.cache.dir.format(env=env)
 
 
 class Event(_M):

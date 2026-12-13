@@ -54,7 +54,7 @@ still exists as an option: `sr_depth = N` scans only to ATM+N / ATM-N.*
 | 25,300 | 25,300 | 25,510 | 25,300 | OI+VOL | OI of 25,300 |
 | 25,400 | 25,600 | 25,500 | 25,400 | OI (equidistant) | OI of 25,400 |
 
-### Configuration (`config/recorder.toml`, `[sr]`)
+### Configuration (`config/app.toml`, `[sr]`)
 
 | Key | Default | Meaning |
 |---|---|---|
@@ -89,10 +89,8 @@ still exists as an option: `sr_depth = N` scans only to ATM+N / ATM-N.*
 
 ### Tracking
 
-Each side starts from the **previous-close baseline**, computed from the prev_close anchors (OI and
-volume of every strike at the previous close). Its state is then tracked to now. If no anchors exist,
-the first live update becomes the baseline (flag `first_live`). Every change is logged to
-`sr_events`.
+Each side starts from the **first live update** after the app starts (flag `first_live`); its state is
+then tracked to now. Nothing is stored: every change is kept in memory for the day (the history drawer).
 
 ### Percent and lean
 
@@ -170,28 +168,6 @@ The fill and text are the same in both themes. All pairs pass WCAG AA; see the t
 - **Where to edit:** state → colour, label, badge and arrow all live in `web/src/lib/states.ts`.
   The backend (`app/sr_states.py`) only names the states and scores them for the overall bias.
 
-### Scenario player (USE_MOCK only)
-
-`app/sr_scenario.py` scripts a chain that walks **both** sides through all 7 states, one step every
-8 s (about a minute per loop), then repeats. It uses its own engine with demo timings (settle 4 s,
-hold 1 s); the live engines are not affected. Strikes run 24,000-26,000 and the price is fixed at
-25,010.
-
-| Step | Shows (support / resistance) |
-|---|---|
-| 1 | STRONG (G0) / STRONG (R0) |
-| 2 | WTT (G1) |
-| 3 | Shift up (G2, x2) |
-| 4 | Shift up + WTT (G3, x3) |
-| 5 | WTB (R0) |
-| 6 | Shift down (R1) |
-| 7 | Shift down + WTB (R2, x2) |
-| 8 | Back to STRONG |
-
-- **API:** `GET /api/sr/scenario` returns the current state plus `scenario {step, steps, title,
-  expect, next_in}`. `POST /api/sr/scenario/restart` starts again from step 1.
-- **UI:** "Scenario player (mock)" button under the summary strip on the option chain page.
-
 ### Implementation
 
 | Part | Where |
@@ -200,7 +176,7 @@ hold 1 s); the live engines are not affected. Strikes run 24,000-26,000 and the 
 | State codes and scores | `app/sr_states.py` |
 | Colours | `web/src/lib/states.ts` |
 | Chip | `web/src/components/sr/LevelCard.tsx` (`StateChip`) |
-| Tests | `tests/test_sr_states.py` (every transition, no change, flicker guard, baseline, scenario player) and `web/src/lib/states.test.ts` (colour-table snapshot, AA, badges, dark border) |
+| Tests | `tests/test_sr_states.py` (every transition, no change, flicker guard, baseline) and `web/src/lib/states.test.ts` (colour-table snapshot, AA, badges, dark border) |
 
 ## 3. History drawer (Task 3)
 
@@ -226,19 +202,17 @@ Clicking a level shows how its state changed over time, from the previous close 
 4. **Level strike vs price**: a step chart of the level strike over time, with a price line and event markers. Hovering or touching shows a tooltip with the time, strike and price.
 5. **Level and top challengers (% of the level)**: the challenger % over time, with reference lines at 75% (WTT / WTB threshold) and 100% (a challenger overtakes).
 
-There is a date picker for past days; it defaults to today. Loading shows skeletons, an empty day shows an empty state, and an error shows a message with a **Retry** button.
+It shows today (since the app started). Loading shows skeletons, an empty day shows an empty state, and an error shows a message with a **Retry** button.
 
 Selection logic (section 1) and state colours (section 2) are unchanged. Every chip uses `StateChip` and the colour tokens in `web/src/lib/states.ts`.
 
-### Storage and live data
+### Live data (nothing is stored)
 
-- Only events and samples are stored:
-  - `sr_events`: every state change, plus one `BASELINE` row per side per day.
-  - `sr_samples`: the level and challengers every `sr_sample_seconds` (30 s by default; 2 s in the scenario player).
-- At startup the live engines are seeded from today's stored events, so a restart does not reset the path.
-- `GET /api/sr/story?symbol&expiry&date` returns `{events, path, samples, counters, verdict}`.
-- `GET /api/sr/scenario/story` returns the same for the USE_MOCK scenario player. While the player runs, the drawer reads this endpoint (refreshed every 2 s) and the date picker is disabled.
-- WebSocket channel `sr` pushes the current levels to the cards. While the drawer is open, the live story refreshes every 15 s.
+- Events and samples are kept in memory for the current day (reset at midnight and on restart):
+  - events: every state change, plus one `BASELINE` row per side;
+  - samples: the level and challengers every `sr_sample_seconds` (30 s by default).
+- `GET /api/sr/story?symbol&expiry` returns `{events, path, samples, counters, verdict}` for today.
+- WebSocket channel `sr` pushes the current levels to the cards. While the drawer is open, the story refreshes every 15 s.
 
 ### Implementation
 
@@ -248,4 +222,4 @@ Selection logic (section 1) and state colours (section 2) are unchanged. Every c
 | Data hooks | `web/src/lib/sr.ts` (`useSRStory`) |
 | Clickable card / chain chips | `web/src/components/sr/LevelCard.tsx`, `web/src/components/chain/ChainTable.tsx` (`onSR`) |
 | Story builder | `app/sr_story.py`; endpoints in `app/main.py` |
-| Tests | `web/src/lib/srDrawer.test.ts` (row naming, ordering, challenger column) and `tests/e2e/test_sr_drawer.py` (Playwright: card → drawer → ≥5 timed rows with the right colours, keyboard open/close, chain chip → same drawer; 390 px and 1440 px; drawer must be on screen) |
+| Tests | `web/src/lib/srDrawer.test.ts` (row naming, ordering, challenger column) |

@@ -47,7 +47,7 @@ export function ColumnsPanel({ open, onClose, rows = [] }: { open: boolean; onCl
         </div>
         <p className="text-[12.5px] text-muted">
           {columns.length} of {all.length} fields shown on each side. The order is the call side, outermost first, ending
-          at the strike; puts mirror it. Highlights (highest = blue, ≥ threshold % = yellow) and footer totals apply to
+          at the strike; puts mirror it. Highlight fills apply only to columns selected in Settings; footer totals apply to
           every numeric column.
         </p>
 

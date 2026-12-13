@@ -1,103 +1,122 @@
 {
-  "$comment": "Single source of truth for chain columns (TASK 5). Read by the web app (columns registry) and by the backend (app/fields.py maps raw Nubra payload fields onto these keys). 'sources' lists EVERY field of each payload: a string maps to a field key, {key, scale} converts units, '@id' marks identity fields (ids, symbols, strike) that are not columns. Fields a payload adds later and that are not listed here still reach the chain as '<source>_<name>' and show up in the 'Other' group automatically.",
-  "groups": ["Price", "Quantity", "Bid/Ask and depth", "OI", "Volume", "Greeks", "Change from day open", "Change from previous close", "Analytics", "Other"],
+  "$comment": "Single source of truth for chain columns: every field Nubra sends. Read by the web app (columns registry) and the backend (app/fields.py maps raw Nubra payload fields onto these keys). 'sources' lists every field of each payload: a string maps to a field key, {key, scale} converts units, '@id' marks identity fields. A field Nubra adds later reaches the chain as 'nubra_<name>' and appears in the 'Other' group automatically.",
+  "groups": ["Price", "Quantity", "Bid/Ask and depth", "OI", "Volume", "Greeks", "Other"],
   "fields": [
-    { "key": "ltp", "label": "LTP", "type": "price", "group": "Price" },
-    { "key": "chg", "label": "Chg", "type": "price", "group": "Price", "signed": true, "derived": "LTP - previous close" },
-    { "key": "chg_pct", "label": "Chg %", "type": "percent", "group": "Price", "signed": true, "derived": "Chg / previous close" },
-    { "key": "prev_close_px", "label": "Prev Close", "type": "price", "group": "Price" },
-    { "key": "open", "label": "Open", "type": "price", "group": "Price" },
-    { "key": "high", "label": "High", "type": "price", "group": "Price" },
-    { "key": "low", "label": "Low", "type": "price", "group": "Price" },
-    { "key": "chg_feed", "label": "Chg (feed)", "type": "price", "group": "Price", "signed": true },
-    { "key": "chg_pct_feed", "label": "Chg % (feed)", "type": "percent", "group": "Price", "signed": true },
-    { "key": "price_pcp", "label": "Price PCP", "type": "price", "group": "Price" },
-    { "key": "indicative_close", "label": "Indicative Close", "type": "price", "group": "Price" },
-
-    { "key": "ltq", "label": "LTQ", "type": "quantity", "group": "Quantity" },
-    { "key": "lot_size", "label": "Lot Size", "type": "quantity", "group": "Quantity", "agg": "avg" },
-
-    { "key": "bid", "label": "Bid", "type": "price", "group": "Bid/Ask and depth" },
-    { "key": "ask", "label": "Ask", "type": "price", "group": "Bid/Ask and depth" },
-    { "key": "bq", "label": "Bid Qty", "type": "quantity", "group": "Bid/Ask and depth" },
-    { "key": "aq", "label": "Ask Qty", "type": "quantity", "group": "Bid/Ask and depth" },
-    { "key": "bid_orders", "label": "Bid Orders", "type": "quantity", "group": "Bid/Ask and depth" },
-    { "key": "ask_orders", "label": "Ask Orders", "type": "quantity", "group": "Bid/Ask and depth" },
-    { "key": "total_bid_qty", "label": "Total Bid Qty", "type": "quantity", "group": "Bid/Ask and depth" },
-    { "key": "total_ask_qty", "label": "Total Ask Qty", "type": "quantity", "group": "Bid/Ask and depth" },
-    { "key": "spread", "label": "Spread", "type": "price", "group": "Bid/Ask and depth", "derived": "Ask - Bid" },
-    { "key": "spread_pct", "label": "Spread %", "type": "percent", "group": "Bid/Ask and depth", "derived": "(Ask - Bid) / mid" },
-
-    { "key": "oi", "label": "OI", "type": "quantity", "group": "OI" },
-    { "key": "oi_chg", "label": "OI Chg", "type": "quantity", "group": "OI", "signed": true, "derived": "OI - previous OI" },
-    { "key": "oi_chg_pct", "label": "OI Chg %", "type": "percent", "group": "OI", "signed": true },
-    { "key": "prev_oi", "label": "Prev OI", "type": "quantity", "group": "OI" },
-
-    { "key": "volume", "label": "Volume", "type": "quantity", "group": "Volume" },
-    { "key": "tick_volume", "label": "Tick Volume", "type": "quantity", "group": "Volume" },
-    { "key": "volume_oi", "label": "Volume OI", "type": "quantity", "group": "Volume" },
-
-    { "key": "iv", "label": "IV", "type": "percent", "group": "Greeks", "agg": "avg" },
-    { "key": "mark_iv", "label": "Mark IV", "type": "percent", "group": "Greeks" },
-    { "key": "delta", "label": "Delta", "type": "greek", "group": "Greeks", "decimals": 4 },
-    { "key": "gamma", "label": "Gamma", "type": "greek", "group": "Greeks", "decimals": 5 },
-    { "key": "theta", "label": "Theta", "type": "greek", "group": "Greeks", "decimals": 2 },
-    { "key": "vega", "label": "Vega", "type": "greek", "group": "Greeks", "decimals": 2 },
-
-    { "key": "intrinsic", "label": "Intrinsic", "type": "price", "group": "Analytics" },
-    { "key": "time_value", "label": "Time Val", "type": "price", "group": "Analytics", "agg": "sum" },
-    { "key": "moneyness_pct", "label": "Moneyness %", "type": "percent", "group": "Analytics", "signed": true, "derived": "(strike - basis) / basis" },
-    { "key": "pcr_strike", "label": "PCR (strike)", "type": "greek", "group": "Analytics", "decimals": 2, "derived": "put OI / call OI at this strike" },
-    { "key": "premium_lot", "label": "Premium / Lot", "type": "price", "group": "Analytics", "derived": "LTP x lot size" },
-    { "key": "oi_value", "label": "OI Value", "type": "quantity", "group": "Analytics", "derived": "OI x LTP" },
-
-    { "key": "ts", "label": "Last Update", "type": "time", "group": "Other" }
+    {"key": "ltp", "label": "LTP", "type": "price", "group": "Price"},
+    {"key": "open", "label": "Open", "type": "price", "group": "Price"},
+    {"key": "high", "label": "High", "type": "price", "group": "Price"},
+    {"key": "low", "label": "Low", "type": "price", "group": "Price"},
+    {"key": "chg_feed", "label": "Chg (feed)", "type": "price", "group": "Price", "signed": true},
+    {"key": "chg_pct_feed", "label": "Chg % (feed)", "type": "percent", "group": "Price", "signed": true},
+    {"key": "prev_close", "label": "Prev Close", "type": "price", "group": "Price"},
+    {"key": "price_pcp", "label": "Price PCP", "type": "price", "group": "Price"},
+    {"key": "indicative_close", "label": "Indicative Close", "type": "price", "group": "Price"},
+    {"key": "ltq", "label": "LTQ", "type": "quantity", "group": "Quantity"},
+    {"key": "lot_size", "label": "Lot Size", "type": "quantity", "group": "Quantity", "agg": "avg"},
+    {"key": "bid", "label": "Bid", "type": "price", "group": "Bid/Ask and depth"},
+    {"key": "ask", "label": "Ask", "type": "price", "group": "Bid/Ask and depth"},
+    {"key": "bq", "label": "Bid Qty", "type": "quantity", "group": "Bid/Ask and depth"},
+    {"key": "aq", "label": "Ask Qty", "type": "quantity", "group": "Bid/Ask and depth"},
+    {"key": "bid_orders", "label": "Bid Orders", "type": "quantity", "group": "Bid/Ask and depth"},
+    {"key": "ask_orders", "label": "Ask Orders", "type": "quantity", "group": "Bid/Ask and depth"},
+    {"key": "total_bid_qty", "label": "Total Bid Qty", "type": "quantity", "group": "Bid/Ask and depth"},
+    {"key": "total_ask_qty", "label": "Total Ask Qty", "type": "quantity", "group": "Bid/Ask and depth"},
+    {"key": "oi", "label": "OI", "type": "quantity", "group": "OI"},
+    {"key": "prev_oi", "label": "Prev OI", "type": "quantity", "group": "OI"},
+    {"key": "volume", "label": "Volume", "type": "quantity", "group": "Volume"},
+    {"key": "tick_volume", "label": "Tick Volume", "type": "quantity", "group": "Volume"},
+    {"key": "volume_oi", "label": "Volume OI", "type": "quantity", "group": "Volume"},
+    {"key": "iv", "label": "IV", "type": "percent", "group": "Greeks", "agg": "avg"},
+    {"key": "delta", "label": "Delta", "type": "greek", "group": "Greeks", "decimals": 4},
+    {"key": "gamma", "label": "Gamma", "type": "greek", "group": "Greeks", "decimals": 5},
+    {"key": "theta", "label": "Theta", "type": "greek", "group": "Greeks", "decimals": 2},
+    {"key": "vega", "label": "Vega", "type": "greek", "group": "Greeks", "decimals": 2},
+    {"key": "ts", "label": "Last Update", "type": "time", "group": "Other"}
   ],
-  "internal": { "prev_close": "feeds the derived Chg / Chg % and Prev Close columns (the chain leg's prev_close is the anchor record)" },
-  "changes": {
-    "$comment": "Per baseline: the change of these fields since the day open / previous close, plus their % change (backend anchors.FIELDS).",
-    "fields": ["ltp", "oi", "iv", "delta", "gamma", "theta", "vega"],
-    "baselines": { "dopen": { "group": "Change from day open", "suffix": "open", "source": "chg_from_open" },
-                   "dprev": { "group": "Change from previous close", "suffix": "prev", "source": "chg_from_prev" } }
-  },
   "sources": {
     "nubra.option": {
       "$comment": "nubra_python_sdk.ticker.validation.OptionData (WebSocket option chain / greeks) and marketdata.validation.OptionData (REST option chain, same attribute names). Prices are in paise.",
-      "ref_id": "@id", "strike_price": "@id",
-      "timestamp": { "key": "ts", "scale": "ns_ms" },
+      "ref_id": "@id",
+      "strike_price": "@id",
+      "timestamp": {
+        "key": "ts",
+        "scale": "ns_ms"
+      },
       "lot_size": "lot_size",
-      "last_traded_price": { "key": "ltp", "scale": "paise" },
+      "last_traded_price": {
+        "key": "ltp",
+        "scale": "paise"
+      },
       "last_traded_price_change": "chg_feed",
-      "iv": { "key": "iv", "scale": "iv" },
-      "delta": "delta", "gamma": "gamma", "theta": "theta", "vega": "vega",
+      "iv": {
+        "key": "iv",
+        "scale": "iv"
+      },
+      "delta": "delta",
+      "gamma": "gamma",
+      "theta": "theta",
+      "vega": "vega",
       "volume": "volume",
       "open_interest": "oi",
       "previous_open_interest": "prev_oi",
-      "price_pcp": { "key": "price_pcp", "scale": "paise" }
+      "price_pcp": {
+        "key": "price_pcp",
+        "scale": "paise"
+      }
     },
     "nubra.orderbook": {
       "$comment": "nubra_python_sdk.ticker.validation.OrderBookWrapper; bids/asks are Orders(price, quantity, num_orders) -> bid/ask/bq/aq/bid_orders/ask_orders/total_*_qty.",
       "ref_id": "@id",
-      "timestamp": { "key": "ts", "scale": "ns_ms" },
-      "last_traded_price": { "key": "ltp", "scale": "paise" },
+      "timestamp": {
+        "key": "ts",
+        "scale": "ns_ms"
+      },
+      "last_traded_price": {
+        "key": "ltp",
+        "scale": "paise"
+      },
       "last_traded_quantity": "ltq",
       "volume": "volume",
-      "bids": "@depth", "asks": "@depth"
+      "bids": "@depth",
+      "asks": "@depth"
     },
-    "nubra.orders": { "price": "@depth", "quantity": "@depth", "num_orders": "@depth" },
+    "nubra.orders": {
+      "price": "@depth",
+      "quantity": "@depth",
+      "num_orders": "@depth"
+    },
     "nubra.index": {
       "$comment": "nubra_python_sdk.ticker.validation.IndexDataWrapper (indices and stocks, ~1 s snapshots).",
-      "indexname": "@id", "exchange": "@id",
-      "timestamp": { "key": "ts", "scale": "ns_ms" },
-      "index_value": { "key": "ltp", "scale": "paise" },
-      "high_index_value": { "key": "high", "scale": "paise" },
-      "low_index_value": { "key": "low", "scale": "paise" },
+      "indexname": "@id",
+      "exchange": "@id",
+      "timestamp": {
+        "key": "ts",
+        "scale": "ns_ms"
+      },
+      "index_value": {
+        "key": "ltp",
+        "scale": "paise"
+      },
+      "high_index_value": {
+        "key": "high",
+        "scale": "paise"
+      },
+      "low_index_value": {
+        "key": "low",
+        "scale": "paise"
+      },
       "volume": "volume",
       "changepercent": "chg_pct_feed",
       "tick_volume": "tick_volume",
-      "prev_close": { "key": "prev_close", "scale": "paise" },
+      "prev_close": {
+        "key": "prev_close",
+        "scale": "paise"
+      },
       "volume_oi": "volume_oi",
-      "indicative_close_price": { "key": "indicative_close", "scale": "paise" }
+      "indicative_close_price": {
+        "key": "indicative_close",
+        "scale": "paise"
+      }
     }
   }
 }

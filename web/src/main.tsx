@@ -11,11 +11,10 @@ import { applyTheme, usePrefs } from "./lib/store";
 import DesktopPage from "./pages/Desktop";
 
 const OptionChain = lazy(() => import("./pages/OptionChain"));
-const Recorder = lazy(() => import("./pages/Recorder"));
 const Settings = lazy(() => import("./pages/Settings"));
-const DebugFutures = lazy(() => import("./pages/DebugFutures"));
 const Compare = lazy(() => import("./pages/Compare"));
 const OrderFlow = lazy(() => import("./pages/OrderFlow"));
+const Arbitrage = lazy(() => import("./pages/Arbitrage"));
 
 function AuthGate() {
   const [need, setNeed] = useState(false);
@@ -34,7 +33,7 @@ function AuthGate() {
         api("/api/login", { method: "POST", body: JSON.stringify({ key }) }).then(() => location.reload()).catch((x) => setErr(x.message));
       }}>
         <h2 className="text-[18px] font-semibold">Password required</h2>
-        <p className="text-[13px] text-muted">Viewing is open; changing schedules needs the admin password.</p>
+        <p className="text-[13px] text-muted">Enter the password to view this desk.</p>
         <input autoFocus type="password" className="field w-full" value={key} onChange={(e) => setKey(e.target.value)} aria-label="Password" />
         {err && <div className="text-[13px] text-down">{err}</div>}
         <button className="btn w-full justify-center">Sign in</button>
@@ -61,10 +60,9 @@ function App() {
             <Route path="/" element={<DesktopPage />} />
             <Route path="/chain" element={<OptionChain />} />
             <Route path="/orderflow" element={<OrderFlow />} />
-            <Route path="/recorder" element={<Recorder />} />
             <Route path="/settings" element={<Settings />} />
-            <Route path="/debug/futures" element={<DebugFutures />} />
             <Route path="/compare" element={<Compare />} />
+            <Route path="/arbitrage" element={<Arbitrage />} />
             <Route path="*" element={<DesktopPage />} />
           </Routes>
         </Suspense>

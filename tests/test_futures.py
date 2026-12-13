@@ -1,9 +1,7 @@
 """Futures summary (app/futures.py) and GET /api/futures/summary - TASK 4."""
-import time
 from datetime import date
 
 import pytest
-from fastapi.testclient import TestClient
 
 from app import futures as F
 from app.models import Instrument, future_id
@@ -84,51 +82,6 @@ def test_summary_without_index_price():
 
 
 # ------------------------------------------------------------------ API (USE_MOCK)
-@pytest.fixture
-def client(mock_settings):
-    from app.main import create_app
-    with TestClient(create_app(mock_settings)) as c:
-        yield c
-
-
-def _wait_prices(client, sym, n):
-    for _ in range(60):
-        r = client.get(f"/api/futures/summary?symbol={sym}").json()
-        if r["spot"]["price"] is not None and sum(f["price"] is not None for f in r["futures"]) >= n:
-            return r
-        time.sleep(0.25)
-    raise AssertionError(r)
-
-
-@pytest.mark.parametrize("sym", ["NIFTY", "BANKNIFTY", "FINNIFTY", "SENSEX"])
-def test_api_three_futures_per_index(client, sym):
-    r = _wait_prices(client, sym, 3)
-    assert len(r["futures"]) == 3
-    exps = [f["expiry"] for f in r["futures"]]
-    assert exps == sorted(exps) and len(set(exps)) == 3
-    spot = r["spot"]["price"]
-    for f in r["futures"]:
-        assert f["missing"] is None
-        # the difference is exactly future - index (prices are read in the same request)
-        assert f["basis_points"] == pytest.approx(f["price"] - spot, abs=0.011)
-        assert f["basis_pct"] == pytest.approx((f["price"] - spot) / spot * 100, abs=0.001)
-        assert f["basis_points"] > 0                     # mock futures trade at carry (premium)
-        assert f["days_to_expiry"] >= 0 and f["last_tick_ts"]
-        assert {"price", "change", "change_pct", "basis_points", "basis_pct", "days_to_expiry", "last_tick_ts"} <= f.keys()
-
-
-def test_api_stock_futures_and_debug(client):
-    r = client.get("/api/futures/summary?symbol=RELIANCE").json()
-    assert len(r["futures"]) == 3
-    d = client.get("/api/futures/debug").json()
-    groups = {(g["group"], g["symbol"]): g for g in d["groups"]}
-    for sym in ("NIFTY", "BANKNIFTY", "FINNIFTY", "SENSEX"):
-        assert len(groups[("index", sym)]["futures"]) == 3
-        assert all(f["subscribed"] for f in groups[("index", sym)]["futures"])
-    assert ("stock", "HDFCBANK") in groups and not [g for g in groups if g[0] == "crypto"]
-    assert client.get("/api/futures/summary?symbol=NOPE").status_code == 404
-
-
 def test_master_drops_binance_rows_from_an_old_cache(tmp_path):
     """Caches written while crypto was part of the app may still hold Binance rows: they are dropped."""
     import types

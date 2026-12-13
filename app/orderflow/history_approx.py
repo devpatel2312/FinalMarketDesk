@@ -16,7 +16,7 @@ from __future__ import annotations
 import asyncio
 import gzip
 import logging
-import math
+
 import time
 from dataclasses import dataclass, field
 from datetime import date, datetime, time as dtime, timezone

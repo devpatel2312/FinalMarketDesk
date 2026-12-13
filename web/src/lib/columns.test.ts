@@ -8,15 +8,14 @@ import type { Leg, Row } from "./types";
 // Field keys a chain leg carries after app/fields.py mapped a Nubra option + order book message
 // (tests/test_fields.py checks the raw -> key side).
 const NUBRA_LEG = ["ltp", "iv", "delta", "gamma", "theta", "vega", "volume", "oi", "prev_oi", "lot_size", "chg_feed", "price_pcp",
-  "ltq", "bid", "ask", "bq", "aq", "bid_orders", "ask_orders", "total_bid_qty", "total_ask_qty", "ts",
-  "chg", "chg_pct", "oi_chg", "oi_chg_pct", "intrinsic", "time_value", "prev_close_px"];
+  "ltq", "bid", "ask", "bq", "aq", "bid_orders", "ask_orders", "total_bid_qty", "total_ask_qty", "ts"];
 
-const leg = (o: Record<string, unknown>): Leg => ({ id: "X", chg_from_open: null, chg_from_prev: null, prev_close: null, day_open: null, ...o } as unknown as Leg);
+const leg = (o: Record<string, unknown>): Leg => ({ id: "X", ...o } as unknown as Leg);
 const row = (strike: number, ce: Record<string, unknown> | null, pe: Record<string, unknown> | null = null): Row =>
   ({ strike, ce: ce && leg(ce), pe: pe && leg(pe) });
 
 describe("column registry (TASK 5)", () => {
-  it("has a column for every catalogue field and every change field, with type and formatter", () => {
+  it("has a column for every catalogue field, with type and formatter", () => {
     for (const f of catalog.fields) {
       const c = COL[f.key];
       expect(c, f.key).toBeDefined();
@@ -24,12 +23,8 @@ describe("column registry (TASK 5)", () => {
       expect(GROUPS).toContain(c.group);
       expect(typeof formatValue(c, 1234567.891, "indian")).toBe("string");
     }
-    for (const b of Object.keys(catalog.changes.baselines)) for (const f of catalog.changes.fields) {
-      expect(COL[`${b}_${f}`]).toBeDefined();
-      expect(COL[`${b}_${f}_pct`]).toBeDefined();
-    }
     expect(new Set(COLUMNS.map((c) => c.group))).toEqual(new Set(GROUPS));
-    expect(COLUMNS.length).toBeGreaterThanOrEqual(70);         // Nubra fields + derived + change columns
+    expect(COLUMNS.length).toBe(catalog.fields.length);          // only fields Nubra sends
   });
 
   it("covers every field of a Nubra option leg (none falls back to 'unknown')", () => {
@@ -52,33 +47,27 @@ describe("column registry (TASK 5)", () => {
   });
 
   it("default is CE OI Chg | CE OI | CE Volume | CE LTP | Strike | PE LTP | PE Volume | PE OI | PE OI Chg", () => {
-    expect(DEFAULT_COLUMNS).toEqual(["oi_chg", "oi", "volume", "ltp"]);
-    expect([...DEFAULT_COLUMNS].reverse()).toEqual(["ltp", "volume", "oi", "oi_chg"]);       // put side mirrors
+    expect(DEFAULT_COLUMNS).toEqual(["oi", "volume", "iv", "ltp"]);
+    expect([...DEFAULT_COLUMNS].reverse()).toEqual(["ltp", "iv", "volume", "oi"]);       // put side mirrors
   });
 
-  it("migrates the old d_* ids by the baseline setting", () => {
-    expect(migrateColumns(["delta", "d_iv", "d_vega", "s_rev"], "open")).toEqual(["delta", "dopen_iv", "dopen_vega"]);
-    expect(migrateColumns(["d_oi"], "prev")).toEqual(["dprev_oi"]);
+  it("drops saved column ids that no longer exist", () => {
+    expect(migrateColumns(["delta", "oi_chg", "dopen_iv", "ltp", "nubra_x", "delta"])).toEqual(["delta", "ltp", "nubra_x"]);
   });
 
   it("formats with Indian grouping, percent and time", () => {
     expect(formatValue(COL.oi, 12345678, "indian")).toBe("1,23,45,678");
     expect(formatValue(COL.oi, 12345678, "intl")).toBe("12,345,678");
-    expect(formatValue(COL.oi_chg, 1500, "indian")).toBe("+1,500");
     expect(formatValue(COL.iv, 15.556, "indian")).toBe("15.56%");
     expect(formatValue(COL.ltp, null, "indian")).toBe("—");
     expect(formatValue(COL.ts, Date.UTC(2026, 10, 30, 4, 0, 5), "indian")).toBe("09:30:05");
   });
 
-  it("derived columns", () => {
-    const r = row(25000, { bid: 99, ask: 101, ltp: 100, lot_size: 75, oi: 2000 }, { oi: 3000 });
+  it("has no computed columns: every value is read straight from the leg", () => {
+    const r = row(25000, { bid: 99, ask: 101, ltp: 100, oi: 2000 });
     const ctx = { strike: 25000, side: "ce" as const, row: r, basis: 24500, analytics: null };
-    expect(COL.spread.get(r.ce, ctx)).toBe(2);
-    expect(COL.spread_pct.get(r.ce, ctx)).toBe(2);
-    expect(COL.premium_lot.get(r.ce, ctx)).toBe(7500);
-    expect(COL.oi_value.get(r.ce, ctx)).toBe(200000);
-    expect(COL.pcr_strike.get(r.ce, ctx)).toBe(1.5);
-    expect(COL.moneyness_pct.get(r.ce, ctx)).toBeCloseTo(2.0408, 3);
+    for (const c of COLUMNS) expect(c.get(r.ce, ctx)).toBe(((r.ce as any)[c.id] ?? null));
+    expect(COL.spread).toBeUndefined();
   });
 
   it("every numeric column has a footer aggregate and takes part in highlighting", () => {

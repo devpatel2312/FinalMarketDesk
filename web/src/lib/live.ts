@@ -3,7 +3,7 @@
 import { useEffect, useRef } from "react";
 import { useConn } from "./store";
 
-type Channel = "tick" | "candle" | "depth" | "chain" | "sr";
+type Channel = "tick" | "depth" | "chain" | "sr";
 type Listener = (payload: any, key: string) => void;
 
 const FLUSH_MS = 50;              // 20 updates / second max
@@ -53,7 +53,7 @@ class LiveSocket {
     const frames = this.queue; this.queue = [];
     // coalesce: for each channel/key keep frames in order (diffs must all apply)
     for (const f of frames) {
-      for (const ch of ["tick", "candle", "depth", "chain", "sr"] as Channel[]) {
+      for (const ch of ["tick", "depth", "chain", "sr"] as Channel[]) {
         const m = f[ch];
         if (!m) continue;
         for (const [k, v] of Object.entries(m)) this.listeners.get(`${ch}|${k}`)?.forEach((l) => l(v, k));

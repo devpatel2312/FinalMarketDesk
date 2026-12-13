@@ -2,7 +2,7 @@
 from __future__ import annotations
 
 from app.orderflow import config
-from app.orderflow.models import Aggressor, OptType, Venue
+from app.orderflow.models import OptType, Venue
 from app.orderflow.normalize import nubra as nb
 
 

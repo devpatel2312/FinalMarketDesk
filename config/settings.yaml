@@ -2,10 +2,6 @@
 # Loaded and validated by app/orderflow/config.py (unknown keys are an error, so typos fail fast).
 # NSE / BSE / MCX via Nubra. Times are IST unless stated.
 
-sources:
-  india: nubra            # nubra | replay
-  replay_date: null       # YYYY-MM-DD when a source is "replay"
-
 underlyings:
   # Quick tabs in the symbol picker. Every optionable underlying the sources list is still selectable.
   favourites: [NIFTY, BANKNIFTY, SENSEX]
@@ -125,9 +121,6 @@ ui:
     approx_opacity: 0.45                 # approximate (historical) footprint cells
     no_data_marker: "#6b7280"
 
-recording:
-  enabled: false                       # live order flow stays on, but no event/profile/snapshot files are written
-  dir: data/{env}/orderflow             # {env} = PROD / UAT
-  snapshot_every_s: 1
-  rotate: daily
+cache:
+  dir: data/{env}/orderflow             # {env} = PROD / UAT: approximate-history cache, market-closed snapshots
   closed_snapshot_cache: true            # cache the REST last-session snapshot so restarts are instant

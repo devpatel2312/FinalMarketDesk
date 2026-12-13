@@ -23,7 +23,6 @@ NUBRA HAS NO HISTORICAL BID/ASK QUANTITIES OR DEPTH. It does have historical top
 - The ladder (resting quantity) exists only where we captured live data ourselves.
 - The exact footprint exists only where we captured live data ourselves.
 - An APPROXIMATE footprint can be backfilled for past candles (see "HISTORICAL APPROXIMATE FOOTPRINT" below). It is always labelled "approx." and is never mixed with live-captured cells in the same candle.
-- Every snapshot and trade we capture must be recorded to local storage so it can be replayed later.
 - Candles with neither captured nor approximate data show as plain candles with a subtle "no order-flow data" marker.
 
 ### Source facts that the rest of the spec relies on (verified in Prompt 1)
@@ -121,15 +120,14 @@ For past candles that have no live-captured data, the footprint can be backfille
 ## PRICE BUCKETS
 Configurable bucket size per underlying: NIFTY 5, BANKNIFTY 10, SENSEX 10 points. Underlyings without an explicit setting use `auto`: about 0.02% of the underlying price, rounded to the tick size / a "nice" step (stock and commodity options). Ladder and footprint both aggregate into buckets.
 
-## RECORDING AND REPLAY
-- Record every raw feed message (timestamped, IST) plus computed snapshots to local storage: SQLite with WAL, or Parquet partitioned by date/index. Use a writer queue so recording never blocks the live path.
-- Replay mode: pick a date, stream the recorded data through the SAME pipeline at 1x/5x/20x/max speed. The UI gets a replay bar.
-- Candles: fetch historical OHLC from Nubra for the chart background (1m/3m/5m/15m timeframes). Order-flow overlays only where recorded data exists.
+## LIVE ONLY (no recording)
+- Nothing is recorded: live order flow exists while a chart is open; past days come from the approximate backfill.
+- Candles: fetch historical OHLC from Nubra for the chart background. Order-flow overlays only where live or approximate data exists.
 
 ## NO MOCK DATA
 Use real Nubra data only.
 
-When the market is closed (weekends, holidays, after hours), Nubra still serves the last tick of the last trading session. In that case the app must start normally from Nubra: load that last option chain, depth and quotes, run the full pricing and ladder pipeline on it, and render a static ladder on the last candle. Show a "Market closed – last session snapshot (date/time)" badge. Live trade detection simply sits idle until ticks start changing. Switch the source between `nubra|replay` (config/CLI flags on the existing `run.py`). Test fixtures must be REAL Nubra responses saved to `tests/fixtures/` by a capture script, never generated data.
+When the market is closed (weekends, holidays, after hours), Nubra still serves the last tick of the last trading session. In that case the app must start normally from Nubra: load that last option chain, depth and quotes, run the full pricing and ladder pipeline on it, and render a static ladder on the last candle. Show a "Market closed – last session snapshot (date/time)" badge. Live trade detection simply sits idle until ticks start changing. Test fixtures must be REAL Nubra responses saved to `tests/fixtures/` by a capture script, never generated data.
 
 ## ARCHITECTURE
 Built **inside the existing Market Desk app**, not as a separate project, so the chain page can link to it and only one Nubra session is used.
@@ -230,5 +228,4 @@ Bulls = CE buyers + PE writers. Bears = CE writers + PE buyers. Buyers deploy PR
 
 ### 7. Performance and determinism
 - Vectorise per tick across the whole chain. Per-candle accumulators are incremental; nothing is recomputed from raw ticks.
-- Pricing recomputes run on a fixed grid of receive times (`recompute_ms`), not on the wall clock. The recorder stores each event's receive time, so a replay feeds the same events through the same grid and rebuilds identical footprints and profiles.
-- Profiles are also written to the recorder (kind `prof`) for inspection.
+- Pricing recomputes run on a fixed grid of receive times (`recompute_ms`), not on the wall clock, so the same events always produce identical footprints and profiles.

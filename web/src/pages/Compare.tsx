@@ -1,5 +1,5 @@
 /** Compare chart (TASK 6): up to 6 series - futures (any expiry or continuous), index, stock, option,
- *  fetched on demand (/api/compare/candles: Nubra historical or the mock), aligned on one time grid (lib/compare.ts) and drawn with lightweight-charts:
+ *  fetched on demand (/api/compare/candles: Nubra historical), aligned on one time grid (lib/compare.ts) and drawn with lightweight-charts:
  *  candles (first series) or lines; absolute / % change / rebased to 100; difference A - B (points or %)
  *  or ratio A / B in a pane below with a zero (or 1.0) line. Pan / zoom loads older data lazily, the
  *  crosshair is shared by both panes, the legend shows every value and the difference at the cursor,
@@ -18,13 +18,12 @@ import {
   type Overlay, presetRange, RANGE_TF, type RangePreset, ratio, TF_MS, windowFilter,
 } from "../lib/compare";
 import { indian } from "../lib/format";
-import { useLive } from "../lib/live";
 import type { Instrument } from "../lib/types";
 
 const COLORS = ["#3B7BFF", "#F59E0B", "#10B981", "#EC4899", "#8B5CF6", "#06B6D4"];
 const MAX_SERIES = 6;
 const TFS = ["1m", "2m", "3m", "5m", "15m", "30m", "1h", "1d", "1w"];
-const LIVE_TFS = new Set(["1m", "3m", "5m", "15m", "30m", "1h", "1d"]);          // built live by the recorder
+const LIVE_TFS = new Set(["1m", "3m", "5m", "15m", "30m", "1h", "1d"]);          
 const PRESETS: { value: RangePreset; label: string }[] = [
   { value: "today", label: "Today" }, { value: "2d", label: "2D" }, { value: "5d", label: "5D" }, { value: "1w", label: "1W" },
   { value: "1m", label: "1M" }, { value: "3m", label: "3M" }, { value: "custom", label: "Custom" },
@@ -281,8 +280,16 @@ async function fetchSeries(id: string, tf: string, from: number, to: number): Pr
   }
 }
 
+/** Keeps the newest bars current: re-reads the last 30 minutes from Nubra every 30 s (no live candle stream). */
 function LiveCandle({ id, tf, onCandle }: { id: string; tf: string; onCandle: (id: string, c: Bar) => void }) {
-  useLive("candle", `${id}|${tf}`, (c: Bar) => onCandle(id, c));
+  useEffect(() => {
+    const tick = () => {
+      const now = Date.now();
+      fetchSeries(id, tf, now - 30 * 60_000, now).then((r) => r.bars.forEach((b) => onCandle(id, b))).catch(() => undefined);
+    };
+    const t = setInterval(tick, 30_000);
+    return () => clearInterval(t);
+  }, [id, tf, onCandle]);
   return null;
 }
 

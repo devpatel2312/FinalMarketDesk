@@ -5,7 +5,7 @@
       .\scripts\deploy.ps1 -Server ubuntu@203.0.113.10 -Key C:\keys\lightsail.pem -Domain markets.example.com
 
   First run : installs Docker, copies the code, creates the server .env from your local .env plus
-              DOMAIN, ADMIN_KEY and CLICKHOUSE_PASSWORD (generated, printed once), starts everything.
+              DOMAIN and API_KEY (generated, printed once), starts everything.
   Later runs: copies the new code and rebuilds; the server's .env is kept as it is.
   Without -Domain the site is https://<server-ip>.sslip.io (free name that points at the IP).
   Requirements: SSH access to the server (key file via -Key, or your default SSH key), ports 80 and
@@ -59,10 +59,9 @@ $admin = $null
 if ($hasEnv -ne "yes") {
     scp @sshOpts -q .env "${Server}:$Dir/.env"
     $admin = New-Secret 20
-    $chpw = New-Secret 28
     # strip Windows line endings first (a trailing \r would end up inside values such as the MPIN)
-    Invoke-Remote ("cd ~/$Dir && chmod 600 .env && sed -i 's/\r$//' .env && sed -i '/^HOST=/d;/^PORT=/d;/^USE_MOCK=/d;/^STORAGE=/d' .env && " +
-        "printf '\nUSE_MOCK=0\nDOMAIN=$Domain\nADMIN_KEY=$admin\nCLICKHOUSE_PASSWORD=$chpw\n' >> .env")
+    Invoke-Remote ("cd ~/$Dir && chmod 600 .env && sed -i 's/\r$//' .env && sed -i '/^HOST=/d;/^PORT=/d' .env && " +
+        "printf '\nDOMAIN=$Domain\nAPI_KEY=$admin\n' >> .env")
 } else {
     Write-Host "    keeping the existing server .env"
 }
@@ -87,6 +86,6 @@ if ($ok) {
 }
 if ($admin) {
     Write-Host ""
-    Write-Host "ADMIN PASSWORD (needed only to change recording schedules): $admin" -ForegroundColor Cyan
-    Write-Host "It is stored on the server in ~/$Dir/.env (ADMIN_KEY). Save it somewhere safe."
+    Write-Host "SITE PASSWORD (asked once per browser): $admin" -ForegroundColor Cyan
+    Write-Host "It is stored on the server in ~/$Dir/.env (API_KEY). Save it somewhere safe."
 }

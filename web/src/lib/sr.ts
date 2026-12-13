@@ -62,22 +62,6 @@ export function useSR(symbol: string, expiry: string, basis: string, enabled = t
   return { data, error: q.error, isLoading: q.isLoading && !live };
 }
 
-/** USE_MOCK scenario player: every support and resistance state in turn (SR_SPEC section 2). */
-export interface SRScenario extends SRCurrent {
-  scenario: { step: number; steps: number; title: string; expect: { support: string; resistance: string }; next_in: number; step_seconds: number };
-}
-
-export function useSRScenario(enabled: boolean) {
-  return useQuery({
-    queryKey: ["sr-scenario"], enabled, refetchInterval: enabled ? 1000 : false, retry: false,
-    queryFn: () => api<SRScenario>("/api/sr/scenario"),
-  });
-}
-
-export async function restartSRScenario() {
-  await api("/api/sr/scenario/restart", { method: "POST", body: "{}" });
-}
-
 /** One row of sr_events (docs/SR_SPEC.md section 3). */
 export interface SREvent {
   ts: number; side: "S" | "R" | "B"; kind: string; strike: number | null; metric_used: string;
@@ -89,7 +73,7 @@ export interface SREvent {
 export interface SRPathItem { state: string; label: string; score: number; strike: number | null; start: number; end: number; duration_s: number; kind: string }
 
 export interface SRStory {
-  symbol: string; expiry: string; date: string; threshold: number; verdict: string; scenario?: boolean;
+  symbol: string; expiry: string; date: string; threshold: number; verdict: string;
   state_path: Record<"S" | "R", SRPathItem[]>;
   events: SREvent[];
   samples: Record<"S" | "R", { ts: number; leader_strike: number; leader_pct: number; c1_strike: number | null; c1_pct: number | null; c2_strike: number | null; c2_pct: number | null; price: number | null }[]>;
@@ -98,13 +82,12 @@ export interface SRStory {
   counters: { shifts_up: Record<"S" | "R", number>; shifts_down: Record<"S" | "R", number>; flips: Record<"S" | "R", number>; time_in_state: Record<string, number>; confusion_minutes: number };
 }
 
-/** Story for the drawer: live symbol/expiry/date, or the USE_MOCK scenario player. */
-export function useSRStory(symbol: string, expiry: string, date: string | null, open: boolean, scenario = false) {
+/** Today's S/R story for the drawer (kept in memory by the server since it started). */
+export function useSRStory(symbol: string, expiry: string, open: boolean) {
   return useQuery({
-    queryKey: ["sr-story", scenario ? "SCENARIO" : symbol, scenario ? "demo" : expiry, scenario ? null : date],
-    enabled: open && (scenario || (!!symbol && !!expiry)),
-    refetchInterval: open ? (scenario ? 2_000 : 15_000) : false,
-    queryFn: () => api<SRStory>(scenario ? "/api/sr/scenario/story" : `/api/sr/story?${qs({ symbol, expiry, date })}`),
+    queryKey: ["sr-story", symbol, expiry], enabled: open && !!symbol && !!expiry,
+    refetchInterval: open ? 15_000 : false,
+    queryFn: () => api<SRStory>(`/api/sr/story?${qs({ symbol, expiry })}`),
   });
 }
 

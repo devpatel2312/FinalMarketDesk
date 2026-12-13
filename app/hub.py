@@ -1,13 +1,12 @@
 """WS /live fan-out.
 
-Client -> server:  {"op": "sub" | "unsub", "channel": "tick"|"candle"|"depth"|"chain"|"sr", "keys": [...]}
+Client -> server:  {"op": "sub" | "unsub", "channel": "tick"|"depth"|"chain"|"sr", "keys": [...]}
   sr     key = "<symbol>|<expiry YYYY-MM-DD>|<spot|future>"  (pushed only when the S/R signature changes)
   tick   key = instrument_id
-  candle key = "<instrument_id>|<tf>"
   depth  key = instrument_id
   chain  key = "<symbol>|<expiry YYYY-MM-DD>|<spot|future>"
 Server -> client (batched, at most every `interval` s):
-  {"t": ms, "tick": {iid: {changed fields}}, "candle": {key: candle}, "depth": {iid: book},
+  {"t": ms, "tick": {iid: {changed fields}}, "depth": {iid: book},
    "chain": {key: {"full": chain} | {"diff": {"rows": {strike: {"ce": {..}, "pe": {..}}}, "head": {..}}}}}
 Each client has a bounded queue; when it is full the oldest message is dropped.
 """
@@ -20,14 +19,13 @@ from datetime import date
 
 log = logging.getLogger("hub")
 QUEUE_MAX = 32
-FLAT_LEG = ("ltp", "chg", "chg_pct", "volume", "oi", "oi_chg", "oi_chg_pct", "bid", "ask", "bq", "aq", "iv",
-            "delta", "gamma", "theta", "vega", "intrinsic", "time_value")
+FLAT_LEG = ("ltp", "volume", "oi", "bid", "ask", "bq", "aq", "iv", "delta", "gamma", "theta", "vega")
 
 
 class Client:
     def __init__(self):
         self.q: asyncio.Queue = asyncio.Queue(maxsize=QUEUE_MAX)
-        self.subs: dict[str, set[str]] = {"tick": set(), "candle": set(), "depth": set(), "chain": set(), "sr": set()}
+        self.subs: dict[str, set[str]] = {"tick": set(), "depth": set(), "chain": set(), "sr": set()}
         self.sent_sr: dict[str, object] = {}
         self.sent_tick: dict[str, dict] = {}
         self.sent_chain: dict[str, dict] = {}
@@ -56,9 +54,6 @@ def _flat_chain(chain: dict) -> dict:
                 d = {f: leg.get(f) for f in FLAT_LEG}
                 d.update({f: v for f, v in leg.items() if f not in d and f != "id"
                           and (v is None or (isinstance(v, (int, float)) and not isinstance(v, bool)))})
-                for base in ("chg_from_open", "chg_from_prev"):
-                    for g, v in (leg.get(base) or {}).items():
-                        d[f"{base}.{g}"] = v
                 out[k][side] = d
     return out
 
@@ -92,7 +87,6 @@ class Hub:
 
     def remove(self, c: Client) -> None:
         self.clients.discard(c)
-        self._sync_candle_watch()
 
     def handle(self, c: Client, msg: dict) -> None:
         ch, keys = msg.get("channel"), [str(k) for k in (msg.get("keys") or [])][:500]
@@ -112,19 +106,6 @@ class Hub:
             if ch == "sr":
                 for k in keys:
                     c.sent_sr.pop(k, None)
-        if ch == "candle":
-            self._sync_candle_watch()
-
-    def _sync_candle_watch(self) -> None:
-        keys = set()
-        for c in self.clients:
-            for k in c.subs["candle"]:
-                if "|" in k:
-                    iid, tf = k.rsplit("|", 1)
-                    keys.add((iid, tf))
-        for iid, tf in keys:
-            self.live.watch_candles(iid, tf)
-        self.live.unwatch_candles(keys)
 
     def frame(self, c: Client, chains: dict[str, dict]) -> dict | None:
         msg: dict = {}
@@ -140,15 +121,6 @@ class Hub:
                 c.sent_tick[iid] = dict(st)
         if ticks:
             msg["tick"] = ticks
-        cand = {}
-        for k in c.subs["candle"]:
-            iid, _, tf = k.rpartition("|")
-            if (iid, tf) in self.live.dirty_candle:
-                cv = self.live.candle(iid, tf)
-                if cv:
-                    cand[k] = cv
-        if cand:
-            msg["candle"] = cand
         dep = {}
         for iid in c.subs["depth"]:
             if iid in self.live.dirty_depth:
@@ -170,8 +142,7 @@ class Hub:
                 d = diff_chain(c.sent_chain[k]["flat"], flat)
                 hd = {h: v for h, v in head.items() if c.sent_chain[k]["head"].get(h) != v}
                 if d or hd:
-                    chs[k] = {"diff": {"rows": d, "head": hd, "totals": cur["totals"],
-                                       "analytics": cur["analytics"], "oi_weighted": cur["oi_weighted"]}}
+                    chs[k] = {"diff": {"rows": d, "head": hd, "totals": cur["totals"], "analytics": cur["analytics"]}}
             c.sent_chain[k] = {"flat": flat, "head": head}
         if chs:
             msg["chain"] = chs
@@ -205,9 +176,7 @@ class Hub:
             m = self.frame(c, chains)
             if m:
                 c.push(m)
-        self.live.dirty_candle.clear()
         self.live.dirty_depth.clear()
-        self.live.dirty_tick.clear()
 
     async def run(self) -> None:
         while True:
@@ -218,9 +187,7 @@ class Hub:
                 except Exception:
                     log.exception("hub tick failed")
             else:
-                self.live.dirty_candle.clear()
                 self.live.dirty_depth.clear()
-                self.live.dirty_tick.clear()
 
     def start(self):
         self._task = asyncio.create_task(self.run(), name="hub")

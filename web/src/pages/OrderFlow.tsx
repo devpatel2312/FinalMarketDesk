@@ -1,8 +1,8 @@
 // Options Order-Flow Chart page (docs/SPEC.md "UI REQUIREMENTS"): /orderflow (NSE / BSE / MCX via Nubra).
 // React renders the controls and the top bar (refreshed <= 4x/s from OrderFlowState); the chart itself
 // is driven by OrderFlowChart's requestAnimationFrame loop.
-import { useQuery, useQueryClient } from "@tanstack/react-query";
-import { ArrowLeft, Moon, Pause, Pin, Play, SlidersHorizontal, Square, Sun } from "lucide-react";
+import { useQuery } from "@tanstack/react-query";
+import { ArrowLeft, Moon, Pin, SlidersHorizontal, Sun } from "lucide-react";
 import { useEffect, useMemo, useRef, useState } from "react";
 import { Link, useSearchParams } from "react-router-dom";
 import { ErrorState, Segmented, Skeleton } from "../components/ui";
@@ -11,7 +11,7 @@ import { applyTheme, usePrefs } from "../lib/store";
 import { OrderFlowChart } from "../orderflow/OrderFlowChart";
 import { OrderFlowSocket, type SockState } from "../orderflow/socket";
 import { compact, OrderFlowState } from "../orderflow/state";
-import type { CandleProfile, ChartCandle, OfConfig, ReplayInfo, Selection, ServerMsg, Stats, Status } from "../orderflow/types";
+import type { CandleProfile, ChartCandle, OfConfig, Selection, ServerMsg, Stats, Status } from "../orderflow/types";
 
 // history loaded per chart timeframe (days); must stay within the server's MAX_RANGE_DAYS
 const RANGE_DAYS: Record<string, number> = { "1m": 7, "3m": 10, "5m": 15, "15m": 31, "30m": 31, "1h": 31, "2h": 62, "3h": 62,
@@ -56,18 +56,16 @@ function useSummary(st: OrderFlowState): Summary {
 
 export default function OrderFlowPage() {
   const [params, setParams] = useSearchParams();
-  const qc = useQueryClient();
   const symbol = (params.get("s") ?? "NIFTY").toUpperCase();
   const pinFromChain = params.get("e");
   const strikeParam = params.get("k");
-  const [mode, setMode] = useState<"live" | "replay">("live");
+  const mode = "live" as const;
   const [tf, setTf] = useState("1m");
   const [ladderOn, setLadderOn] = useState(true);
   const [filter, setFilter] = useState<string[] | null>(null);
   const [conn, setConn] = useState<SockState>("connecting");
   const [wsError, setWsError] = useState<string | null>(null);
   const [candleErr, setCandleErr] = useState<unknown>(null);
-  const [replayGen, setReplayGen] = useState(0);
   const [reload, setReload] = useState(0);
   const phone = usePhone();
   const [vpOn, setVpOn] = useState(true);
@@ -81,9 +79,9 @@ export default function OrderFlowPage() {
     refetchInterval: (q) => (Object.values((q.state.data as any)?.markets ?? {}).some((m: any) => m.state === "starting") ? 3000 : 60_000) });
   const market = "india";
   const st = useMemo(() => new OrderFlowState(cfg.data?.ui.ladder_flash_ms, cfg.data?.ui.ladder_fade_ms),
-    // a fresh state per chart / mode / replay run
+    // a fresh state per chart
     // eslint-disable-next-line react-hooks/exhaustive-deps
-    [symbol, mode, replayGen, cfg.data]);
+    [symbol, cfg.data]);
   const sock = useRef<OrderFlowSocket | null>(null);
   const sum = useSummary(st);
   useEffect(() => {                         // spec: dark by default (config ui.theme) unless the user chose a theme
@@ -216,8 +214,6 @@ export default function OrderFlowPage() {
         <Toggle on={ladderOn} set={setLadderOn} label="Ladder" />
         <Toggle on={vpOn} set={setVpOn} label="VP" />
         <Toggle on={deltaOn} set={setDeltaOn} label="Δ pane" />
-        <Segmented label="Data" value={mode} onChange={(m) => { setMode(m); if (m === "live") api("/api/orderflow/replay/stop", { method: "POST" }).catch(() => undefined); }}
-          options={[{ value: "live", label: "Live" }, { value: "replay", label: "Replay" }]} />
         <button className="raised ml-auto grid h-[34px] w-[34px] place-items-center text-muted hover:text-ink" aria-label="Toggle theme"
           onClick={() => { const t = theme === "light" ? "dark" : "light"; setPrefs({ theme: t }); applyTheme(t); }}>
           {theme === "light" ? <Moon className="h-4 w-4" /> : <Sun className="h-4 w-4" />}
@@ -227,17 +223,12 @@ export default function OrderFlowPage() {
       </div>
 
       {/* ---- top bar */}
-      <TopBar stats={stats} status={status} state={sum.state} snapshotTs={sum.snapshotTs} conn={conn} rtt={sock.current?.rttMs ?? null} mode={mode} phone={phone} />
+      <TopBar stats={stats} status={status} state={sum.state} snapshotTs={sum.snapshotTs} conn={conn} rtt={sock.current?.rttMs ?? null} phone={phone} />
 
-      {/* ---- one fixed-height row (no layout shift): expiries + backfill in live mode, the replay bar in replay */}
+      {/* ---- one fixed-height row (no layout shift): expiries + backfill */}
       <div className="h-[42px] shrink-0">
-        {mode === "live" ? (
-          <ExpiryBar sel={sum.selection} filter={filter} setFilter={setFilter} onToggle={toggleExpiry}
-            extra={cfg.data.historical_approx.enabled ? <ApproxControl jobs={approxJobs} onStart={backfill} /> : null} />
-        ) : (
-          <ReplayBar market={market} info={status?.replay ?? null}
-            onStarted={() => { qc.invalidateQueries({ queryKey: ["of-indices"] }); setReplayGen((g) => g + 1); }} />
-        )}
+        <ExpiryBar sel={sum.selection} filter={filter} setFilter={setFilter} onToggle={toggleExpiry}
+          extra={cfg.data.historical_approx.enabled ? <ApproxControl jobs={approxJobs} onStart={backfill} /> : null} />
       </div>
 
       {/* ---- chart + candle profile panel (notices overlay the chart, so they never move the layout) */}
@@ -255,7 +246,7 @@ export default function OrderFlowPage() {
         <OrderFlowChart st={st} cfg={cfg.data} symbol={symbol} mode={mode} expiries={filter} tf={tf}
           toggles={{ ladder: ladderOn, footprint: true, highlightStrike: strikeParam ? Number(strikeParam) : null,
             vp: vpOn, zones: false, dpoc: false, delta: deltaOn }} />
-        <LiveBadge state={sum.state} conn={conn} mode={mode} />
+        <LiveBadge state={sum.state} conn={conn} />
         {!phone && <Legend cfg={cfg.data} />}
       </div>
       </div>
@@ -297,8 +288,8 @@ function SymbolPicker({ value, segments, onPick }: { value: string; segments: Re
   );
 }
 
-function TopBar({ stats, status, state, snapshotTs, conn, rtt, mode, phone }:
-  { stats: Stats | null; status: Status | null; state: string; snapshotTs: number | null; conn: SockState; rtt: number | null; mode: string; phone: boolean }) {
+function TopBar({ stats, status, state, snapshotTs, conn, rtt, phone }:
+  { stats: Stats | null; status: Status | null; state: string; snapshotTs: number | null; conn: SockState; rtt: number | null; phone: boolean }) {
   const sup = stats?.support_dq ?? 0, res = stats?.resistance_dq ?? 0;
   const tot = sup + res || 1;
   const net = stats?.session_net_delta ?? 0;
@@ -339,7 +330,6 @@ function TopBar({ stats, status, state, snapshotTs, conn, rtt, mode, phone }:
           </span>
         )}
         {state === "STALE" && <span className="rounded-full bg-down/20 px-2.5 py-0.5 text-[12.5px] font-semibold text-down" role="status">Stale data</span>}
-        {mode === "replay" && <span className="rounded-full bg-accent/20 px-2.5 py-0.5 text-[12.5px] font-semibold text-accent">Replay {fmtTs(status?.replay?.position_ms)}</span>}
         <span className="flex items-center gap-1.5 text-muted">
           <i className={`h-2 w-2 rounded-full ${live ? "bg-up" : conn === "open" ? "bg-[#f59e0b]" : "bg-down"}`} aria-hidden />
           {conn === "open" ? (state || "—") : conn}
@@ -414,48 +404,10 @@ function ExpiryBar({ sel, filter, setFilter, onToggle, extra }:
   );
 }
 
-function ReplayBar({ market, info, onStarted }: { market: string; info: ReplayInfo | null; onStarted: () => void }) {
-  const dates = useQuery({ queryKey: ["of-replay-dates"], queryFn: () => api<Record<string, string[]>>("/api/orderflow/replay/dates") });
-  const list = dates.data?.[market] ?? [];
-  const [day, setDay] = useState<string>("");
-  const [speed, setSpeed] = useState("5");
-  const [seek, setSeek] = useState<number | null>(null);
-  const [err, setErr] = useState<string | null>(null);
-  useEffect(() => { if (!day && list.length) setDay(list[list.length - 1]); }, [list, day]);
-  const ctl = (body: object) => api("/api/orderflow/replay/control", { method: "POST", body: JSON.stringify(body) }).catch((e) => setErr(e.message));
-  const start = () => api("/api/orderflow/replay/start", { method: "POST", body: JSON.stringify({ market, date: day, speed: Number(speed) }) })
-    .then(() => { setErr(null); onStarted(); }).catch((e) => setErr(e.message));
-  const running = info && info.date === day;
-  return (
-    <div className="panel flex h-full flex-nowrap items-center gap-2 overflow-x-auto whitespace-nowrap px-2 text-[13px]">
-      <span className="text-muted">Replay</span>
-      <select className="field h-[30px]" value={day} onChange={(e) => setDay(e.target.value)} aria-label="Replay date">
-        {list.length ? list.map((d) => <option key={d}>{d}</option>) : <option value="">no recordings yet</option>}
-      </select>
-      <Segmented label="Speed" value={speed} onChange={(v) => { setSpeed(v); if (running) ctl({ op: "speed", speed: Number(v) }); }}
-        options={[{ value: "1", label: "1x" }, { value: "5", label: "5x" }, { value: "20", label: "20x" }, { value: "0", label: "max" }]} />
-      {!running
-        ? <button className="btn h-[30px]" disabled={!day} onClick={start}><Play className="h-4 w-4" /> Start</button>
-        : <>
-          <button className="raised grid h-[30px] w-[30px] place-items-center" aria-label={info!.paused ? "Resume" : "Pause"}
-            onClick={() => ctl({ op: info!.paused ? "resume" : "pause" })}>{info!.paused ? <Play className="h-4 w-4" /> : <Pause className="h-4 w-4" />}</button>
-          <button className="raised grid h-[30px] w-[30px] place-items-center" aria-label="Stop" onClick={() => ctl({ op: "pause" })}><Square className="h-4 w-4" /></button>
-          <input type="range" className="min-w-[200px] flex-1" aria-label="Seek" min={info!.first_ms ?? 0} max={info!.last_ms ?? 0}
-            value={seek ?? info!.position_ms ?? info!.first_ms ?? 0} onChange={(e) => setSeek(Number(e.target.value))}
-            onPointerUp={() => { if (seek !== null) { ctl({ op: "seek", to_ms: seek }); setSeek(null); } }}
-            onKeyUp={() => { if (seek !== null) { ctl({ op: "seek", to_ms: seek }); setSeek(null); } }} />
-          <span className="num text-muted">{fmtTs(seek ?? info!.position_ms)}{info!.done ? " · done" : ""}</span>
-        </>}
-      {err && <span className="text-down">{err}</span>}
-    </div>
-  );
-}
-
-function LiveBadge({ state, conn, mode }: { state: string; conn: SockState; mode: string }) {
+function LiveBadge({ state, conn }: { state: string; conn: SockState }) {
   const live = conn === "open" && state === "LIVE";
-  const label = conn !== "open" ? (conn === "connecting" ? "Connecting" : "Offline") : mode === "replay" ? "Replay"
-    : state === "MARKET_CLOSED" ? "Closed" : state === "STALE" ? "Stale" : live ? "Live" : state || "—";
-  const color = live ? "#10b981" : mode === "replay" ? "#60a5fa" : conn === "open" && state !== "STALE" ? "#f59e0b" : "#e11d48";
+  const label = conn !== "open" ? (conn === "connecting" ? "Connecting" : "Offline")  : state === "MARKET_CLOSED" ? "Closed" : state === "STALE" ? "Stale" : live ? "Live" : state || "—";
+  const color = live ? "#10b981" : conn === "open" && state !== "STALE" ? "#f59e0b" : "#e11d48";
   return (
     <div className="pointer-events-none absolute left-2 top-2 z-10 flex items-center gap-1.5 rounded-full border border-white/10 bg-[#0b1220]/85 px-2.5 py-1 text-[11.5px] font-semibold uppercase tracking-wide text-white"
       role="status" aria-label={`Data: ${label}`}>

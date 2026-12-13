@@ -41,7 +41,7 @@ export function basisTone(points: number | null): "up" | "down" | "flat" | "none
 }
 
 const REASON: Record<string, string> = {
-  "not subscribed": "Not subscribed: this contract is not in the recorder's subscription universe",
+  "not subscribed": "Not subscribed: this contract is not in the app's subscription universe",
   "market closed": "Market closed: no trade received since the feed started",
   "no tick yet": "No tick yet: subscribed, waiting for the first trade",
   "no index/spot price": "No index/spot price yet, so the difference cannot be computed",

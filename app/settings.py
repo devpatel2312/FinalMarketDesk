@@ -1,4 +1,4 @@
-"""Settings: secrets from .env, everything else from config/recorder.toml.
+"""Settings: secrets from .env, everything else from config/app.toml.
 
 Secrets (PHONE_NO, MPIN, NUBRA_TOTP_SECRET, alert tokens, API_KEY) are never logged or
 returned by the API. `Settings.public()` is the only view that leaves the process.
@@ -37,23 +37,21 @@ class Settings:
     mpin: str = ""
     totp_secret: str = ""
     nubra_env: str = "PROD"
-    use_mock: bool = False
     host: str = "127.0.0.1"
     port: int = 8000
     telegram_bot_token: str = ""
     telegram_chat_id: str = ""
     alert_webhook_url: str = ""
     api_key: str = ""            # if set: required to VIEW anything
-    admin_key: str = ""          # if set: required to CHANGE anything (schedules); viewing stays open
-    clickhouse_url: str = ""
-    # config/recorder.toml
+    admin_key: str = ""          # if set: required to CHANGE anything; viewing stays open
+    # config/app.toml
     cfg: dict = field(default_factory=dict)
 
     # ---------------------------------------------------------------- derived
     @property
     def env(self) -> str:
-        """Tag written on every row / WAL segment / cache. MOCK never mixes with PROD/UAT."""
-        return "MOCK" if self.use_mock else self.nubra_env
+        """PROD or UAT: tags the instrument cache (ref ids differ between the two)."""
+        return self.nubra_env
 
     @property
     def data_dir(self) -> Path:
@@ -71,14 +69,14 @@ class Settings:
 
     @property
     def session_open(self) -> time:
-        return _t(self.c("india", "record_start", default="09:15"))
+        return _t(self.c("india", "session_open", default="09:15"))
 
     @property
     def session_close(self) -> time:
-        return _t(self.c("india", "record_end", default="15:30"))
+        return _t(self.c("india", "session_close", default="15:30"))
 
     def public(self) -> dict:
-        return {"env": self.env, "nubra_env": self.nubra_env, "mock": self.use_mock,
+        return {"env": self.env, "nubra_env": self.nubra_env,
                 "totp_auto": bool(self.totp_secret), "auth_required": bool(self.api_key), "admin_required": bool(self.admin_key),
                 "alerts": {"telegram": bool(self.telegram_bot_token), "webhook": bool(self.alert_webhook_url)},
                 "session": [str(self.session_open), str(self.session_close)]}
@@ -101,10 +99,8 @@ def validate(s: Settings) -> None:
         raise ConfigError(f"NUBRA_ENV must be PROD or UAT, got {s.nubra_env!r}.")
     if not (1 <= s.port <= 65535):
         raise ConfigError(f"PORT must be 1-65535, got {s.port}.")
-    if s.use_mock:
-        return
     if not s.phone_no:
-        raise ConfigError("PHONE_NO is missing in .env (needed for Nubra login; or set USE_MOCK=1).")
+        raise ConfigError("PHONE_NO is missing in .env (needed for the Nubra login).")
     if not (s.phone_no.isdigit() and len(s.phone_no) == 10):
         raise ConfigError("PHONE_NO must be the 10-digit mobile number registered with Nubra.")
     if not s.mpin:
@@ -118,7 +114,7 @@ def validate(s: Settings) -> None:
 def load(env_file: str | Path | None = None, config_file: str | Path | None = None) -> Settings:
     load_dotenv(env_file or ROOT / ".env", override=False)
     g = os.getenv
-    cfg_path = Path(config_file or g("RECORDER_CONFIG", ROOT / "config" / "recorder.toml"))
+    cfg_path = Path(config_file or g("APP_CONFIG", ROOT / "config" / "app.toml"))
     cfg = tomllib.loads(cfg_path.read_text("utf-8")) if cfg_path.exists() else {}
     try:
         port = int(g("PORT", "8000"))
@@ -127,9 +123,8 @@ def load(env_file: str | Path | None = None, config_file: str | Path | None = No
     s = Settings(
         phone_no=g("PHONE_NO", "").strip().strip('"'), mpin=g("MPIN", "").strip().strip('"'),
         totp_secret=g("NUBRA_TOTP_SECRET", "").strip(), nubra_env=g("NUBRA_ENV", "PROD").strip().upper(),
-        use_mock=g("USE_MOCK", "0").strip() == "1", host=g("HOST", "127.0.0.1"), port=port,
+        host=g("HOST", "127.0.0.1"), port=port,
         telegram_bot_token=g("TELEGRAM_BOT_TOKEN", ""), telegram_chat_id=g("TELEGRAM_CHAT_ID", ""),
-        alert_webhook_url=g("ALERT_WEBHOOK_URL", ""), api_key=g("API_KEY", ""), admin_key=g("ADMIN_KEY", ""),
-        clickhouse_url=g("CLICKHOUSE_URL", ""), cfg=cfg)
+        alert_webhook_url=g("ALERT_WEBHOOK_URL", ""), api_key=g("API_KEY", ""), admin_key=g("ADMIN_KEY", ""), cfg=cfg)
     validate(s)
     return s

@@ -6,11 +6,10 @@ import types
 from datetime import date, datetime, timezone
 
 import pytest
-from fastapi.testclient import TestClient
 
 from app.compare import (LRU, NUBRA_TF, CompareService, Unsupported, base_tf, bucket, expiry_close_ms,
                          resample, stitch, volume_from_cumulative)
-from app.candles import IST_OFFSET_MS
+from app.compare import IST_OFFSET_MS
 from app.models import Instrument
 
 
@@ -82,32 +81,3 @@ def test_nubra_refuses_intraday_older_than_three_months():
 
 
 # ------------------------------------------------------------------ API (USE_MOCK)
-@pytest.fixture
-def client(mock_settings):
-    from app.main import create_app
-    with TestClient(create_app(mock_settings)) as c:
-        yield c
-
-
-def test_api_future_and_index_aligned_windows(client):
-    fut = client.get("/api/futures/summary?symbol=NIFTY").json()["futures"][0]["id"]
-    to = int(time.time() * 1000)
-    frm = to - 6 * 3600_000
-    a = client.get(f"/api/compare/candles?instrument={fut}&tf=5m&from={frm}&to={to}").json()
-    b = client.get(f"/api/compare/candles?instrument=NSE:NIFTY&tf=5m&from={frm}&to={to}").json()
-    assert len(a["t"]) > 10 and a["t"] == b["t"]                       # same 5-minute grid
-    assert all(x > y for x, y in zip(a["c"], b["c"]))                  # future trades at a premium in the mock
-    again = client.get(f"/api/compare/candles?instrument={fut}&tf=5m&from={frm}&to={to}").json()
-    assert again.get("cached") is True
-
-
-def test_api_resampled_2m_continuous_and_errors(client):
-    to = int(time.time() * 1000)
-    r = client.get(f"/api/compare/candles?instrument=NSE:NIFTY&tf=2m&from={to - 3600_000}&to={to}").json()
-    assert r["t"] and all((t2 - t1) == 120_000 for t1, t2 in zip(r["t"], r["t"][1:]))
-    c = client.get(f"/api/compare/candles?instrument=CONT:NSE:NIFTY:FUT&tf=15m&from={to - 86_400_000}&to={to}").json()
-    assert c["source"] == "continuous" and c["t"]
-    assert client.get(f"/api/compare/candles?instrument=NSE:NIFTY&tf=7m&from={to - 3600_000}&to={to}").status_code == 422
-    assert client.get(f"/api/compare/candles?instrument=NOPE&tf=5m&from={to - 3600_000}&to={to}").status_code == 404
-    lim = client.get("/api/compare/limits").json()
-    assert lim["sources"]["nubra"]["rate_per_minute"] == 60 and "2m" in lim["timeframes"]

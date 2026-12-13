@@ -26,7 +26,7 @@ Terms:
 
 ## 2. Configuration
 
-All values live in `config/recorder.toml` under `[sr]`. They can be changed without code changes.
+All values live in `config/app.toml` under `[sr]`. They can be changed without code changes.
 
 | Key | Default | Meaning |
 |---|---|---|
@@ -165,7 +165,7 @@ its own state until a trigger in this table moves it on, so S1/R1 only apply whe
 
 | Time | What happened | Support state | Score |
 |---|---|---|---|
-| 09:15 | Baseline from prev_close anchors: leader 24,000, no challenger | `S_STRONG` | +1 |
+| 09:15 | Baseline (first live update): leader 24,000, no challenger | `S_STRONG` | +1 |
 | 10:05 | 23,950 put reaches 82% | `S_WTB` | -2 |
 | 10:40 | 23,900 overtakes and holds 10 s; leader shifts down 2 strikes | `S_BLOOD_BATH` | -3 |
 | 10:41-10:41:59 | Settle window | `S_BLOOD_BATH` | -3 |
@@ -235,33 +235,14 @@ All text pairs pass AA. The pale fills (slightly bullish, slightly bearish, neut
 same as the page background (about 1.1-1.2:1), so those chips also get a 1px border in their text
 colour. Without the border they would not read as chips.
 
-## 11. Event log and storage (ClickHouse)
+## 11. Event log (in memory)
 
-`sr_events` stores one row per change and is kept forever:
-
-| Column | Type | Notes |
-|---|---|---|
-| trade_date, env, symbol, expiry, side | Date, LowCardinality… | side = S / R |
-| ts | DateTime64(3) | |
-| kind | Enum8 | BASELINE, LEADER_CHANGE, LEAN_CHANGE, CHALLENGER_ENTER, CHALLENGER_EXIT, RETAKE, CONFUSION_START, CONFUSION_END |
-| strike, metric_used | Float64, Enum8(oi, volume) | |
-| oi, volume, pct_oi, pct_vol | Float64 | Values for the leader |
-| state_code, score, level | LowCardinality, Int8, UInt8 | |
-| lean, up_strike, up_pct, down_strike, down_pct | | |
-| price, reason, flags | Float64, String, UInt16 | flags: reconstructed, window_exit, … |
-
-`sr_samples` stores one row every `sr_sample_seconds` per side and is kept forever: trade_date,
-symbol, expiry, side, ts, leader_strike, leader_pct, three challengers as (strike, pct), and price.
-That is about 750 rows per side per day.
-
-**Startup.** The live state is rebuilt from the baseline plus today's `sr_events`:
-
-1. Compute the baseline from the prev_close anchors (OI and volume per strike at the previous
-   close). If the anchors were reconstructed, the BASELINE row is flagged `reconstructed`.
-2. Replay today's events in order to restore the state, the levels and the confusion timer.
-3. Continue live.
-
-Any recorded day's state path can be rebuilt the same way from its baseline and events.
+The engine emits one event per change (kinds: BASELINE, LEADER_CHANGE, LEAN_CHANGE, CHALLENGER_ENTER,
+CHALLENGER_EXIT, RETAKE, CONFUSION_START, CONFUSION_END; with strike, metric, OI / volume and their %,
+state code, score, level, lean, up / down challengers, price, reason, flags) and one sample every
+`sr_sample_seconds` per side (leader strike and %, three challengers, price). Both are kept in memory
+for the current day and feed the history drawer; nothing is written to disk. After a restart the first
+live update is the baseline.
 
 ## 12. API
 
@@ -330,7 +311,6 @@ work under this spec.
 | Scenarios | Every row of section 5, including S1 (+1), R1 (-1), S3, S2, S7, S8 (level 2), S9 at the same and at a different strike |
 | Confusion | Starts after 60 min; badge tiers 1h, 2h, 3h; ends on a shift or a lean; both modes |
 | Bias | Each band; blood-bath override; confusion override |
-| Persistence | Baseline from prev_close (with the reconstructed flag); restart recovers the state from sr_events; replay of a past day |
 | UI | Contrast of every colour token in both themes (automated); icon + text present on every chip |
 
 ## 16. Decisions for the owner

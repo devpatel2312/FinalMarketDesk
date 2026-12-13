@@ -26,13 +26,8 @@ def catalogue() -> dict:
 
 
 def field_keys() -> set[str]:
-    """Every column key the registry knows (static fields + change-from-baseline fields)."""
-    c = catalogue()
-    keys = {f["key"] for f in c["fields"]}
-    for b in c["changes"]["baselines"]:
-        for f in c["changes"]["fields"]:
-            keys |= {f"{b}_{f}", f"{b}_{f}_pct"}
-    return keys
+    """Every column key the registry knows."""
+    return {f["key"] for f in catalogue()["fields"]}
 
 
 def _num(v):

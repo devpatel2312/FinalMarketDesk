@@ -68,9 +68,7 @@ def make_router(svc: OrderFlowService) -> APIRouter:
                                                          "errors": st.errors[-3:]},
                       "charts": sorted(rt.router.flows) if rt.router else [],
                       "clients": {u: len(c) for u, c in rt.clients.items() if c},
-                      "msg_rate": round(rt.msg_rate, 1), "latency_ms": rt.latency_ms,
-                      "recorder": rt.recorder.status() if rt.recorder else None,
-                      "replay": rt.source.replay_info() if rt.mode == "replay" else None}
+                      "msg_rate": round(rt.msg_rate, 1), "latency_ms": rt.latency_ms}
         return res
 
     # ------------------------------------------------------------------------------- expiries
@@ -78,8 +76,6 @@ def make_router(svc: OrderFlowService) -> APIRouter:
     async def expiries(symbol: str, mode: str = "live"):
         rt = rt_or_404(symbol, mode)
         u = symbol.upper()
-        if rt.mode == "replay":
-            return {"underlying": u, "selected": [e.isoformat() for e in rt.selections.get(u, [])], "scores": []}
         await svc.open_chart(rt, u)
         return rt.selector.last[u].to_dict()
 
@@ -173,46 +169,6 @@ def make_router(svc: OrderFlowService) -> APIRouter:
         if j is None:
             return {"state": "none"}
         return j.__dict__ | {"day": j.day.isoformat()}
-
-    # ---------------------------------------------------------------------------------- replay
-    @r.get("/replay/dates")
-    async def replay_dates():
-        return svc.replay_dates()
-
-    @r.post("/replay/start")
-    async def replay_start(body: dict = Body(...)):
-        market = body.get("market", "india")
-        if market != "india":
-            raise HTTPException(400, "market must be india")
-        try:
-            rt = await svc.start_replay(market, _d(body.get("date")), float(body.get("speed", 1)))
-        except FileNotFoundError as e:
-            raise HTTPException(404, str(e))
-        return {"underlyings": rt.source.store.underlyings(), **rt.source.replay_info()}
-
-    @r.post("/replay/control")
-    async def replay_control(body: dict = Body(...)):
-        rt = svc.runtimes.get("replay")
-        if rt is None:
-            raise HTTPException(404, "no replay running")
-        op = body.get("op")
-        src = rt.source
-        if op == "pause":
-            src.pause()
-        elif op == "resume":
-            src.resume()
-        elif op == "speed":
-            src.set_speed(float(body.get("speed", 1)))
-        elif op == "seek":
-            src.seek(int(body["to_ms"]))
-        else:
-            raise HTTPException(400, "op must be pause | resume | speed | seek")
-        return src.replay_info()
-
-    @r.post("/replay/stop")
-    async def replay_stop():
-        await svc.stop_replay()
-        return {"stopped": True}
 
     # ------------------------------------------------------------------------------- websocket
     @r.websocket("/stream/{symbol}")

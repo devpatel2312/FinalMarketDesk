@@ -4,7 +4,7 @@ import pytest
 
 from app.fields import catalogue, field_keys, map_payload
 
-KEYS = field_keys() | set(catalogue()["internal"])
+KEYS = field_keys()
 
 # ---- sample payloads -----------------------------------------------------------------------------
 
@@ -63,8 +63,7 @@ def test_every_mapped_key_is_a_registered_field():
 
 def test_registry_entries_are_complete():
     c = catalogue()
-    assert set(c["groups"]) == {"Price", "Quantity", "Bid/Ask and depth", "OI", "Volume", "Greeks",
-                                "Change from day open", "Change from previous close", "Analytics", "Other"}
+    assert set(c["groups"]) == {"Price", "Quantity", "Bid/Ask and depth", "OI", "Volume", "Greeks", "Other"}
     keys = [f["key"] for f in c["fields"]]
     assert len(keys) == len(set(keys))
     for f in c["fields"]:
@@ -102,12 +101,12 @@ def test_feed_fields_reach_the_chain_leg():
         items = {ce.instrument_id: ce, idx.instrument_id: idx}
         def get(self, k): return self.items.get(k)
 
-    ls = LiveState(Master(), None)
+    ls = LiveState(Master())
     ls.on_event(Event(idx.instrument_id, "T", "nubra", 1, 1, "snapshot", {"ltp": 25010.0}))
     ls.on_event(Event(ce.instrument_id, "T", "nubra", 2, 2, "greeks",
                       {"ltp": 120.0, "oi": 1000, "price_pcp": 118.0, "lot_size": 75, "nubra_new_thing": 7}))
     ls.on_event(Event(ce.instrument_id, "T", "nubra", 3, 3, "depth",
                       {"bids": [(119.5, 150, 3), (119.0, 300, 5)], "asks": [(120.5, 75, 1)], "ltq": 75}))
-    leg = build_chain(Master(), ls.snapshot, None, "NIFTY", e)["rows"][0]["ce"]
+    leg = build_chain(Master(), ls.snapshot, "NIFTY", e)["rows"][0]["ce"]
     assert (leg["price_pcp"], leg["lot_size"], leg["nubra_new_thing"], leg["ltq"]) == (118.0, 75, 7, 75)
     assert (leg["bid_orders"], leg["ask_orders"], leg["total_bid_qty"], leg["total_ask_qty"]) == (3, 1, 450, 75)

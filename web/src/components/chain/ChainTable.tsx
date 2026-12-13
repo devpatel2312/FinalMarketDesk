@@ -1,14 +1,13 @@
 // Updated by Codex
 import { useWindowVirtualizer } from "@tanstack/react-virtual";
 import { memo, useEffect, useLayoutEffect, useMemo, useRef, useState } from "react";
-import { fmtPill } from "../../lib/analytics";
 import { indian } from "../../lib/format";
 import { type ColumnStats, columnStats, mark, percentOfMax } from "../../lib/highlight";
 import { usePrefs } from "../../lib/store";
 import { findLevels, type Level, type Levels } from "../../lib/levels";
 import { AGG_LABEL, aggregate } from "../../lib/totals";
 import type { Chain, Row } from "../../lib/types";
-import { type ColDef, colDef, type Ctx, formatValue, GREEK_CHANGE } from "./columns";
+import { type ColDef, colDef, type Ctx, formatValue } from "./columns";
 
 const CELL_W = 122;
 const STRIKE_W = 128;
@@ -58,7 +57,7 @@ export function ChainTable({ chain, rows, columns, flash, flashSeq, onStrike, gr
   const callDefs = defs;                       // left -> strike
   const putDefs = [...defs].reverse();         // strike -> right (mirror)
   const spot = chain.basis_price;
-  const hl = { enabled: p.highlightOn, maxOn: p.maxOn, nearOn: p.nearOn, threshold: p.threshold };
+  const hl = { enabled: p.highlightOn, maxOn: p.maxOn, nearOn: p.nearOn, threshold: p.threshold, columns: p.highlightColumns };
 
   // support / resistance (+ WTT / WTB) for the OI and Volume columns, over the whole chain
   const levels = useMemo(() => findLevels(chain.rows, chain.atm, p.threshold), [chain.rows, chain.atm, p.threshold]);
@@ -162,9 +161,6 @@ export function ChainTable({ chain, rows, columns, flash, flashSeq, onStrike, gr
   const col = `minmax(${CELL_W}px, 1fr)`;
   const template = `${callDefs.map(() => col).join(" ")} ${STRIKE_W}px ${putDefs.map(() => col).join(" ")}`;
   const fill = { width: "100%", minWidth: width };
-  const greekChg = defs.some((d) => GREEK_CHANGE.has(d.id));
-  const owBase = defs.some((d) => d.id.startsWith("dprev_")) && !defs.some((d) => d.id.startsWith("dopen_")) ? "prev" : "open";
-  const ow = chain.oi_weighted?.[owBase];
 
   const nC = callDefs.length, nP = putDefs.length;
   const range = useMemo(() => visibleColumns(nC, nP, hview.left, hview.width, hview.width), [nC, nP, hview.left, hview.width]);
@@ -191,7 +187,7 @@ export function ChainTable({ chain, rows, columns, flash, flashSeq, onStrike, gr
       </span>
     );
   };
-  const net = chain.totals?.pe_ce_oi_chg ?? null;
+  const pcr: number | null = chain.totals?.pcr ?? null;
 
   return (
     <div className="panel" role="table" aria-label="Option chain" aria-rowcount={rows.length}>
@@ -206,19 +202,11 @@ export function ChainTable({ chain, rows, columns, flash, flashSeq, onStrike, gr
               return (
                 <div key="spot" role="row" aria-label={`Spot ${spot}`} style={{ ...style, gridTemplateColumns: template }} className="relative grid items-center">
                   <div aria-hidden className="pointer-events-none absolute inset-x-0 top-1/2 h-[2px] -translate-y-1/2 bg-down" />
-                  {callDefs.length > 1 && <div aria-hidden style={{ gridColumn: `1 / span ${callDefs.length - 1}` }} />}
-                  <div className="relative flex items-center justify-end px-1" style={{ gridColumn: callDefs.length }}>
-                    <span className="rounded-full bg-down px-2 py-0.5 text-[11px] font-bold text-white">WTT {fmtPill(chain.analytics?.wtt)}</span>
-                  </div>
                   <div style={strikeCol} className="sticky left-0 right-0 z-10 flex justify-center px-1.5">
                     <span className="num rounded-md bg-strike px-2 py-0.5 text-[12px] font-bold text-black">
-                      {chain.basis === "future" ? "FUT" : "SPOT"} {spot?.toFixed(2)}
+                      {chain.basis === "future" || chain.spot === null ? "FUT" : "SPOT"} {spot?.toFixed(2)}
                     </span>
                   </div>
-                  <div className="relative flex items-center px-1" style={{ gridColumn: callDefs.length + 2 }}>
-                    <span className="rounded-full bg-down px-2 py-0.5 text-[11px] font-bold text-white">WTB {fmtPill(chain.analytics?.wtb)}</span>
-                  </div>
-                  {putDefs.length > 1 && <div aria-hidden style={{ gridColumn: `${callDefs.length + 3} / span ${putDefs.length - 1}` }} />}
                 </div>
               );
             }
@@ -235,13 +223,8 @@ export function ChainTable({ chain, rows, columns, flash, flashSeq, onStrike, gr
         <div className="grid border-t-2 border-line bg-raised text-[14px] font-semibold" style={{ gridTemplateColumns: template, ...fill }} role="row" aria-label="Totals">
           {shownCall.map(([d, i]) => <div key={`fc-${d.id}`} style={gc("ce", i)} className="px-2 py-3 text-right">{footCell("ce", d)}</div>)}
           <div style={strikeCol} className="sticky left-0 right-0 z-10 bg-raised px-1 py-1.5 text-center">
-            <div className="text-[10px] font-bold uppercase tracking-wide text-muted">PE-CE OI Chg</div>
-            <div className={`num text-[14px] font-bold ${net !== null && net > 0 ? "text-up" : net !== null && net < 0 ? "text-down" : ""}`}>{fmtNum(net, 0, grouping)}</div>
-            {greekChg && ow && (
-              <div className="num text-[10px] text-muted" title="OI-weighted change totals (PE − CE)">
-                Vega {compactSigned(ow.net?.vega)} · Theta {compactSigned(ow.net?.theta)}
-              </div>
-            )}
+            <div className="text-[10px] font-bold uppercase tracking-wide text-muted">PCR (OI)</div>
+            <div className="num text-[14px] font-bold">{pcr === null ? "—" : pcr.toFixed(2)}</div>
           </div>
           {shownPut.map(([d, i]) => <div key={`fp-${d.id}`} style={gc("pe", i)} className="px-2 py-3 text-left">{footCell("pe", d)}</div>)}
         </div>
@@ -250,16 +233,9 @@ export function ChainTable({ chain, rows, columns, flash, flashSeq, onStrike, gr
   );
 }
 
-function compactSigned(v: number | null | undefined) {
-  if (v === null || v === undefined) return "—";
-  const a = Math.abs(v);
-  const s = v > 0 ? "+" : v < 0 ? "-" : "";
-  return a >= 1e7 ? `${s}${(a / 1e7).toFixed(2)}Cr` : a >= 1e5 ? `${s}${(a / 1e5).toFixed(2)}L` : `${s}${a.toFixed(0)}`;
-}
-
 interface RowProps {
   style: React.CSSProperties; template: string; row: Row; rowIndex: number; chain: Chain; callDefs: ColDef[]; putDefs: ColDef[]; range: ColRange;
-  stats: Record<string, ColumnStats>; levels: Levels; onSR?: (side: "S" | "R") => void; hl: { enabled: boolean; maxOn: boolean; nearOn: boolean; threshold: number };
+  stats: Record<string, ColumnStats>; levels: Levels; onSR?: (side: "S" | "R") => void; hl: { enabled: boolean; maxOn: boolean; nearOn: boolean; threshold: number; columns: string[] };
   flash: Map<string, number>; flashSeq: number; onStrike: (k: number) => void; ctxOf: (r: Row, s: "ce" | "pe") => Ctx;
   grouping: "indian" | "intl"; colorMax: string; colorNear: string;
 }
@@ -284,12 +260,13 @@ const ChainRow = memo(function ChainRow({ style, template, row, rowIndex, chain,
   const itm = { ce: spot !== null && row.strike < spot, pe: spot !== null && row.strike > spot };
   const nC = callDefs.length;
   const cell = (side: "ce" | "pe", d: ColDef, i: number) => {
+    const columnHl = { ...hl, enabled: hl.enabled && hl.columns.includes(d.id) };
     const num = d.get(row[side], ctxOf(row, side));
     const st = stats[`${side}|${d.id}`];
     const isLevel = d.id === "oi" || d.id === "volume";
     const lv = isLevel && num !== null
-      ? levelMark(side === "ce" ? levels.resistance[d.id as "oi"] : levels.support[d.id as "oi"], row.strike, num, hl) : null;
-    const m = lv ? lv.m : st && num !== null ? mark(num, rowIndex, st, hl) : null;
+      ? levelMark(side === "ce" ? levels.resistance[d.id as "oi"] : levels.support[d.id as "oi"], row.strike, num, columnHl) : null;
+    const m = lv ? lv.m : st && num !== null ? mark(num, rowIndex, st, columnHl) : null;
     const pom = lv ? lv.pom : st && num !== null ? percentOfMax(num, st) : null;
     const tag = lv?.tag ?? "";
     const f = flash.get(`${row.strike}|${side}|${d.id}`);
@@ -306,7 +283,7 @@ const ChainRow = memo(function ChainRow({ style, template, row, rowIndex, chain,
         className={`flex flex-col justify-center px-2 ${side === "ce" ? "items-end text-right" : "items-start text-left"} ${m === "max" || m === "weak" ? "font-bold" : ""}`}
         style={{ background: bg, color: fg, gridColumn: side === "ce" ? i + 1 : nC + 2 + i }}>
         <span key={f ? flashSeq : "s"} className={`num text-[16px] leading-tight md:text-[17px] ${f ? (f > 0 ? "flash-up" : "flash-down") : ""}`}>{main}</span>
-        {d.highlight && pom !== null && (
+        {d.highlight && hl.columns.includes(d.id) && pom !== null && (
           <span className={`num text-[11.5px] leading-tight ${m ? "" : "text-muted"}`}>{m === "max" ? "100.00%" : `${pom.toFixed(2)}%`}{tag && (onSR
             ? <button type="button" className="ml-1 rounded px-1 font-bold tracking-wide underline decoration-dotted underline-offset-2 hover:bg-black/10 focus-visible:outline-2"
                 data-testid="sr-chip" data-side={side === "ce" ? "R" : "S"}
