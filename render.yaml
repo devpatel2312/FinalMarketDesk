@@ -1,0 +1,23 @@
+services:
+  - type: web
+    name: final-market-desk
+    runtime: docker
+    plan: free
+    dockerfilePath: ./Dockerfile
+    dockerContext: .
+    healthCheckPath: /api/health
+    envVars:
+      - key: HOST
+        value: 0.0.0.0
+      - key: PORT
+        value: 10000
+      - key: NUBRA_ENV
+        value: PROD
+      - key: PHONE_NO
+        sync: false
+      - key: MPIN
+        sync: false
+      - key: NUBRA_TOTP_SECRET
+        sync: false
+      - key: API_KEY
+        sync: false
