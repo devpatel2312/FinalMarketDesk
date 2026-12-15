@@ -7,22 +7,23 @@ export interface FpCell {
   bear: number; bull: number; bear_qty: number; bull_qty: number; trades: number; unknown: number;
   ask_orders: number; bid_orders: number; cancel_qty: number; cancel_dq: number; imb: "bull" | "bear" | null;
   ce?: { bull: number; bear: number }; pe?: { bull: number; bear: number };
+  val?: { bull: number; bear: number } | null;  // traded premium value in Rs; null / absent = not recorded
   top?: [string, number][];                     // ["YYYY-MM-DD strike CE|PE", lots x |delta|] - top contributors
 }
 
 export interface FpCandle {
-  t: number; tf: string; status: "captured" | "approx";
+  t: number; tf: string; status: "captured";
   o: number | null; h: number | null; l: number | null; c: number | null;
   volume: number; delta: number; poc: number | null;
-  cells: Record<string, FpCell>;
+  cells: Record<string, FpCell>; backfilled?: boolean;
 }
 
-export type CandleStatus = "captured" | "approx" | "no_orderflow";
+export type CandleStatus = "captured" | "no_orderflow";
 
 export interface ChartCandle {
   t: number; o: number; h: number; l: number; c: number; v?: number | null;
   status: CandleStatus; volume?: number; delta?: number; poc?: number | null;
-  cells?: Record<string, FpCell>;
+  cells?: Record<string, FpCell>; backfilled?: boolean;
 }
 
 export interface Stats {
@@ -35,6 +36,7 @@ export interface Stats {
 export interface Status {
   type: "status"; state: string; snapshot_ts: number | null; connected?: boolean; feed_last_ms?: number | null;
   latency_ms?: number | null; msg_rate?: number; subscriptions?: number; errors?: string[]; mode?: string;
+  backfill?: { state: "running" | "done" | "error"; done: number; total: number; seq: number; error: string | null } | null;
 }
 
 export interface ExpiryScore {
@@ -45,7 +47,12 @@ export interface ExpiryScore {
 export interface Selection {
   underlying?: string; selected: string[]; nearest?: string | null; monthly?: string | null;
   computed_at_ms?: number; scores?: ExpiryScore[];
+  choice?: string; strikes?: number | "all"; expiries?: string[];      // feed choice and every listed expiry
 }
+
+/** expiry: "current" | "smart" | "YYYY-MM-DD"; strikes: N above and N below ATM, or "all". */
+export interface FeedChoice { expiry: string; strikes: number | "all" }
+export interface FeedPrefs { default: FeedChoice; symbols: Record<string, Partial<FeedChoice>> }
 
 /** Candle profile (docs/SPEC.md "CANDLE PROFILE"). Quantities in lots; money in Rs. */
 export interface ProfileSection {
@@ -105,9 +112,8 @@ export interface OfConfig {
     push_max_per_sec: number; ladder_flash_ms: number; ladder_fade_ms: number;
     footprint_min_cell_px: number; footprint_min_text_px: number; theme: "dark" | "light";
     colors: { resistance: string; support: string; bearish: string; bullish: string; imbalance_outline: string;
-      approx_opacity: number; no_data_marker: string };
+      no_data_marker: string };
   };
   timeframes: string[]; chart_timeframes?: string[]; buckets: Record<string, number | "auto">; mapping_mode: "implied" | "strike";
   footprint_price_source: string; imbalance_ratio: number; favourites: string[]; max_expiries: number;
-  historical_approx: { enabled: boolean; max_days_back: number };
 }

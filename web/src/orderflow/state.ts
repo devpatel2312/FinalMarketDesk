@@ -40,7 +40,7 @@ export class OrderFlowState {
     const i = this.index.get(fp.t);
     if (i !== undefined) {
       const c = this.candles[i];
-      c.cells = fp.cells; c.volume = fp.volume; c.delta = fp.delta; c.poc = fp.poc;
+      c.cells = fp.cells; c.volume = fp.volume; c.delta = fp.delta; c.poc = fp.poc; c.backfilled = fp.backfilled;
       c.status = Object.keys(fp.cells).length ? fp.status : c.status;
       const before = c.h + c.l * 7 + c.c * 13;
       if (fp.h !== null && fp.l !== null && fp.c !== null) {
@@ -51,7 +51,7 @@ export class OrderFlowState {
     }
     if (fp.o === null || fp.h === null || fp.l === null || fp.c === null) return "skip";
     const nc: ChartCandle = { t: fp.t, o: fp.o, h: fp.h, l: fp.l, c: fp.c, status: Object.keys(fp.cells).length ? fp.status : "no_orderflow",
-      volume: fp.volume, delta: fp.delta, poc: fp.poc, cells: fp.cells };
+      volume: fp.volume, delta: fp.delta, poc: fp.poc, cells: fp.cells, backfilled: fp.backfilled };
     const last = this.candles[this.candles.length - 1];
     if (!last || fp.t > last.t) {
       this.candles.push(nc);
@@ -154,6 +154,11 @@ export class OrderFlowState {
 
   candleAt(i: number): ChartCandle | undefined { return this.candles[i]; }
 }
+
+/** Candles the chart series still needs when it already holds the first `drawn`: the last drawn one (it may have
+ *  changed before it closed) and everything after it. Several can be waiting, because the browser pauses the render
+ *  loop while the tab is hidden. */
+export const pendingCandles = (candles: ChartCandle[], drawn: number): ChartCandle[] => candles.slice(Math.max(0, drawn - 1));
 
 /** 1234 -> "1.2k", 2_500_000 -> "2.5M" (cell/bar labels). */
 export function compact(v: number): string {

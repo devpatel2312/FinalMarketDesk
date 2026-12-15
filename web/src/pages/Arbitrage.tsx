@@ -1,6 +1,7 @@
 import { useQuery } from "@tanstack/react-query";
 import { ArrowDown, ArrowUp, RefreshCw, Search } from "lucide-react";
 import { useMemo, useState } from "react";
+import { Link } from "react-router-dom";
 import { api } from "../lib/api";
 import { indian } from "../lib/format";
 
@@ -15,7 +16,18 @@ export default function ArbitragePage() {
   const [sort, setSort] = useState<SortKey>("difference_points");
   const [ascending, setAscending] = useState(false);
   const [search, setSearch] = useState("");
-  const query = useQuery({ queryKey: ["arbitrage"], queryFn: () => api<Result>("/api/arbitrage"), refetchInterval: false });
+  // This page may be opened while Nubra is still logging in/loading the instrument master.
+  // Wait for that one-time startup before fetching the table, then leave refresh manual.
+  const ready = useQuery({
+    queryKey: ["arbitrage-ready"],
+    queryFn: async () => {
+      const s = await api<any>("/api/status");
+      return !!s.login?.logged_in && (s.universe?.instruments ?? 0) > 0 && s.feeds?.nubra?.state === "streaming";
+    },
+    refetchInterval: (q) => q.state.data ? false : 3_000,
+  });
+  const query = useQuery({ queryKey: ["arbitrage"], queryFn: () => api<Result>("/api/arbitrage"),
+    enabled: ready.data === true, refetchInterval: false });
   const rows = useMemo(() => (query.data?.rows ?? [])
     .filter((r) => r.symbol.includes(search.trim().toUpperCase()))
     .sort((a, b) => {
@@ -66,14 +78,14 @@ export default function ArbitragePage() {
                 const up = (r.difference_points ?? 0) >= 0;
                 const color = r.difference_points == null ? "text-muted" : up ? "text-up" : "text-down";
                 return <tr key={r.symbol} className="border-t border-line hover:bg-raised">
-                  <td className="px-4 py-3 font-semibold">{r.symbol}</td>
+                  <td className="px-4 py-3 font-semibold"><Link className="hover:text-accent" to={`/chain?s=${encodeURIComponent(r.symbol)}`}>{r.symbol}</Link></td>
                   <td className="num px-4 py-3 text-right">{r.stock_price == null ? "—" : indian(r.stock_price, 2)}</td>
                   <td className="num px-4 py-3 text-right" title={r.missing ?? undefined}>{r.future_price == null ? "—" : indian(r.future_price, 2)}</td>
                   <td className={`num px-4 py-3 text-right font-semibold ${color}`} title={r.missing ?? undefined}>{r.difference_points == null ? "—" : `${r.difference_points > 0 ? "+" : ""}${indian(r.difference_points, 2)}`}</td>
                   <td className={`num px-4 py-3 text-right font-semibold ${color}`} title={r.missing ?? undefined}>{r.difference_pct == null ? "—" : `${r.difference_pct > 0 ? "+" : ""}${r.difference_pct.toFixed(3)}%`}</td>
                 </tr>;
               })}
-              {!rows.length && <tr><td colSpan={5} className="px-4 py-10 text-center text-muted">{query.isLoading ? "Loading stock and futures prices…" : query.isError ? "Arbitrage data unavailable. Use Refresh to retry." : "No matching stocks available."}</td></tr>}
+              {!rows.length && <tr><td colSpan={5} className="px-4 py-10 text-center text-muted">{!ready.data ? "Waiting for Nubra login and contract data…" : query.isLoading ? "Loading stock and futures prices…" : query.isError ? "Arbitrage data unavailable. Use Refresh to retry." : "No matching stocks available."}</td></tr>}
             </tbody>
           </table>
         </div>

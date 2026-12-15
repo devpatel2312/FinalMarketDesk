@@ -54,12 +54,16 @@ class Selection:
     scores: list[ExpiryScore]
     nearest: date | None
     monthly: date | None
+    choice: str = "smart"                      # current | smart | YYYY-MM-DD (feed_prefs)
+    strikes: int | str = "all"                 # strikes above and below ATM with a book, or all
+    expiries: list[date] = field(default_factory=list)      # every listed expiry (the dropdown)
 
     def to_dict(self) -> dict:
         d = asdict(self)
         d["selected"] = [e.isoformat() for e in self.selected]
         d["nearest"] = self.nearest.isoformat() if self.nearest else None
         d["monthly"] = self.monthly.isoformat() if self.monthly else None
+        d["expiries"] = [e.isoformat() for e in self.expiries]
         for s in d["scores"]:
             s["expiry"] = s["expiry"].isoformat()
         return d
@@ -151,6 +155,13 @@ class ExpirySelector:
         self.last[u] = out
         return out
 
+    def fixed(self, underlying: str, expiry: date | None, nearest: date | None, monthly: date | None,
+              now_ms: int) -> Selection:
+        """Exactly one expiry, no scoring (and therefore no chain request per expiry)."""
+        u = underlying.upper()
+        out = self.last[u] = Selection(u, now_ms, [expiry] if expiry else [], [], nearest, monthly)
+        return out
+
     def pin(self, underlying: str, expiry: date) -> None:
         u = underlying.upper()
         self.pins.setdefault(u, set()).add(expiry)
@@ -181,7 +192,10 @@ class ExpiryService:
                  stats_fn: Callable[[str], Awaitable[dict[date, ExpiryStats]]],
                  bounds_fn: Callable[[str, int], tuple[date | None, date | None]],
                  on_change: Callable[[Selection], Awaitable[None]], every_s: float = 900,
-                 segment_fn: Callable[[str], str | None] = lambda u: None):
+                 segment_fn: Callable[[str], str | None] = lambda u: None,
+                 prefs_fn: Callable[[str], dict] = lambda u: {"expiry": "smart", "strikes": "all"},
+                 expiries_fn: Callable[[str, int], list[date]] = lambda u, now_ms: []):
+        self.prefs_fn, self.expiries_fn = prefs_fn, expiries_fn
         self.selector, self.market, self.segment_fn = selector, market, segment_fn
         self.stats_fn, self.bounds_fn, self.on_change, self.every_s = stats_fn, bounds_fn, on_change, every_s
         self.underlyings: set[str] = set()
@@ -191,9 +205,18 @@ class ExpiryService:
         u = underlying.upper()
         now_ms = int(time.time() * 1000)
         prev = self.selector.last.get(u)
-        stats = await self.stats_fn(u)
-        nearest, monthly = self.bounds_fn(u, now_ms)
-        sel = self.selector.compute(u, self.market, stats, nearest, monthly, now_ms, self.segment_fn(u))
+        prefs, listed = self.prefs_fn(u), self.expiries_fn(u, now_ms)
+        choice = prefs["expiry"]
+        if choice == "smart":                         # the only mode that loads every expiry's chain
+            stats = await self.stats_fn(u)
+            nearest, monthly = self.bounds_fn(u, now_ms)
+            sel = self.selector.compute(u, self.market, stats, nearest, monthly, now_ms, self.segment_fn(u))
+        else:
+            nearest, monthly = self.bounds_fn(u, now_ms)
+            want = next((e for e in listed if e.isoformat() == choice), None)
+            choice = choice if want else "current"    # a chosen date that has expired falls back to the nearest
+            sel = self.selector.fixed(u, want or nearest, nearest, monthly, now_ms)
+        sel.choice, sel.strikes, sel.expiries = choice, prefs["strikes"], listed
         log.info("%s expiries %s (nearest %s, monthly %s)", u, [e.isoformat() for e in sel.selected], nearest, monthly)
         if force_notify or prev is None or prev.selected != sel.selected:
             await self.on_change(sel)

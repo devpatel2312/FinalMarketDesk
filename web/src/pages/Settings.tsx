@@ -1,8 +1,10 @@
 import { useState } from "react";
 import { ColumnsPanel } from "../components/chain/ColumnsPanel";
 import { COLUMNS, colDef } from "../components/chain/columns";
+import { SessionSchedule } from "../components/SessionSchedule";
 import { PageTitle, Segmented } from "../components/ui";
 import { api, useConfig } from "../lib/api";
+import { FeedSettings } from "../orderflow/FeedControls";
 import { clampThreshold } from "../lib/highlight";
 import { applyTheme, usePrefs } from "../lib/store";
 
@@ -28,6 +30,10 @@ export default function SettingsPage() {
         <Row label="Theme">
           <Segmented label="Theme" value={p.theme} onChange={(t) => { p.set({ theme: t }); applyTheme(t); }}
             options={[{ value: "system", label: "System" }, { value: "dark", label: "Dark" }, { value: "light", label: "Light" }]} />
+        </Row>
+        <SessionSchedule />
+        <Row label="Order-flow expiry and strikes" hint="What the order-flow chart subscribes to. Current expiry loads one expiry only. Smart select checks every expiry and uses the highest-scoring ones. Strikes are counted around ATM, per expiry.">
+          <FeedSettings />
         </Row>
         <Row label="Highlight threshold" hint="For selected columns, cells at or above this % of the column maximum are yellow. The maximum itself is blue.">
           <input type="range" min={50} max={99} value={p.threshold} onChange={(e) => p.set({ threshold: clampThreshold(Number(e.target.value)) })}
@@ -86,8 +92,9 @@ export default function SettingsPage() {
             {["Asia/Kolkata", "UTC", "Asia/Dubai", "Asia/Singapore", "Europe/London", "America/New_York"].map((z) => <option key={z}>{z}</option>)}
           </select>
         </Row>
-        {cfg.data?.auth_required && (
-          <Row label="API key" hint="Required by this server. Stored as an http-only cookie.">
+        {(cfg.data?.auth_required || cfg.data?.admin_required) && (
+          <Row label={cfg.data.admin_required ? "API / admin key" : "API key"}
+            hint={cfg.data.admin_required ? "Use the admin password to save server settings. Stored as an http-only cookie." : "Required by this server. Stored as an http-only cookie."}>
             <input type="password" className="field" value={key} onChange={(e) => setKey(e.target.value)} aria-label="API key" />
             <button className="btn" onClick={() => api("/api/login", { method: "POST", body: JSON.stringify({ key }) }).then(() => { setKeyMsg("Saved"); location.reload(); }).catch((e) => setKeyMsg(e.message))}>Sign in</button>
             {keyMsg && <span className="text-[13px] text-muted">{keyMsg}</span>}

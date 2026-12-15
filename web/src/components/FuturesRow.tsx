@@ -1,9 +1,11 @@
-/** Always-visible futures row (TASK 4): the index/spot reference, then one chip per active future
+/** Futures row, shown after the Futures button is clicked: prices are requested once, then on Refresh. The index/spot reference, then one chip per active future
  *  (current / next / far month). Fixed-width chips with
  *  tabular figures so nothing jumps; one horizontally scrollable row on phones. A chip whose price is
  *  missing still shows, with "--" and a tooltip giving the reason. */
+import { RefreshCw } from "lucide-react";
 import { useNavigate } from "react-router-dom";
 import { chipView, reasonText, signed, signedPct, type Grouping, useFuturesSummary } from "../lib/futures";
+import { timeIST } from "../lib/format";
 import { fmtNum } from "./chain/ChainTable";
 
 const TONE = { up: "text-up", down: "text-down", flat: "text-muted", none: "text-muted" } as const;
@@ -20,7 +22,7 @@ export function FuturesRow({ symbol, grouping }: { symbol: string; grouping: Gro
         {/* the reference the difference is measured against (MCX commodities have no index) */}
         {d?.spot !== null && <div role="listitem" className="raised flex w-[150px] shrink-0 flex-col justify-center gap-0.5 px-3 py-2" data-testid="futures-spot"
           title={d?.spot?.price == null ? reasonText(d?.spot?.missing) : `Index ${d?.spot?.id}`}>
-          <span className="text-[11.5px] font-bold uppercase tracking-wide text-muted">{symbol} index</span>
+          <span className="text-[11.5px] font-bold uppercase tracking-wide text-muted">{symbol} {d?.spot?.kind === "stock" ? "spot" : "index"}</span>
           <b className="num text-[15px]">{d?.spot?.price == null ? "--" : fmtNum(d.spot.price, decimals, grouping)}</b>
           <span className={`num text-[11.5px] ${d?.spot?.change == null ? "text-muted" : d.spot.change >= 0 ? "text-up" : "text-down"}`}>
             {d?.spot?.change == null ? "--" : `${signed(d.spot.change, decimals, grouping)} (${signedPct(d.spot.change_pct)})`}
@@ -62,6 +64,13 @@ export function FuturesRow({ symbol, grouping }: { symbol: string; grouping: Gro
         })}
         {d && d.futures.length === 0 && (
           <div role="listitem" className="raised flex w-[214px] shrink-0 items-center px-3 py-2 text-[12.5px] text-muted">No futures listed for {symbol}</div>
+        )}
+        {d && (
+          <button type="button" disabled={q.isFetching} onClick={() => q.refetch()} aria-label="Refresh futures prices"
+            className="raised flex shrink-0 flex-col items-center justify-center gap-1 px-3 py-2 text-[11.5px] text-muted hover:text-ink">
+            <RefreshCw className={`h-4 w-4 ${q.isFetching ? "animate-spin" : ""}`} aria-hidden />
+            <span role="status">{q.isFetching ? "Loading…" : q.isError ? "Failed, retry" : `at ${timeIST(d.server_ts)}`}</span>
+          </button>
         )}
       </div>
     </div>

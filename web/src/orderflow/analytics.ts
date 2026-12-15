@@ -5,7 +5,9 @@
 //  * srZones: strongest resting support / resistance buckets from the ladder, adjacent buckets merged
 import type { ChartCandle, LadderRow } from "./types";
 
-export interface VpRow { price: number; bull: number; bear: number; total: number }
+/** bullVal / bearVal: traded premium value in Rs; valKnown = false when some cells have no recorded value. */
+export interface VpRow { price: number; bull: number; bear: number; total: number; bullVal: number; bearVal: number; valKnown: boolean }
+export type VpMode = "total" | "delta";
 export interface VolumeProfile { rows: VpRow[]; max: number; total: number; poc: number | null; vah: number | null; val: number | null }
 
 export const VALUE_AREA = 0.7;
@@ -21,8 +23,9 @@ export function volumeProfile(candles: ChartCandle[], from: number, to: number):
     if (!cells || candles[i].status === "no_orderflow") continue;
     for (const k in cells) {
       const p = parseFloat(k), c = cells[k];
-      const r = acc.get(p) ?? { price: p, bull: 0, bear: 0, total: 0 };
+      const r = acc.get(p) ?? { price: p, bull: 0, bear: 0, total: 0, bullVal: 0, bearVal: 0, valKnown: true };
       r.bull += c.bull; r.bear += c.bear; r.total += c.bull + c.bear;
+      if (c.val) { r.bullVal += c.val.bull; r.bearVal += c.val.bear; } else if (c.bull + c.bear > 0) r.valKnown = false;
       acc.set(p, r);
     }
   }
@@ -38,6 +41,9 @@ export function volumeProfile(candles: ChartCandle[], from: number, to: number):
   }
   return { rows, max: rows[pi].total, total, poc: rows[pi].price, vah: rows[hi].price, val: rows[lo].price };
 }
+
+/** Bar size of a profile row: everything traded, or the size of buy minus sell. */
+export const vpSize = (r: VpRow, mode: VpMode) => (mode === "delta" ? Math.abs(r.bull - r.bear) : r.total);
 
 /** Developing POC per candle index (null before the session's first footprint). */
 export function developingPoc(candles: ChartCandle[], tzOffsetMs: number): (number | null)[] {

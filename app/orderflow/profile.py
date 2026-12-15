@@ -242,6 +242,46 @@ class ProfileEngine:
         self.pending[t.inst.key].append(_Pending(c.ts_ms, sec, t))
         self._close(a, sec)
 
+    def add_history(self, minute: int, inst: Instrument, rows: list[tuple], d_oi: float | None, margin: float,
+                    margin_est: bool) -> None:
+        """One option's trades of one past minute: rows = (side +1 ask / -1 bid / 0, lots, lots x |delta|, price, spot,
+        trades). d_oi = OI change (lots) in that minute, or None when unknown: then no money flow is booked."""
+        sec = _sec(inst)
+        c = self.candles.get(minute)
+        if c is None:
+            c = self.candles[minute] = CandleProfile(minute)
+        a = c.sections.get(sec)
+        if a is None:
+            a = c.sections[sec] = Acc()                 # no resting book in history
+        total, pend = 0.0, []
+        for side, lots, dq, price, spot, n in rows:
+            name = {1: "ask", -1: "bid"}.get(side)
+            ask = {1: 1.0, -1: 0.0}.get(side, 0.5)
+            bull = ask if inst.opt is OptType.CE else 1 - ask
+            a.volume_lots += lots; a.volume_dq += dq; a.trades += n
+            a.ask_lots += lots * ask; a.ask_dq += dq * ask
+            a.bid_lots += lots * (1 - ask); a.bid_dq += dq * (1 - ask)
+            a.bull_dq += dq * bull; a.bear_dq += dq * (1 - bull)
+            if side > 0:
+                a.ask_trades += n
+            elif side < 0:
+                a.bid_trades += n
+            else:
+                a.inside_lots += lots; a.inside_dq += dq; a.res_split += lots
+            a.vwap_num += spot * lots; a.vwap_den += lots
+            a.unallocated_lots += lots
+            total += lots
+            pend.append(_Pending(minute, sec, ProfileTrade(minute, inst, lots, price, name, name or "split",
+                                                           dq / lots, None, spot, 0.0, 0.0, margin, margin_est)))
+        if d_oi is not None and total > 0:
+            a.oi_change_lots += d_oi
+            split = allocate(d_oi, total)
+            was = minute in self.dirty
+            for p in pend:
+                self._book_flow(p, *(x * p.trade.lots / total for x in split))
+            if not was:
+                self.dirty.discard(minute)              # clients reload after a backfill, no per-candle pushes
+
     def on_cancel(self, ts_ms: int, inst: Instrument, is_ask: bool, lots: float) -> None:
         sec = _sec(inst)
         c = self._candle(ts_ms)

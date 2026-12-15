@@ -14,6 +14,7 @@ from datetime import date
 import orjson
 from fastapi import APIRouter, Body, HTTPException, Query, WebSocket, WebSocketDisconnect
 
+from .feed_prefs import SMART
 from .instruments import Segment
 from .service import Client, OrderFlowService
 
@@ -40,7 +41,7 @@ def make_router(svc: OrderFlowService) -> APIRouter:
         return {"ui": s.ui.model_dump(), "timeframes": s.orderflow.timeframes, "chart_timeframes": CHART_TIMEFRAMES, "buckets": s.orderflow.buckets,
                 "mapping_mode": s.orderflow.mapping_mode, "footprint_price_source": s.orderflow.footprint_price_source,
                 "imbalance_ratio": s.orderflow.imbalance_ratio, "favourites": s.underlyings.favourites,
-                "max_expiries": s.expiry_selection.max_expiries, "historical_approx": s.historical_approx.model_dump()}
+                "max_expiries": s.expiry_selection.max_expiries}
 
     @r.get("/indices")
     async def indices():
@@ -84,6 +85,16 @@ def make_router(svc: OrderFlowService) -> APIRouter:
         u = symbol.upper()
         if op == "reset":
             rt.selector.reset(u)
+        elif svc.expiry_choice(rt, u) != SMART:         # one expiry at a time: opening another one selects it
+            if op != "pin":
+                raise HTTPException(409, "pins are only used with Smart select")
+            e = _d(body.get("expiry"))
+            if e not in rt.source.store.expiries(u, rt.now_ms()):
+                raise HTTPException(400, f"{u} has no expiry {e}")
+            await svc.open_chart(rt, u)
+            if e not in rt.selector.last[u].selected:
+                await svc.set_feed(u, {"expiry": e.isoformat()})
+            return rt.selector.last[u].to_dict()
         else:
             e = _d(body.get("expiry"))
             (rt.selector.pin if op == "pin" else rt.selector.unpin)(u, e)
@@ -103,11 +114,40 @@ def make_router(svc: OrderFlowService) -> APIRouter:
     async def reset(symbol: str):
         return await _pin(symbol, {}, "reset")
 
+    # ------------------------------------------------------------------- what the feed subscribes to
+    @r.get("/feed")
+    async def feed():
+        return svc.prefs.to_dict()
+
+    @r.put("/feed")
+    async def set_feed(body: dict = Body(...)):
+        """{symbol?, expiry?, strikes?} - no symbol = the default; {symbol, reset: true} = back to the default."""
+        u = str(body["symbol"]).upper() if body.get("symbol") else None
+        change = {k: body[k] for k in ("expiry", "strikes") if k in body}
+        rt = rt_or_404(u) if u else None
+        if u and change.get("expiry") not in (None, "current", SMART) \
+                and _d(change["expiry"]) not in rt.source.store.expiries(u, rt.now_ms()):
+            raise HTTPException(400, f"{u} has no expiry {change['expiry']}")
+        if not change and not (u and body.get("reset")):
+            raise HTTPException(400, "nothing to change")
+        try:
+            await svc.set_feed(u, None if body.get("reset") and u else change)
+        except ValueError as e:
+            raise HTTPException(400, str(e))
+        sel = rt.selector.last.get(u) if rt else None
+        return svc.prefs.to_dict() | {"selection": sel.to_dict() if sel else None}
+
+    @r.get("/expiry-list/{symbol}")
+    async def expiry_list(symbol: str):
+        """Listed expiries from the instrument master (no Nubra request, nothing is subscribed)."""
+        rt = rt_or_404(symbol)
+        return [e.isoformat() for e in rt.source.store.expiries(symbol.upper(), rt.now_ms())]
+
     # -------------------------------------------------------------------------------- candles
     @r.get("/candles/{symbol}")
     async def candles(symbol: str, tf: str = Query("1m", pattern=TF_PATTERN),
                       frm: int | None = Query(None, alias="from"), to: int | None = None, cells: bool = False,
-                      approx: bool = False, mode: str = "live", expiries: str | None = None):
+                      mode: str = "live", expiries: str | None = None):
         rt = rt_or_404(symbol, mode)
         await svc.open_chart(rt, symbol)
         now = rt.now_ms()
@@ -116,7 +156,7 @@ def make_router(svc: OrderFlowService) -> APIRouter:
         if to - frm > MAX_RANGE_DAYS[tf] * 86_400_000:
             raise HTTPException(400, f"range too large for {tf} (max {MAX_RANGE_DAYS[tf]} days)")
         exps = [_d(x) for x in expiries.split(",")] if expiries else None
-        return await svc.candles(rt, symbol, tf, frm, to, cells, approx, exps)
+        return await svc.candles(rt, symbol, tf, frm, to, cells, exps)
 
     @r.get("/profile/{symbol}")
     async def profile(symbol: str, tf: str = Query("1m", pattern=TF_PATTERN),
@@ -152,23 +192,6 @@ def make_router(svc: OrderFlowService) -> APIRouter:
         for c in rt.clients.get(f.u, ()):
             c.need_snapshot = True
         return {"symbol": f.u, "mapping_mode": f.mapping_mode}
-
-    # ---------------------------------------------------------------------------- approx history
-    @r.post("/approx/{symbol}")
-    async def approx_start(symbol: str, day: str = Query(..., alias="date")):
-        rt = rt_or_404(symbol)
-        if rt.approx is None:
-            raise HTTPException(400, "approximate footprint is India-only and must be enabled in settings")
-        j = rt.approx.enqueue(symbol, _d(day))
-        return j.__dict__ | {"day": j.day.isoformat()}
-
-    @r.get("/approx/{symbol}")
-    async def approx_status(symbol: str, day: str = Query(..., alias="date")):
-        rt = rt_or_404(symbol)
-        j = rt.approx.jobs.get((symbol.upper(), _d(day))) if rt.approx else None
-        if j is None:
-            return {"state": "none"}
-        return j.__dict__ | {"day": j.day.isoformat()}
 
     # ------------------------------------------------------------------------------- websocket
     @r.websocket("/stream/{symbol}")

@@ -22,8 +22,7 @@ Nubra Python SDK (`pip install nubra-sdk`). It has a REST option chain (with Gre
 NUBRA HAS NO HISTORICAL BID/ASK QUANTITIES OR DEPTH. It does have historical top-of-book PRICES per option (`l1bid`, `l1ask`) plus `tick_volume`, at 1s (same-date windows) and 1m resolution (see docs/NUBRA_API_NOTES.md §6). So:
 - The ladder (resting quantity) exists only where we captured live data ourselves.
 - The exact footprint exists only where we captured live data ourselves.
-- An APPROXIMATE footprint can be backfilled for past candles (see "HISTORICAL APPROXIMATE FOOTPRINT" below). It is always labelled "approx." and is never mixed with live-captured cells in the same candle.
-- Candles with neither captured nor approximate data show as plain candles with a subtle "no order-flow data" marker.
+- Candles with no captured data show as plain candles with a subtle "no order-flow data" marker.
 
 ### Source facts that the rest of the spec relies on (verified in Prompt 1)
 - Nubra's option-chain feed (REST and WS) carries LTP, IV, greeks, OI and volume, but **no bid/ask**. Bid/ask (20 levels, with order count per level, cumulative volume, LTQ) comes only from the **orderbook** feed, subscribed per `ref_id`.
@@ -105,24 +104,13 @@ Footprint columns per candle per price level: left = BEARISH (sell-aggressor) de
 - Also track, per price bucket per candle: number of ask-side and bid-side orders consumed (from order-count changes, when depth provides order counts) and cancelled quantity (depth reduction without volume), shown in the tooltip.
 - Imbalance highlight: mark a footprint cell when one side is ≥ 3× the other (configurable), like a stacked-imbalance highlight.
 
-## HISTORICAL APPROXIMATE FOOTPRINT (India / Nubra only, optional)
-For past candles that have no live-captured data, the footprint can be backfilled from Nubra's option timeseries (`POST charts/timeseries`, `type=OPT`, value = `stock_name`).
-- **Inputs per option per second (1s interval, one request per option per date):** `tick_volume` (executed units in that second), `close` (last price), `l1bid`, `l1ask`. Drop the first `tick_volume` point of each window: it holds everything before the window start.
-- **Aggressor:** the quote rule against the PREVIOUS second's `l1bid` / `l1ask` (close ≥ prev ask → buy, ≤ prev bid → sell, inside → closer side, at mid → tick rule, else 50/50 flagged). Then the same CE/PE × buy/sell → BULLISH/BEARISH table as live.
-- **Delta and price:** delta from our Black-76 using the historical `iv_mid` (1m) or an IV solved from `close`. Footprint price = index at that second (index 1s timeseries) when `footprint_price_source = index_at_trade`, or S* of `close` when `implied`.
-- **Coverage:** strikes ATM ± `approx_strikes` (config, default 10) per side in the expiries that the expiry selector would have picked on that date, from that day's chain.
-- **Rate:** Nubra history is limited to 60 requests/min. Backfill runs as a low-priority background job with a sliding-window limiter, shared with the recorder's backfill. It must never starve live work. Results are cached on disk per (underlying, date), so each day is fetched once.
-- **Trigger:** on demand. When the user scrolls to a past session, or presses "Backfill approx. footprint" for a date range, the job is queued. Progress is shown in the UI.
-- **Display:** approximate cells use the same red/green columns but drawn hatched or at reduced opacity, with an "approx." tag on the candle and in the tooltip. Tooltips also say "1-second data; several trades in one second are merged". No order counts and no cancelled quantity: those fields show "n/a".
-- **Never mixed:** if a candle has live-captured data, it shows only that. Approximate data fills only candles with none.
-- Config: `historical_approx.enabled` (default true), `approx_strikes`, `max_days_back` (default 20), `requests_per_min` (default 30, half the Nubra limit).
 
 ## PRICE BUCKETS
 Configurable bucket size per underlying: NIFTY 5, BANKNIFTY 10, SENSEX 10 points. Underlyings without an explicit setting use `auto`: about 0.02% of the underlying price, rounded to the tick size / a "nice" step (stock and commodity options). Ladder and footprint both aggregate into buckets.
 
 ## LIVE ONLY (no recording)
-- Nothing is recorded: live order flow exists while a chart is open; past days come from the approximate backfill.
-- Candles: fetch historical OHLC from Nubra for the chart background. Order-flow overlays only where live or approximate data exists.
+- Nothing is recorded: live order flow exists while a chart is open; past days show plain candles.
+- Candles: fetch historical OHLC from Nubra for the chart background. Order-flow overlays only where live data exists.
 
 ## NO MOCK DATA
 Use real Nubra data only.

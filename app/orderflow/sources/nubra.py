@@ -24,7 +24,7 @@ import time
 from dataclasses import dataclass, field
 from datetime import date, datetime, time as dtime, timedelta, timezone
 from pathlib import Path
-from typing import AsyncIterator
+from typing import AsyncIterator, Callable
 
 from ..candles import is_daily, resample
 
@@ -52,6 +52,7 @@ class _Plan:
     keys: tuple[str, ...]          # orderbook subscriptions (instrument keys)
     atm: float | None              # underlying price the depth set was centred on
     limited: bool                  # True when the budget could not cover every LTP>0 strike
+    window: int | None = None      # strikes above and below ATM (None = all)
 
 
 @dataclass
@@ -66,6 +67,15 @@ class _Gen:
     sock: object | None = None
     connected: bool = False
     errors: list[str] = field(default_factory=list)
+
+
+def strike_window(strikes, price: float, n: int) -> set[float]:
+    """The strike nearest `price` plus n strikes above and n below."""
+    ks = sorted(set(strikes))
+    if not ks:
+        return set()
+    i = min(range(len(ks)), key=lambda j: abs(ks[j] - price))
+    return set(ks[max(0, i - n): i + n + 1])
 
 
 class NubraSource(MarketDataSource):
@@ -99,6 +109,8 @@ class NubraSource(MarketDataSource):
         self._tasks: list[asyncio.Task] = []
         self._locks: dict[str, asyncio.Lock] = {}
         self.errors: list[str] = []
+        self.window_fn: Callable[[str], int | None] = lambda u: None          # strikes each side of ATM (None = all)
+        self.on_keys: Callable[[str, frozenset[str] | None], None] | None = None   # told which options are followed
 
     # ------------------------------------------------------------------------------------ lifecycle
     async def start(self) -> None:
@@ -196,6 +208,10 @@ class NubraSource(MarketDataSource):
                     continue
                 raise
 
+    def history_json(self, query: dict) -> dict:
+        """POST charts/timeseries in the calling (worker) thread; the caller holds the history limiter."""
+        return self._session.call(self._md.client.request, "post", self._md._url("charts/timeseries"), json=query).json()
+
     def _q(self, underlying: str) -> str:
         ex = self.store.info(underlying).exchange
         return "" if ex == "NSE" else f"exchange={ex}"
@@ -280,20 +296,35 @@ class NubraSource(MarketDataSource):
         used = sum(len(g.plan.keys) for u, g in self.gens.items() if u != underlying)
         return max(0, total - used)
 
-    async def watch(self, underlying: str, expiries: list[date], force: bool = False) -> None:
+    async def watch(self, underlying: str, expiries: list[date], force: bool = False,
+                    only_if: _Gen | None = None) -> None:
+        """`only_if`: do nothing when that generation was replaced meanwhile (watchdog vs. a settings change)."""
         u = underlying.upper()
         lock = self._locks.setdefault(u, asyncio.Lock())
         async with lock:
+            if only_if is not None and self.gens.get(u) is not only_if:
+                return
             chains = {e: await self._chain_raw(u, e) for e in expiries}
             snaps = {e: nb.chain(b, self.store.by_key) for e, b in chains.items()}
-            price = self.prices.get(u) or next((s.underlying_price for s in snaps.values() if s.underlying_price), None)
+            snap_px = next((s.underlying_price for s in snaps.values() if s.underlying_price), None)
+            live = self.prices.get(u)                    # only current while the underlying is being streamed
+            price = (live or snap_px) if u in self.gens else (snap_px or live)
+            window = self.window_fn(u) if price else None
+            inside: set[str] | None = None
+            if window is not None:
+                inside = set()
+                for s in snaps.values():
+                    ks = strike_window((i.strike for i in s.instruments.values()), price, window)
+                    inside |= {k for k, i in s.instruments.items() if i.strike in ks}
             universe = [(abs(i.strike - (price or i.strike)), k) for s in snaps.values() for k, i in s.instruments.items()
-                        if (q := s.quotes.get(k)) and q.ltp and q.ltp > 0]
+                        if (inside is None or k in inside) and (q := s.quotes.get(k)) and q.ltp and q.ltp > 0]
             budget = self._budget(u)
             keys = tuple(sorted(k for _, k in sorted(universe)[:budget]))
-            plan = _Plan(tuple(sorted(expiries)), keys, price, len(universe) > budget)
+            plan = _Plan(tuple(sorted(expiries)), keys, price, len(universe) > budget, window)
             if plan.limited:
                 log.warning("%s: depth budget %d < %d LTP>0 strikes; nearest-ATM strikes kept", u, budget, len(universe))
+            if self.on_keys is not None:
+                self.on_keys(u, None if inside is None else frozenset(inside))
             for s in snaps.values():
                 self._emit_now(s)
             cur = self.gens.get(u)
@@ -496,7 +527,7 @@ class NubraSource(MarketDataSource):
                         log.warning("%s: socket %s - reconnecting in %.1fs", u, "gave up" if dead else "stale", d)
                         await asyncio.sleep(d)
                         if self.gens.get(u) is g:
-                            await self.watch(u, list(g.plan.expiries), force=True)
+                            await self.watch(u, list(g.plan.expiries), force=True, only_if=g)
                     elif g.last_msg:
                         self._backoff.pop(u, None)
                 except Exception as e:
@@ -504,11 +535,14 @@ class NubraSource(MarketDataSource):
             if time.time() - last_recentre >= self.s.limits.nubra.recentre_every_s:
                 last_recentre = time.time()
                 for u, g in list(self.gens.items()):
-                    if g.plan.limited and g.plan.atm and (p := self.prices.get(u)):
+                    if (g.plan.limited or g.plan.window) and g.plan.atm and (p := self.prices.get(u)):
                         step = self.store.strike_step(u, g.plan.expiries[0], around=p) or 0
-                        if step and abs(p - g.plan.atm) > 2 * step:
+                        if step and abs(p - g.plan.atm) > max(1, min(2, (g.plan.window or 8) // 4)) * step:
                             log.info("%s: re-centring depth set (%.2f -> %.2f)", u, g.plan.atm, p)
-                            await self.watch(u, list(g.plan.expiries), force=True)
+                            try:
+                                await self.watch(u, list(g.plan.expiries), only_if=g)
+                            except Exception as e:           # keep the watchdog alive; next round retries
+                                self.errors.append(f"re-centre {u}: {e}")
 
     # ------------------------------------------------------------------------------- candles
     async def candles(self, underlying: str, tf: str, start_ms: int, end_ms: int) -> list[Candle]:

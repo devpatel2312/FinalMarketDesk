@@ -14,27 +14,28 @@ Conventions:
 
 | Method & path | Returns |
 |---|---|
-| `GET /config` | UI settings: `ui` (colours, theme, thresholds), `timeframes`, `buckets`, `mapping_mode`, `footprint_price_source`, `imbalance_ratio`, `favourites`, `max_expiries`, `historical_approx` |
+| `GET /config` | UI settings: `ui` (colours, theme, thresholds), `timeframes`, `buckets`, `mapping_mode`, `footprint_price_source`, `imbalance_ratio`, `favourites`, `max_expiries` |
 | `GET /indices` | `{favourites, markets: {india: {mode, state, error, segments: {INDEX: [...], STOCK: [...], COMMODITY: [...]}}}}`. `state` is starting, ready, disabled (e.g. `USE_MOCK=1`) or error. |
 | `GET /status` | Per market: source state, connection, subscriptions, open charts, clients, `msg_rate`, `latency_ms` counters, replay position |
 | `GET /expiries/{symbol}` | The expiry selection. Opens the chart if it isn't open yet. `{underlying, selected: [YYYY-MM-DD], nearest, monthly, computed_at_ms, scores: [{expiry, score, vol_share, oi_share, doi_share, event_bonus, events, reasons, selected, pinned, excluded}]}` |
 | `POST /expiries/{symbol}/pin` `{"expiry": "YYYY-MM-DD"}` | Forces the expiry in, recomputes and returns the new selection |
 | `POST /expiries/{symbol}/unpin` `{"expiry": ...}` | Removes a pin. If the expiry wasn't pinned, excludes it, even if it is the nearest or monthly expiry. |
 | `POST /expiries/{symbol}/reset` | Clears pins and exclusions |
-| `GET /candles/{symbol}?tf=1m&from=&to=&cells=false&approx=false&expiries=a,b` | Chart candles: venue history merged with the footprint. Default range: the last 3 days. See [Candles](#candles). |
+| `GET /feed` | What the feed subscribes to: `{default: {expiry, strikes}, symbols: {SYMBOL: {expiry?, strikes?}}}`. `expiry`: `current` (nearest only, default), `smart` (scored, loads every expiry's chain) or a date (per symbol). `strikes`: N above and N below ATM (default 10), or `all`. |
+| `PUT /feed` `{"symbol"?, "expiry"?, "strikes"?}` | Saves the default (no symbol) or a symbol's own choice and resubscribes. `{"symbol", "reset": true}` returns to the default. |
+| (automatic) | Opening a chart backfills that session for the followed options from Nubra 1-second history (`app/orderflow/backfill.py`). Progress is in every `status` message: `backfill: {state, done, total, seq, error}`; when `seq` rises, reload `/candles` and `/profile`. Such candles carry `"backfilled": true`. |
+| `GET /expiry-list/{symbol}` | Listed expiries from the instrument master; subscribes nothing |
+| `GET /candles/{symbol}?tf=1m&from=&to=&cells=false&expiries=a,b` | Chart candles: venue history merged with the footprint. Default range: the last 3 days. See [Candles](#candles). |
 | `GET /profile/{symbol}?tf=1m&from=&to=&expiries=a,b` | Candle profiles (docs/SPEC.md "CANDLE PROFILE"), oldest first, each with the session-cumulative `cum_delta`. `{symbol, tf, unit, profiles: [profile]}` (see "profile" below). |
 | `GET /breakdown/{symbol}?price=<bucket>&expiries=a,b&limit=50` | Tooltip rows for one ladder bucket: `{expiry, strike, type CE/PE, book bid/ask, side RESISTANCE/SUPPORT, price, qty, lots, orders, dq, implied, delta, iv}`, largest `dq` first |
 | `POST /mapping/{symbol}` `{"mode": "implied"\|"strike"}` | Switches the mapping mode for that chart. Every client gets a fresh snapshot. |
-| `POST /approx/{symbol}?date=YYYY-MM-DD` | Queues the approximate historical footprint for one day (India only). Returns `{state, done, total, error}`. |
-| `GET /approx/{symbol}?date=` | Job progress |
 
 ### Candles
-`{symbol, tf, candles: [...], approx_jobs: {date: state}}`.
+`{symbol, tf, candles: [...]}`.
 
 Each candle is `{t, o, h, l, c, v, status, volume?, delta?, poc?, cells?}`:
-- `status` is `captured` (we recorded the order flow), `approx` (backfilled from Nubra's 1-second history) or `no_orderflow` (draw a plain candle with the subtle marker).
+- `status` is `captured` (we recorded the order flow) or `no_orderflow` (draw a plain candle with the subtle marker).
 - `cells` is included only with `cells=true`. It's the same object as the footprint cells below.
-- `approx=true` queues backfill jobs for past India days with no captured data (within `historical_approx.max_days_back`).
 
 ## WebSocket `/api/orderflow/stream/{symbol}?mode=live&tf=1m`
 
@@ -72,14 +73,15 @@ At most **one message per 100 ms tick per client** (≤ 10/s). Status messages c
 
 **candle**
 ```jsonc
-{"t": 1797000000000, "tf": "1m", "status": "captured" | "approx",
+{"t": 1797000000000, "tf": "1m", "status": "captured",
  "o": 25921.8, "h": 25930.1, "l": 25915.2, "c": 25925.0,     // underlying OHLC from captured ticks
  "volume": 1234.5, "delta": -210.3, "poc": 25920.0,         // dq totals; POC = bucket with the most dq
  "cells": {"25920.0": {"bear": 600.1, "bull": 389.8,        // dq: left column RED (bearish) | right GREEN (bullish)
                        "bear_qty": 1300, "bull_qty": 845,   // raw units
                        "trades": 14, "unknown": 0.0,        // dq that came from 50/50 splits (flag)
                        "ask_orders": 3.0, "bid_orders": 1.0, // orders consumed on the option ask / bid side (Nubra)
-                       "cancel_qty": 650, "cancel_dq": 210.2,
+                       "cancel_qty": 650, "cancel_dq": 210.2, "val": {"bull": 1250000.0, "bear": 980000.0},   // premium traded in Rs; null = not recorded
+                      
                        "imb": "bull" | "bear" | null,       // one side >= imbalance_ratio x the other
                        "ce": {"bull": 210.0, "bear": 80.2}, "pe": {"bull": 179.8, "bear": 519.9},   // CE vs PE split
                        "top": [["2026-12-15 25900 CE", 120.4], ...]}}}  // top 5 contributing options (lots x |delta|)

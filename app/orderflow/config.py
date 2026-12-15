@@ -137,11 +137,12 @@ class ProfileCfg(_M):
         return self.oi_units.get(exchange.upper(), self.oi_units.get("default", "units")) == "lots"
 
 
-class HistoricalApprox(_M):
+class BackfillCfg(_M):
     enabled: bool = True
-    approx_strikes: int = Field(10, ge=1)
-    max_days_back: int = Field(20, ge=1)
-    requests_per_min: int = Field(30, ge=1, le=60)
+    max_options: int = Field(150, ge=1)
+    symbols_per_request: int = Field(4, ge=1, le=20)
+    settle_s: float = Field(6, ge=0)
+    lag_retry_s: float = Field(90, ge=0)
 
 
 class NubraLimits(_M):
@@ -173,7 +174,6 @@ class Colors(_M):
     bearish: str
     bullish: str
     imbalance_outline: str
-    approx_opacity: float = Field(0.45, ge=0, le=1)
     no_data_marker: str
 
 
@@ -188,7 +188,7 @@ class UI(_M):
 
 
 class Cache(_M):
-    dir: str = "data/{env}/orderflow"             # approximate-history cache + market-closed book snapshots
+    dir: str = "data/{env}/orderflow"             # market-closed book snapshots
     closed_snapshot_cache: bool = True
 
 
@@ -199,8 +199,8 @@ class Settings(_M):
     pricing: Pricing
     orderflow: OrderFlow
     profile: ProfileCfg
-    historical_approx: HistoricalApprox
     limits: Limits
+    backfill: BackfillCfg = BackfillCfg()
     ui: UI
     cache: Cache
 

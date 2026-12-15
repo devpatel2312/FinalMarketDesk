@@ -1,5 +1,5 @@
 import { useQuery } from "@tanstack/react-query";
-import { Activity, Columns3, Maximize2, Minimize2 } from "lucide-react";
+import { Activity, CalendarClock, Columns3, Maximize2, Minimize2 } from "lucide-react";
 import { lazy, Suspense, useCallback, useEffect, useLayoutEffect, useMemo, useRef, useState } from "react";
 import { Link, useSearchParams } from "react-router-dom";
 import { ChainTable, fmtNum } from "../components/chain/ChainTable";
@@ -60,6 +60,8 @@ export default function OptionChainPage() {
   const exps = useExpiries(symbol);
   const [strike, setStrike] = useState<number | null>(null);
   const [colsOpen, setColsOpen] = useState(false);
+  const [futFor, setFutFor] = useState<string | null>(null);      // symbol whose futures were asked for
+  const futOpen = futFor === symbol;
   const basis = p.basis;
 
   const q = useQuery({
@@ -154,15 +156,15 @@ export default function OptionChainPage() {
     for (const el of [topRef.current, futRef.current]) if (el) ro.observe(el);
     window.addEventListener("resize", schedule);
     return () => { ro.disconnect(); window.removeEventListener("resize", schedule); cancelAnimationFrame(raf); };
-  }, [phone]);
+  }, [phone, futOpen]);
 
   const setSymbol = (s: string) => setParams({ s });
   const setExpiry = (e: string) => setParams({ s: symbol, e });
 
   return (
     <div {...pull}>
-      {/* phones: the futures row is pinned to the top of the screen, always visible */}
-      {phone && (
+      {/* phones: the futures row, once opened, is pinned to the top of the screen */}
+      {phone && futOpen && (
         <div ref={futRef} className="sticky top-0 z-30 -mx-3 bg-bg px-3 pt-2" data-testid="futures-sticky">
           <FuturesRow symbol={symbol} grouping={grouping} />
         </div>
@@ -182,6 +184,11 @@ export default function OptionChainPage() {
           aria-label={`Columns: ${p.columns.length} shown. Add or remove columns`} title="Add / remove columns">
           <Columns3 className="h-4 w-4" aria-hidden /> Columns <span className="num rounded bg-raised px-1.5 text-[12px]">{p.columns.length}</span>
         </button>
+        <button type="button" aria-pressed={futOpen} onClick={() => setFutFor(futOpen ? null : symbol)} data-testid="futures-button"
+          className={`flex h-[38px] items-center gap-1.5 px-3 text-[14px] font-semibold ${futOpen ? "rounded-md bg-accent/15 text-accent" : "raised text-muted hover:text-ink"}`}
+          title={futOpen ? "Hide futures prices" : "Load futures prices"}>
+          <CalendarClock className="h-4 w-4" aria-hidden /> Futures
+        </button>
         <Link to={`/orderflow?${qs({ s: symbol, e: expiry })}`}
           className="btn h-[38px] gap-1.5" title="Open the options order-flow chart (liquidity ladder + footprint) for this symbol and expiry">
           <Activity className="h-4 w-4" aria-hidden /> Order-Flow Chart
@@ -192,8 +199,8 @@ export default function OptionChainPage() {
         </div>
       </div>
 
-      {/* a2) futures: every active expiry with its difference vs the index (TASK 4) */}
-      {!phone && <FuturesRow symbol={symbol} grouping={grouping} />}
+      {/* a2) futures: every active expiry with its difference vs the index, loaded on click */}
+      {!phone && futOpen && <FuturesRow symbol={symbol} grouping={grouping} />}
 
       {/* b) summary strip */}
       {chain && (

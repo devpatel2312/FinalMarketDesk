@@ -21,6 +21,7 @@ from .models import Instrument
 MISSING_NOT_SUBSCRIBED = "not subscribed"
 MISSING_MARKET_CLOSED = "market closed"
 MISSING_NO_TICK = "no tick yet"
+MISSING_NOT_RETURNED = "price not returned"
 MISSING_NO_SPOT = "no index/spot price"
 
 MONTHS = ("JAN", "FEB", "MAR", "APR", "MAY", "JUN", "JUL", "AUG", "SEP", "OCT", "NOV", "DEC")
@@ -52,10 +53,16 @@ def label(inst: Instrument) -> str:
 
 
 def active_futures(instruments: Iterable[Instrument], symbol: str, today: date, n: int = 3) -> list[Instrument]:
-    """Dated futures by expiry, at most n."""
-    dated = sorted((i for i in instruments if i.kind == "future" and i.underlying == symbol
+    """Dated futures by expiry, at most n, of one exchange: stocks are listed on NSE and BSE, NSE is used."""
+    dated = sorted(one_exchange(i for i in instruments if i.kind == "future" and i.underlying == symbol
                     and i.expiry is not None and i.expiry >= today), key=lambda i: i.expiry)
     return dated[:n]
+
+
+def one_exchange(futures: Iterable[Instrument]) -> list[Instrument]:
+    """Only the NSE contracts when a symbol's futures trade on several exchanges."""
+    items = list(futures)
+    return [i for i in items if i.exchange == "NSE"] or items
 
 
 def spot_instrument(instruments: Iterable[Instrument], symbol: str) -> Instrument | None:

@@ -7,7 +7,7 @@ WebSockets and the React app. Live data only: nothing is recorded to a database.
 |---|---|
 | **Option Chain** | NSE / BSE indices (NIFTY, BANKNIFTY, FINNIFTY, SENSEX) and MCX commodities (CRUDEOIL, NATURALGAS, GOLD, SILVER). Columns are only fields Nubra sends. Live **support / resistance** detector with Strong / WTT / WTB states and shift alerts. |
 | **Compare** | An index or stock against its futures (or any two series): Nubra history on demand, absolute / % / rebased, difference or ratio pane. |
-| **Order Flow** | Index-equivalent liquidity ladder, footprint, volume profile and delta for any NSE / BSE / MCX underlying with options. Past days via "Backfill approx." (Nubra 1-second history). |
+| **Order Flow** | Index-equivalent liquidity ladder, footprint, volume profile and delta for any NSE / BSE / MCX underlying with options. Instruments follow the Session load schedule in Settings. |
 | Home, Settings | Index quotes and feed status; theme, highlights, column presets. |
 
 ## Support / resistance rules
@@ -48,7 +48,7 @@ Deploy to a VPS (Docker + Caddy, HTTPS): `.\scripts\deploy.ps1 -Server user@host
 ```
 app/            core.py (Nubra login -> instruments -> universe -> feed -> live state), main.py (API),
                 chain.py, sr_engine.py / sr_manager.py (S/R), compare.py, futures.py, feeds/nubra.py
-app/orderflow/  order-flow chart: pricing, ladder, footprint, candle profile, approximate history
+app/orderflow/  order-flow chart: pricing, ladder, footprint, candle profile
 web/src/        React app: pages/ (OptionChain, Compare, OrderFlow, Desktop, Settings), components/, lib/
 docs/           SR_SPEC.md, sr-engine-spec.md, SPEC.md (order flow), WS_PROTOCOL.md, NUBRA_API_NOTES.md
 ```

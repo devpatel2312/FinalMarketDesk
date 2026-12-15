@@ -1,7 +1,7 @@
 // Canvas layers on the candle series (Lightweight Charts v5 series primitives).
 //  * FootprintPrimitive: zoomed in -> per candle a two-column cell grid (RED bearish | GREEN bullish) with
 //    imbalance outlines, POC and delta/volume under the candle; zoomed out -> a small delta bar.
-//    Candles without captured data get a subtle marker; approximate candles are drawn faded.
+//    Candles without captured data get a subtle marker.
 //  * LadderPrimitive: in the band between the last candle and the price axis, a horizontal bar per
 //    price bucket - RED resistance, GREEN support - scaled to the visible max, value inside the bar,
 //    a short flash on change and a fade-out when a level disappears.
@@ -10,7 +10,7 @@ import type {
   IPrimitivePaneRenderer, IPrimitivePaneView, ISeriesApi, ISeriesPrimitive, Logical, SeriesAttachedParameter, SeriesType, Time,
 } from "lightweight-charts";
 import type { CanvasRenderingTarget2D } from "fancy-canvas";
-import { developingPoc, srZones, volumeProfile, type VolumeProfile } from "./analytics";
+import { developingPoc, srZones, volumeProfile, vpSize, type VolumeProfile, type VpMode, type VpRow } from "./analytics";
 import { compact, type OrderFlowState } from "./state";
 import type { ChartCandle, FpCell, OfConfig } from "./types";
 
@@ -114,7 +114,7 @@ export class FootprintPrimitive extends Layer {
     ctx.save();
     ctx.textBaseline = "middle";
     // zoomed out: everything is batched into one path per colour (thousands of candles per frame)
-    const marks = new Path2D(), up = new Path2D(), dn = new Path2D(), upA = new Path2D(), dnA = new Path2D();
+    const marks = new Path2D(), up = new Path2D(), dn = new Path2D();
     const showMarks = bs >= 3;
     const money: [number, number, number][] = [];                 // [x, bull width, bear width]
     const midText: [number, number, number, boolean][] = [];
@@ -130,12 +130,10 @@ export class FootprintPrimitive extends Layer {
         continue;
       }
       if (cells && c.cells) {
-        ctx.globalAlpha = c.status === "approx" ? col.approx_opacity : 1;
         this.cellGrid(ctx, c, x, bs, bucket!, maxCell, ui, col, H);
-        ctx.globalAlpha = 1;
       } else if (maxDelta > 0 && c.delta) {                      // zoomed out: delta bar under the candle
         const h = Math.max(1, (Math.abs(c.delta) / maxDelta) * 18);
-        const path = c.delta >= 0 ? (c.status === "approx" ? upA : up) : (c.status === "approx" ? dnA : dn);
+        const path = c.delta >= 0 ? up : dn;
         path.rect(x - half, H - 6 - h, bw, h);
       }
       const prof = this.st.profiles.get(c.t);
@@ -171,8 +169,6 @@ export class FootprintPrimitive extends Layer {
     ctx.fillStyle = rgba(col.no_data_marker, 0.55); ctx.fill(marks);
     ctx.fillStyle = rgba(col.bullish, 0.8); ctx.fill(up);
     ctx.fillStyle = rgba(col.bearish, 0.8); ctx.fill(dn);
-    ctx.fillStyle = rgba(col.bullish, 0.8 * col.approx_opacity); ctx.fill(upA);
-    ctx.fillStyle = rgba(col.bearish, 0.8 * col.approx_opacity); ctx.fill(dnA);
     ctx.restore();
   }
 
@@ -260,24 +256,43 @@ export class FootprintPrimitive extends Layer {
     ctx.fillStyle = d >= 0 ? col.bullish : col.bearish;
     ctx.fillText(`${d >= 0 ? "+" : ""}${compact(d)}`, x, H - 28);
     ctx.fillStyle = col.muted;
-    ctx.fillText(`${c.status === "approx" ? "≈" : ""}${compact(c.volume ?? sumBear + sumBull)}`, x, H - 14);
+    ctx.fillText(`${compact(c.volume ?? sumBear + sumBull)}`, x, H - 14);
     void maxCellDelta;
   }
 }
 
 // ----------------------------------------------------------- volume profile, value area, dPOC, S/R zones
-export interface ProfileToggles { vp: boolean; zones: boolean; dpoc: boolean; ladderOn: boolean }
+export interface ProfileToggles { vp: boolean; zones: boolean; dpoc: boolean; ladderOn: boolean; vpMode: VpMode }
 
 /** Drawn behind the candles: S/R zones from the resting ladder, the visible-range volume profile on the right (left of
  *  the ladder band) with POC / VAH / VAL lines across the chart, and the developing POC as a step line. */
 export class ProfilePrimitive extends Layer {
-  toggles: ProfileToggles = { vp: true, zones: true, dpoc: true, ladderOn: true };
+  toggles: ProfileToggles = { vp: true, zones: true, dpoc: true, ladderOn: true, vpMode: "total" };
+  hoverPrice: number | null = null;
   tzOffsetMs = 0;
   private vpKey = "";
   private vp: VolumeProfile | null = null;
   private dpKey = "";
   private dp: (number | null)[] = [];
   constructor(st: OrderFlowState, colors: () => Colors, cfg: () => OfConfig["ui"]) { super(st, colors, cfg, "bottom"); }
+
+  private xRight(W: number) { return W - (this.toggles.ladderOn ? ladderWidth(W) + 8 : 4); }
+  private barMax(W: number) { return Math.round(Math.max(48, Math.min(150, W * 0.11))); }
+  private maxSize(vp: VolumeProfile) { return vp.rows.reduce((m, r) => Math.max(m, vpSize(r, this.toggles.vpMode)), 0); }
+
+  /** Profile row whose bar is under the pointer (short bars get a minimum width to aim at), or null. */
+  hit(x: number, y: number): VpRow | null {
+    const bucket = this.st.bucket;
+    if (!this.p || !this.visible || !this.toggles.vp || !bucket) return null;
+    const W = this.p.chart.timeScale().width(), xr = this.xRight(W);
+    if (x > xr || x < xr - this.barMax(W)) return null;
+    const vp = this.profile(), price = this.series.coordinateToPrice(y);
+    if (!vp || price === null) return null;
+    const r = vp.rows.find((q) => price >= q.price && price < q.price + bucket);
+    const max = this.maxSize(vp);
+    if (!r || !max) return null;
+    return x >= xr - Math.max(20, (vpSize(r, this.toggles.vpMode) / max) * this.barMax(W)) ? r : null;
+  }
 
   /** Visible-range profile (cached until the footprint or the range changes). */
   profile(): VolumeProfile | null {
@@ -294,7 +309,7 @@ export class ProfilePrimitive extends Layer {
     if (!bucket) return;
     const col = this.colors();
     const tg = this.toggles;
-    const xr = W - (tg.ladderOn ? ladderWidth(W) + 8 : 4);                // right edge of the drawing area
+    const xr = this.xRight(W);                // right edge of the drawing area
     ctx.save();
     ctx.textBaseline = "middle";
     ctx.font = `11px "JetBrains Mono", ui-monospace, monospace`;
@@ -331,13 +346,20 @@ export class ProfilePrimitive extends Layer {
     }
     const vp = tg.vp ? this.profile() : null;
     if (vp && vp.max > 0 && vp.poc !== null) {
-      const vpW = Math.round(Math.max(48, Math.min(150, W * 0.11)));
+      const vpW = this.barMax(W), max = this.maxSize(vp) || 1;
       for (const r of vp.rows) {
         const yT0 = this.y(r.price + bucket), yB = this.y(r.price);
         if (yT0 === null || yB === null || yB < 0 || yT0 > H) continue;
         const [yT, h] = rowBox(yT0, yB);
-        const w = (r.total / vp.max) * vpW, wb = (r.bull / r.total) * w;
-        if (r.price === vp.poc) {
+        const w = (vpSize(r, tg.vpMode) / max) * vpW, wb = (r.bull / r.total) * w;
+        if (this.hoverPrice === r.price) {
+          ctx.strokeStyle = rgba(col.text, 0.9); ctx.lineWidth = 1;
+          ctx.strokeRect(xr - w - 1.5, yT - 0.5, w + 2, h + 1);
+        }
+        if (tg.vpMode === "delta") {                              // one colour: the side that traded more
+          const a = r.price >= vp.val! && r.price <= vp.vah! ? 0.7 : 0.35;
+          ctx.fillStyle = rgba(r.bull >= r.bear ? col.bullish : col.bearish, a); ctx.fillRect(xr - w, yT, w, h);
+        } else if (r.price === vp.poc) {
           ctx.fillStyle = rgba(col.text, 0.75); ctx.fillRect(xr - w, yT, w, h);
         } else {
           const a = r.price >= vp.val! && r.price <= vp.vah! ? 0.5 : 0.22;

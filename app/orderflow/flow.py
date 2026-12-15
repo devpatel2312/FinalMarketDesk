@@ -30,6 +30,7 @@ from zoneinfo import ZoneInfo
 
 import numpy as np
 
+from .backfill import Trades, minute_groups
 from .aggressor import Direction, classify, index_direction
 from .candles import TF_MINUTES
 from .config import Settings
@@ -86,8 +87,13 @@ class UnderlyingFlow:
         info = store.info(self.u)
         self.exchange, self.lot_size = info.exchange, info.lot_size
         self.expiries: list[date] = []
+        self.keys: frozenset[str] | None = None         # options inside the strike window (None = all)
         self.mapping_mode = settings.orderflow.mapping_mode
         self.lots_unit = settings.orderflow.quantity_unit == "lots"
+        self.live_from: dict[str, int] = {}             # option -> time its live volume counting began
+        self.spans: dict[str, list[tuple[int, int]]] = {}   # option -> periods already in the footprint
+        self._chain_hit: set[str] = set()               # options with trades counted from the chain, before any book
+        self._seen_ms = 0                               # newest exchange time seen
         self.chain: dict[str, OptionQuote] = {}         # LTP / OI / volume / feed greeks (chain feed), merged
         self.books: dict[str, OptionQuote] = {}         # depth or top-of-book
         self.tops: dict[str, OptionQuote] = {}          # top-of-book of options that also stream depth
@@ -120,6 +126,29 @@ class UnderlyingFlow:
     # --------------------------------------------------------------------------------- control
     def set_expiries(self, expiries: list[date]) -> None:
         self.expiries = sorted(expiries)
+        self._drop_inactive()
+
+    def set_keys(self, keys: frozenset[str] | None) -> None:
+        """Options inside the strike window; every other option is ignored (None = no window)."""
+        if keys != self.keys:
+            self.keys = keys
+            self._drop_inactive()
+
+    def _drop_inactive(self) -> None:
+        """Forget books and volume baselines of options no longer followed: a stale book must not stay in the
+        ladder, and an option that comes back must start from a new baseline (not book the gap as one trade)."""
+        gone = {k for k in {*self.books, *self.tops, *self.live_from, *(k for k, _ in self.vol)}
+                if not self._active(self.store.by_key.get(k))}
+        for k in gone:
+            self.books.pop(k, None)
+            self.tops.pop(k, None)
+            self._chain_hit.discard(k)
+            if k in self.live_from:
+                a = self.live_from.pop(k)
+                self.spans.setdefault(k, []).append((a, max(a, self._seen_ms)))
+            self.idx_prev.pop(k, None)
+            for src in ("depth", "top", "chain"):
+                self.vol.pop((k, src), None)
         self.dirty = True
 
     def set_mapping_mode(self, mode: str) -> None:
@@ -128,8 +157,74 @@ class UnderlyingFlow:
         self.mapping_mode = mode
         self.dirty = True
 
+    # ---------------------------------------------------------------------------------- history
+    def reset_history(self) -> None:
+        """The expiry or strike choice changed: start the footprint and profiles again for the new set (the backfill
+        then fills the session up to now)."""
+        self.flush()
+        self.fp.candles = {tf: {} for tf in self.fp.tfs}
+        self.fp.session_delta.clear()
+        self.fp.dirty.clear()
+        self.profile.candles.clear()
+        self.profile.pending.clear()
+        self.profile.dirty.clear()
+        self.spans.clear()
+        self.live_from = {k: self._seen_ms for k in self.live_from}
+
+    def unfilled(self, limit: int, gap_ms: int) -> list[Instrument]:
+        """Followed options that traded and whose session is not in the footprint yet, nearest strikes first."""
+        px = self.spot or self.chain_cp or 0.0
+        out = []
+        for e in self.expiries:
+            for i in self.store.options(self.u, e):
+                q = self._merged(i.key) if self._active(i) else None
+                if q is not None and q.volume and not any(a == 0 and b >= self.live_from.get(i.key, 0) - gap_ms
+                                                          for a, b in self.spans.get(i.key, ())):
+                    out.append(i)
+        return sorted(out, key=lambda i: (abs(i.strike - px), i.expiry))[:limit]
+
+    def add_history_prices(self, t: np.ndarray, p: np.ndarray) -> None:
+        m = t - t % 60_000
+        cuts = np.flatnonzero(np.diff(m)) + 1
+        for seg_t, seg in zip(np.split(m, cuts), np.split(p, cuts)):
+            if seg.size:
+                self.fp.add_history_price(int(seg_t[0]), float(seg[0]), float(seg.max()), float(seg.min()), float(seg[-1]))
+
+    def add_history(self, inst: Instrument, tr: Trades) -> None:
+        """Add an option's past trades that are neither live-captured nor added before."""
+        if not self._active(inst) or not self._ensure_bucket():
+            return
+        end = min(self.live_from.get(inst.key, tr.end + 1), tr.end + 1)
+        spans = self.spans.get(inst.key, [])
+        mask = tr.t < end
+        for a, b in spans:
+            mask &= ~((tr.t >= a) & (tr.t < b))
+        g = self.greeks.get(inst.key)
+        rows = minute_groups(tr, mask, self.bucket, abs(g.delta) if g is not None and np.isfinite(g.delta) else None)
+        self.spans[inst.key] = [(0, max([end] + [b for a, b in spans if a == 0]))] + [x for x in spans if x[0] > 0 and x[1] > end]
+        lot = inst.lot_size or 1.0
+        exp, opt = inst.expiry.isoformat(), inst.opt.value
+        label = f"{exp} {inst.strike:g} {opt}"
+        per_min: dict[int, dict[int, list]] = {}
+        for minute, bucket, side, units, dq, rs, n, sp in rows:
+            lots, dq = units / lot, dq / lot
+            k = 1.0 if self.lots_unit else lot
+            self.fp.add_history(minute, bucket, side if opt == "CE" else -side, dq * k, lots * k, n, exp, opt, label, rs)
+            x = per_min.setdefault(minute, {}).setdefault(side, [0.0, 0.0, 0.0, 0.0, 0])
+            for j, v in enumerate((lots, dq, rs, sp, n)):
+                x[j] += v
+        for minute, sides in per_min.items():
+            d_oi = None
+            if tr.oi_t.size:
+                i0, i1 = (int(np.searchsorted(tr.oi_t, x)) - 1 for x in (minute, minute + 60_000))
+                if i0 >= 0:
+                    d_oi = self.profile.oi_lots(inst, float(tr.oi[i1] - tr.oi[i0]))
+            out = [(side, lots, dq, rs / (lots * lot), sp / n, n) for side, (lots, dq, rs, sp, n) in sides.items()]
+            m, est = self._margin(inst, out[0][4])
+            self.profile.add_history(minute, inst, out, d_oi, m, est)
+
     def _active(self, inst: Instrument | None) -> bool:
-        return inst is not None and inst.expiry in self.expiries
+        return inst is not None and inst.expiry in self.expiries and (self.keys is None or inst.key in self.keys)
 
     def _lots(self, inst: Instrument, units: float) -> float:
         return units / (inst.lot_size or 1.0)
@@ -190,6 +285,9 @@ class UnderlyingFlow:
         if q.volume is None:
             return
         last = self.vol.get((q.key, "chain"))
+        self._seen_ms = max(self._seen_ms, q.ts_ms)
+        if active:
+            self.live_from.setdefault(q.key, q.ts_ms)
         self.vol[(q.key, "chain")] = q.volume
         # options streamed with a book detect trades from the book; chain-only options use tick / index
         if not detect or last is None or q.volume <= last or has_book or not active or not q.ltp:
@@ -198,6 +296,7 @@ class UnderlyingFlow:
         move = (self.spot - ip) if (self.spot is not None and ip is not None) else None
         aggr, res = classify(q.ltp, None, None, prev_px, move, inst.opt)
         self.diag[f"rule_{res}"] += 1
+        self._chain_hit.add(q.key)
         self._queue_trade(q.ts_ms, q.key, q.ltp, q.volume - last, aggr, res, ip)
         self.idx_prev[q.key] = self.spot
 
@@ -206,18 +305,23 @@ class UnderlyingFlow:
             self._chain_quote(q)
             self.dirty = True
             return
+        inst = self.store.by_key.get(q.key)
+        active = self._active(inst)
+        if not active:                                   # late message of an expiry / strike no longer followed
+            return
         prev = self.books.get(q.key)
         if q.source == "top" and prev is not None and prev.source == "depth" and q.ts_ms - prev.ts_ms < DEPTH_FRESH_MS:
             self.tops[q.key] = q        # depth wins; the top quote only refreshes the venue greeks
             return
-        inst = self.store.by_key.get(q.key)
-        active = self._active(inst)
         ip = self.idx_prev.get(q.key)
         prev_px = self._premium(q.ts_ms, inst, q.key, q.ltp)
         executed: dict[Aggressor, float] = {}
         trade = None
         if q.volume is not None:                         # Nubra: trades from the cumulative volume
             last = self.vol.get((q.key, q.source))
+            self._seen_ms = max(self._seen_ms, q.ts_ms)
+            if last is None and q.key not in self._chain_hit:
+                self.live_from[q.key] = q.ts_ms           # counting starts at this first book
             self.vol[(q.key, q.source)] = q.volume
             if last is not None and q.volume > last and active:
                 price = q.ltp or prev_px
@@ -303,7 +407,7 @@ class UnderlyingFlow:
         if spot:
             for e in self.expiries:
                 insts = self.store.options(self.u, e)
-                quotes = {i.key: q for i in insts if (q := self._merged(i.key)) is not None}
+                quotes = {i.key: q for i in insts if self._active(i) and (q := self._merged(i.key)) is not None}
                 if quotes:
                     inputs.append(ExpiryInput(self.u, self.market, self.exchange, e, insts[0].expiry_ts_ms,
                                               insts, quotes, spot))
@@ -399,7 +503,7 @@ class UnderlyingFlow:
                 exp = inst.expiry.isoformat()
                 self.fp.add_trade(t.ts_ms, float(bucket_floor(p, self.bucket)), int(direction), float(qty * d),
                                   float(qty), float(t.ask_orders), float(t.bid_orders), exp, inst.opt.value,
-                                  f"{exp} {inst.strike:g} {inst.opt.value}")
+                                  f"{exp} {inst.strike:g} {inst.opt.value}", float(t.price * t.qty))
                 m, est = self._margin(inst, t.spot)
                 side = {Aggressor.BUY: "ask", Aggressor.SELL: "bid"}.get(t.aggr)
                 pc.on_trade(ProfileTrade(t.ts_ms, inst, lots, t.price, side, t.resolution, float(d), t.index_prev,

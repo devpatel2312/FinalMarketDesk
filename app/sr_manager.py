@@ -78,7 +78,7 @@ class SRManager:
         u = self.core.universe
         if u is None:
             return []
-        out = [(sym, e, self.default_basis) for sym in self.core.chain_symbols() for e in u.active_expiries.get(sym, [])]
+        out = [(sym, e, self.default_basis) for sym, expiries in u.active_expiries.items() for e in expiries]
         seen = {self.key(*t) for t in out}
         out += [tuple(k.split("|")) for k in self.engines if k not in seen]     # engines created on demand
         return out

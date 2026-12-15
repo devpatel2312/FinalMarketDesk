@@ -3,6 +3,8 @@
   * NSE/BSE indices: index, futures (current + next + far), options of every active expiry, all strikes
   * Nifty 50 / Bank Nifty stocks: stock, futures, options of the nearest expiry - every strike (OI / volume for
     support / resistance); only ATM +/- N get an order book
+  * With `option_strikes` = N (config [chain] strikes) only ATM +/- N strikes are subscribed, and with
+    `current_expiry_only` only the nearest expiry plus the ones opened by the user (`extra_expiries`)
   * MCX commodities: futures and options of the nearest `option_expiries` expiries, all strikes
 Every other contract except the index gets the full order book (`depth.max_levels`), within Nubra's limit.
 """
@@ -11,6 +13,7 @@ from __future__ import annotations
 from dataclasses import dataclass, field
 from datetime import datetime
 
+from .futures import one_exchange
 from .models import Instrument
 from .tradingcal import active_expiries
 
@@ -18,10 +21,19 @@ from .tradingcal import active_expiries
 @dataclass
 class Universe:
     instruments: list[Instrument]
-    active_expiries: dict[str, list[str]]           # underlying -> iso dates
+    active_expiries: dict[str, list[str]]           # underlying -> subscribed expiries (iso dates)
     depth_count: int = 0
     warnings: list[str] = field(default_factory=list)
     no_depth: set[str] = field(default_factory=set)      # subscribed for OI / volume only
+    listed_expiries: dict[str, list[str]] = field(default_factory=dict)      # what the expiry dropdown offers
+    windows: dict[str, tuple[float | None, float]] = field(default_factory=dict)  # underlying -> (centre price, strike step)
+
+    def off_centre(self, underlying: str, price: float | None, steps: float = 2) -> bool:
+        """The price has moved more than `steps` strikes away from the middle of the subscribed strikes."""
+        if not price or underlying not in self.windows:
+            return False
+        centre, step = self.windows[underlying]
+        return centre is None or abs(price - centre) > steps * step
 
     def ids(self) -> set[str]:
         return {i.instrument_id for i in self.instruments}
@@ -44,6 +56,7 @@ def build_india(master: list[Instrument], cfg: dict, now: datetime, spot: dict[s
     commodities = list(cfg.get("commodities", []))
     stocks = sorted(set(cfg.get("nifty50", [])) | set(cfg.get("banknifty", [])))
     n_fut = int(cfg.get("futures_expiries", 3))
+    per_symbol = cfg.get("futures_by_symbol")        # {underlying: how many futures}; None = n_fut for all
     n_stock_exp = int(cfg.get("stock_option_expiries", 1))
     stock_k = int(cfg.get("stock_option_strikes", 10))
     n_mcx_exp = int(cfg.get("mcx_option_expiries", 2))
@@ -67,23 +80,54 @@ def build_india(master: list[Instrument], cfg: dict, now: datetime, spot: dict[s
         if f.underlying in indices or f.underlying in stock_set or f.underlying in commodities:
             if f.expiry >= today and (f.exchange == "MCX") == (f.underlying in commodities):
                 futs.setdefault(f.underlying, []).append(f)
-    for lst in futs.values():
-        chosen += sorted(lst, key=lambda x: x.expiry)[:n_fut]
+    for u, lst in futs.items():
+        n = n_fut if per_symbol is None else per_symbol.get(u, 0)
+        chosen += sorted(one_exchange(lst), key=lambda x: x.expiry)[:n]
 
     opts: dict[str, list[Instrument]] = {}
     for o in by_kind.get("option", []):
         opts.setdefault(o.underlying, []).append(o)
     active: dict[str, list[str]] = {}
+    listed: dict[str, list[str]] = {}
+    windows: dict[str, tuple[float | None, float]] = {}
+    near_n = int(cfg.get("option_strikes") or 0)                  # 0 = every strike
+    current_only, extra = bool(cfg.get("current_expiry_only")), cfg.get("extra_expiries") or {}
+
+    def follow(u: str, lst: list[Instrument], exps: list) -> tuple[list, list[Instrument]]:
+        """(subscribed expiries, their options inside the strike window)"""
+        listed[u] = [e.isoformat() for e in exps]
+        if current_only:
+            exps = [e for k, e in enumerate(exps) if k == 0 or e.isoformat() in extra.get(u, ())]
+        out = [o for o in lst if o.expiry in set(exps)]
+        if near_n and out:
+            px = spot.get(u) or next((o.meta.get("underlying_prev_close") for o in out if o.meta.get("underlying_prev_close")), None)
+            ks = [o.strike for o in out]
+            if px and not min(ks) <= px <= max(ks):      # a previous close in another unit (MCX SILVER): not usable
+                px = None                                # middle strike until the first real price re-centres it
+            keep: set[tuple] = set()
+            for e in exps:
+                strikes = sorted({o.strike for o in out if o.expiry == e})
+                c = _nearest(strikes, px)
+                near = strikes[max(0, c - near_n): c + near_n + 1]
+                keep |= {(e, k) for k in near}
+                if u not in windows and len(near) > 1:
+                    windows[u] = (px, (near[-1] - near[0]) / (len(near) - 1))
+            out = [o for o in out if (o.expiry, o.strike) in keep]
+        return exps, out
+
     no_depth: set[str] = set()
     for u, lst in opts.items():
         if u in indices:
             exps = active_expiries([o.expiry for o in lst], now, roll_on)
-            chosen += [o for o in lst if o.expiry in set(exps)]
+            exps, opts_u = follow(u, lst, exps)
+            chosen += opts_u
         elif u in commodities:
             exps = sorted({o.expiry for o in lst if o.exchange == "MCX" and o.expiry >= today})[:n_mcx_exp]
-            chosen += [o for o in lst if o.exchange == "MCX" and o.expiry in set(exps)]
+            exps, opts_u = follow(u, [o for o in lst if o.exchange == "MCX"], exps)
+            chosen += opts_u
         elif u in stock_set:
             exps = sorted({o.expiry for o in lst if o.expiry >= today})[:n_stock_exp]
+            exps, lst = follow(u, lst, exps)
             px = spot.get(u) or next((o.meta.get("underlying_prev_close") for o in lst if o.meta.get("underlying_prev_close")), None)
             for e in exps:
                 strikes = sorted({o.strike for o in lst if o.expiry == e})
@@ -101,7 +145,7 @@ def build_india(master: list[Instrument], cfg: dict, now: datetime, spot: dict[s
         if c not in active:
             warnings.append(f"MCX {c}: no options in the instrument master")
 
-    u = Universe(chosen, active, warnings=warnings, no_depth=no_depth)
+    u = Universe(chosen, active, warnings=warnings, no_depth=no_depth, listed_expiries=listed, windows=windows)
     assign_depth(u, depth_cfg)
     return u
 

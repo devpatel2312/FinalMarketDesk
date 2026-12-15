@@ -134,3 +134,72 @@ def test_universe_subscription_key_changes_only_with_set():
     u2 = build_india(m, CFG, at(date(2026, 12, 2), 11), {"NIFTY": 24000, "SBIN": 800}, DEPTH)
     u3 = build_india(m, CFG, at(date(2026, 12, 9)), {"NIFTY": 24000, "SBIN": 800}, DEPTH)
     assert u1.subscription_key() == u2.subscription_key() != u3.subscription_key()
+
+
+LIMITED = {**CFG, "option_strikes": 10, "current_expiry_only": True, "futures_by_symbol": {}}
+
+
+def test_current_expiry_and_twenty_strikes():
+    u = build_india(master(), LIMITED, at(date(2026, 12, 2)), {"NIFTY": 24010, "SBIN": 800}, DEPTH)
+    opts = [i for i in u.instruments if i.kind == "option" and i.underlying == "NIFTY"]
+    assert len(opts) == 21 * 2 and {o.expiry for o in opts} == {date(2026, 12, 8)}
+    assert min(o.strike for o in opts) == 23500 and max(o.strike for o in opts) == 24500
+    assert u.active_expiries["NIFTY"] == ["2026-12-08"] and u.listed_expiries["NIFTY"] == ["2026-12-08", "2026-12-15"]
+    assert not u.off_centre("NIFTY", 24100) and u.off_centre("NIFTY", 24111) and not u.off_centre("NIFTY", None)
+    more = build_india(master(), {**LIMITED, "extra_expiries": {"NIFTY": {"2026-12-15"}}}, at(date(2026, 12, 2)),
+                       {"NIFTY": 24010, "SBIN": 800}, DEPTH)
+    assert more.active_expiries["NIFTY"] == ["2026-12-08", "2026-12-15"]
+    assert len([i for i in more.instruments if i.kind == "option" and i.underlying == "NIFTY"]) == 2 * 21 * 2
+
+
+def test_a_price_in_another_unit_is_not_used_as_the_centre():
+    u = build_india(master(), LIMITED, at(date(2026, 12, 2)), {"NIFTY": 147.94, "SBIN": 800}, DEPTH)
+    ks = sorted({i.strike for i in u.instruments if i.kind == "option" and i.underlying == "NIFTY"})
+    assert len(ks) == 21 and ks[10] == 24000 and u.off_centre("NIFTY", 24000)       # re-centres on the first price
+
+
+def test_core_opens_other_expiries_and_follows_the_price(monkeypatch, tmp_path):
+    import asyncio
+    import types
+    from app import settings
+    from app.core import LiveCore
+    from app.settings import IST
+    from datetime import timedelta
+    s = settings.load()
+    monkeypatch.setattr(type(s), "data_dir", property(lambda self: tmp_path))
+    core = LiveCore(s)
+    shift = datetime.now(IST).date() + timedelta(days=3)
+    items, exps = {"NSE:NIFTY": Instrument("NSE:NIFTY", "nubra", "NSE", "index", "NIFTY", "NIFTY")}, []
+    ref = 1
+    for w in range(2):
+        e = shift + timedelta(days=w)
+        exps.append(e.isoformat())
+        for k in range(200):
+            for ot in ("CE", "PE"):
+                o = Instrument(option_id("NSE", "NIFTY", e, 20000 + 50 * k, ot), "nubra", "NSE", "option", "NIFTY", "O",
+                               ref_id=ref, expiry=e, strike=20000 + 50 * k, option_type=ot, meta={"underlying_prev_close": 25000})
+                items[o.instrument_id], ref = o, ref + 1
+    core.master.items = items
+
+    class Feed:
+        async def apply(self, universe, shards):
+            return None
+    core.feed, core.session, core.nubra_ready = Feed(), types.SimpleNamespace(sdk=object()), True
+    core.loaded_symbols = {"NIFTY"}
+    strikes = lambda: sorted({i.strike for i in core.universe.instruments if i.kind == "option"})
+
+    async def go():
+        await core.rebuild_universe("test")
+        assert strikes()[0] == 24500 and strikes()[-1] == 25500 and core.universe.depth_count == 42
+        listed = core.expiries("NIFTY")
+        assert core.universe.active_expiries["NIFTY"] == listed[:1]
+        if len(listed) > 1:                                   # both dates can fall in different months
+            await core.load_symbol("NIFTY", listed[1])
+            assert core.universe.active_expiries["NIFTY"] == listed and core.universe.depth_count == 84
+        low = next(i.instrument_id for i in core.universe.instruments if i.kind == "option" and i.strike == 24500)
+        core.live.state[low] = {"oi": 5.0}
+        core.live.state["NSE:NIFTY"] = {"ltp": 25400.0}
+        await core._recentre()
+        assert strikes()[0] == 24900 and strikes()[-1] == 25900
+        assert low not in core.live.state and "NSE:NIFTY" in core.live.state
+    asyncio.run(go())

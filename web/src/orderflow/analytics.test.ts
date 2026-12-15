@@ -1,6 +1,6 @@
 // Order-flow analytics on hand-checked cases (a recorded NSE session fixture can be added later).
 import { describe, expect, it } from "vitest";
-import { cumulativeDelta, developingPoc, srZones, volumeProfile } from "./analytics";
+import { cumulativeDelta, developingPoc, srZones, volumeProfile, vpSize } from "./analytics";
 import type { ChartCandle, FpCell, LadderRow } from "./types";
 
 const cell = (bull: number, bear: number): FpCell => ({ bull, bear, bull_qty: 0, bear_qty: 0, trades: 1, unknown: 0,
@@ -14,6 +14,16 @@ describe("volumeProfile", () => {
     const vp = volumeProfile([candle(0, { 100: cell(5, 5), 110: cell(40, 0), 120: cell(30, 0), 130: cell(20, 0) })], 0, 0);
     expect(vp.poc).toBe(110);
     expect([vp.val, vp.vah]).toEqual([110, 120]);      // 70 of 100 -> POC + 120
+  });
+
+  it("sums traded value, flags rows with missing values and sizes rows by total or delta", () => {
+    const v = (bull: number, bear: number, val?: { bull: number; bear: number }) => ({ ...cell(bull, bear), val });
+    const vp = volumeProfile([candle(0, { 100: v(5, 8, { bull: 1000, bear: 1500 }), 110: v(1, 0, { bull: 70, bear: 0 }) }),
+      candle(1, { 100: v(2, 1, { bull: 300, bear: 100 }), 110: v(1, 0) })], 0, 1);
+    const [a, b] = vp.rows;
+    expect(a).toMatchObject({ bullVal: 1300, bearVal: 1600, valKnown: true });
+    expect(b.valKnown).toBe(false);
+    expect([vpSize(a, "total"), vpSize(a, "delta")]).toEqual([16, 2]);
   });
 
   it("is empty without footprint", () => {

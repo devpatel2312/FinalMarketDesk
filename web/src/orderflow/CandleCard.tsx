@@ -67,7 +67,7 @@ export function CandleCard({ st, t, cfg, tz, tf, pinned, onClose, style }:
       style={style} role="dialog" aria-label={`Candle ${time} footprint`}>
       <div className="mb-2 flex items-center gap-2">
         <span className="rounded-md bg-white/10 px-2 py-0.5 text-[11px] font-bold tracking-wider"><span className="uppercase">Candle</span> · {time} · {tf}</span>
-        {c.status === "approx" && <span className="text-[11px] text-muted">≈ approx.</span>}
+        {c.backfilled && <span className="text-[11px] text-muted" title="Rebuilt from Nubra's 1-second history; buy / sell is estimated from the bid and ask">≈ history</span>}
         {v && (
           <span className={`ml-auto rounded-md px-2 py-0.5 text-[11px] font-bold uppercase tracking-wider ${
             v.tone === "up" ? "bg-up/20 text-up" : v.tone === "down" ? "bg-down/20 text-down" : v.tone === "warn" ? "bg-[#f59e0b]/20 text-[#fbbf24]" : "bg-white/10 text-muted"}`}>{v.label}</span>

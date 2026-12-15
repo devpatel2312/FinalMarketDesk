@@ -5,13 +5,16 @@ import { useQuery } from "@tanstack/react-query";
 import { ArrowLeft, Moon, Pin, SlidersHorizontal, Sun } from "lucide-react";
 import { useEffect, useMemo, useRef, useState } from "react";
 import { Link, useSearchParams } from "react-router-dom";
+import { useSession } from "../components/SessionSchedule";
 import { ErrorState, Segmented, Skeleton } from "../components/ui";
 import { api, qs } from "../lib/api";
 import { applyTheme, usePrefs } from "../lib/store";
 import { OrderFlowChart } from "../orderflow/OrderFlowChart";
 import { OrderFlowSocket, type SockState } from "../orderflow/socket";
 import { compact, OrderFlowState } from "../orderflow/state";
-import type { CandleProfile, ChartCandle, OfConfig, Selection, ServerMsg, Stats, Status } from "../orderflow/types";
+import { ExpirySelect, saveFeed, StrikesSelect } from "../orderflow/FeedControls";
+import type { VpMode } from "../orderflow/analytics";
+import type { CandleProfile, ChartCandle, FeedChoice, OfConfig, Selection, ServerMsg, Stats, Status } from "../orderflow/types";
 
 // history loaded per chart timeframe (days); must stay within the server's MAX_RANGE_DAYS
 const RANGE_DAYS: Record<string, number> = { "1m": 7, "3m": 10, "5m": 15, "15m": 31, "30m": 31, "1h": 31, "2h": 62, "3h": 62,
@@ -54,11 +57,32 @@ function useSummary(st: OrderFlowState): Summary {
   return s;
 }
 
+/** The chart follows Settings > Session load schedule: only the active group's instruments can be opened, so
+ *  nothing is subscribed until that list is known. */
 export default function OrderFlowPage() {
   const [params, setParams] = useSearchParams();
-  const symbol = (params.get("s") ?? "NIFTY").toUpperCase();
-  const pinFromChain = params.get("e");
-  const strikeParam = params.get("k");
+  const session = useSession();
+  const symbols = session.data?.session_symbols ?? [];
+  const asked = params.get("s")?.toUpperCase() ?? null;
+  const onPick = (s: string) => setParams({ s });
+  if (session.isError && !session.data) return <ErrorState error={session.error} onRetry={() => session.refetch()} />;
+  if (!session.data || session.data.active_session === "OFF") return (
+    <><Skeleton rows={8} />{session.data && <p role="status" className="mt-3 text-center text-[13px] text-muted">Waiting for the Nubra login…</p>}</>
+  );
+  if (!symbols.length) return (
+    <div className="panel mt-4 p-6 text-center text-[14px]">
+      No instruments are selected for the {session.data.active_session} session.{" "}
+      <Link className="font-semibold text-accent" to="/settings">Open the session load schedule</Link>
+    </div>
+  );
+  const listed = asked !== null && symbols.includes(asked);
+  return <Desk symbol={listed ? asked : symbols[0]} symbols={symbols} onPick={onPick}
+    pinFromChain={listed ? params.get("e") : null} strikeParam={listed ? params.get("k") : null}
+    missing={asked !== null && !listed ? asked : null} />;
+}
+
+function Desk({ symbol, symbols, onPick, pinFromChain, strikeParam, missing }:
+  { symbol: string; symbols: string[]; onPick: (s: string) => void; pinFromChain: string | null; strikeParam: string | null; missing: string | null }) {
   const mode = "live" as const;
   const [tf, setTf] = useState("1m");
   const [ladderOn, setLadderOn] = useState(true);
@@ -69,9 +93,9 @@ export default function OrderFlowPage() {
   const [reload, setReload] = useState(0);
   const phone = usePhone();
   const [vpOn, setVpOn] = useState(true);
+  const [vpMode, setVpMode] = useState<VpMode>("total");
   const [deltaOn, setDeltaOn] = useState(true);
   const [moreOpen, setMoreOpen] = useState(false);
-  const [approxJobs, setApproxJobs] = useState<Record<string, { state: string; done?: number; total?: number }>>({});
   const theme = usePrefs((p) => p.theme);
   const setPrefs = usePrefs((p) => p.set);
   const cfg = useQuery({ queryKey: ["of-config"], queryFn: () => api<OfConfig>("/api/orderflow/config"), staleTime: Infinity });
@@ -129,34 +153,6 @@ export default function OrderFlowPage() {
     return () => { stop = true; if (id) clearInterval(id); };
   }, [st, tf, symbol, mode, cfg.data, reload, filter]);
 
-  // ---- approximate historical footprint (India): queue the loaded range, poll progress, reload when done
-  const backfill = (tradingDays: number) => {
-    const to = Date.now() + 60_000;
-    const ha = cfg.data!.historical_approx;
-    // 5 trading days a week: N trading days need ~N x 7/5 calendar days (+2 for a holiday)
-    const days = Math.min(ha.max_days_back, Math.ceil(tradingDays * 7 / 5) + 2);
-    api<{ approx_jobs: Record<string, string> }>(`/api/orderflow/candles/${encodeURIComponent(symbol)}?${qs({
-      tf: "15m", mode, approx: true, from: to - days * 86_400_000, to })}`)
-      .then((r) => setApproxJobs(Object.fromEntries(Object.entries(r.approx_jobs).map(([d, s]) => [d, { state: s }]))))
-      .catch((e) => setCandleErr(e));
-  };
-  useEffect(() => {
-    const open = Object.entries(approxJobs).filter(([, j]) => j.state === "queued" || j.state === "running");
-    if (!open.length) return;
-    const id = setTimeout(async () => {
-      const next = { ...approxJobs };
-      let finished = false;
-      for (const [d] of open) {
-        const j = await api<{ state: string; done?: number; total?: number }>(`/api/orderflow/approx/${encodeURIComponent(symbol)}?date=${d}`).catch(() => null);
-        if (j) { if (j.state === "done") finished = true; next[d] = j; }
-      }
-      setApproxJobs(next);
-      if (finished) setReload((x) => x + 1);
-    }, 3000);
-    return () => clearTimeout(id);
-  }, [approxJobs, symbol]);
-  useEffect(() => setApproxJobs({}), [symbol]);
-
   // ---- arriving from the option chain: that expiry starts pinned
   const pinned = useRef(false);
   useEffect(() => {
@@ -168,11 +164,29 @@ export default function OrderFlowPage() {
 
   useEffect(() => { sock.current?.send({ op: "expiries", list: filter }); }, [filter]);
   useEffect(() => { setFilter(null); }, [symbol]);
+  useEffect(() => {                         // the filter may only name expiries that are still followed
+    const sel = sum.selection?.selected;
+    if (sel && filter?.some((e) => !sel.includes(e))) setFilter(null);
+  }, [sum.selection, filter]);
+  const [feedBusy, setFeedBusy] = useState(false);
+  const [feedErr, setFeedErr] = useState<string | null>(null);
+  useEffect(() => setFeedErr(null), [symbol]);
+  const changeFeed = async (c: Partial<FeedChoice>) => {
+    setFeedBusy(true); setFeedErr(null);
+    try {
+      const r = await saveFeed({ symbol, ...c });
+      if (r.selection) st.applySelection(r.selection);
+      setReload((x) => x + 1);
+    } catch (e) {
+      setFeedErr(e instanceof Error ? e.message : "Could not change the expiry or strikes.");
+    } finally { setFeedBusy(false); }
+  };
+
+  const bf = sum.status?.backfill ?? null;
+  const bfSeq = bf?.seq ?? 0;
+  useEffect(() => { if (bfSeq > 0) setReload((x) => x + 1); }, [bfSeq]);      // the session's history has arrived
 
   const marketInfo = (indices.data as any)?.markets?.[market];
-  const segments: Record<string, string[]> = marketInfo?.segments ?? {};
-  const favourites = (cfg.data?.favourites ?? []).filter((f) => Object.values(segments).some((l) => l.includes(f)));
-  const setSymbol = (s: string) => setParams({ s: s.toUpperCase() });
 
   if (cfg.error) return <ErrorState error={cfg.error} onRetry={() => cfg.refetch()} />;
   if (!cfg.data) return <Skeleton rows={8} />;
@@ -192,7 +206,7 @@ export default function OrderFlowPage() {
         <Link to={`/chain?${qs({ s: symbol, e: pinFromChain })}`} className="raised inline-flex h-[34px] items-center gap-1 px-2.5 text-[13px] text-muted hover:text-ink">
           <ArrowLeft className="h-4 w-4" aria-hidden /><span className="hidden md:inline">Chain</span>
         </Link>
-        <SymbolPicker value={symbol} segments={segments} onPick={setSymbol} />
+        <SessionTabs value={symbol} symbols={symbols} onPick={onPick} phone={phone} />
         {phone && <TfSelect value={tf} onChange={setTf} options={cfg.data.chart_timeframes ?? cfg.data.timeframes} />}
         {phone && (
           <button className={`raised ml-auto grid h-[34px] w-[34px] shrink-0 place-items-center ${moreOpen ? "text-accent" : "text-muted"}`}
@@ -202,17 +216,13 @@ export default function OrderFlowPage() {
       
       {(!phone || moreOpen) && (
       <div className={phone ? "panel flex shrink-0 flex-wrap items-center gap-2 p-2" : "contents"}>
-        <div className="flex flex-wrap gap-1" role="tablist" aria-label="Favourites">
-          {favourites.map((f) => (
-            <button key={f} role="tab" aria-selected={f === symbol} onClick={() => setSymbol(f)}
-              className={`rounded-md px-2.5 py-1 text-[13px] font-semibold ${f === symbol ? "bg-accent text-white" : "raised text-muted hover:text-ink"}`}>{f}</button>
-          ))}
-        </div>
         {!phone && <TfSelect value={tf} onChange={setTf} options={cfg.data.chart_timeframes ?? cfg.data.timeframes} />}
         <Segmented label="Mapping" value={mapping} onChange={(m) => sock.current?.send({ op: "mapping", mode: m })}
           options={[{ value: "implied", label: "Implied" }, { value: "strike", label: "Strike" }]} />
         <Toggle on={ladderOn} set={setLadderOn} label="Ladder" />
         <Toggle on={vpOn} set={setVpOn} label="VP" />
+        {vpOn && <Segmented label="Volume profile bars" value={vpMode} onChange={(m) => setVpMode(m as VpMode)}
+          options={[{ value: "total", label: "Total vol" }, { value: "delta", label: "Delta" }]} />}
         <Toggle on={deltaOn} set={setDeltaOn} label="Δ pane" />
         <button className="raised ml-auto grid h-[34px] w-[34px] place-items-center text-muted hover:text-ink" aria-label="Toggle theme"
           onClick={() => { const t = theme === "light" ? "dark" : "light"; setPrefs({ theme: t }); applyTheme(t); }}>
@@ -222,13 +232,18 @@ export default function OrderFlowPage() {
       )}
       </div>
 
+      {missing && (
+        <p role="status" className="shrink-0 px-1 text-[12.5px] text-muted">
+          {missing} is not in the current session, so {symbol} is shown. <Link className="font-semibold text-accent" to="/settings">Change the schedule</Link>
+        </p>
+      )}
       {/* ---- top bar */}
       <TopBar stats={stats} status={status} state={sum.state} snapshotTs={sum.snapshotTs} conn={conn} rtt={sock.current?.rttMs ?? null} phone={phone} />
 
-      {/* ---- one fixed-height row (no layout shift): expiries + backfill */}
+      {/* ---- one fixed-height row (no layout shift): expiry, strikes, filter */}
       <div className="h-[42px] shrink-0">
         <ExpiryBar sel={sum.selection} filter={filter} setFilter={setFilter} onToggle={toggleExpiry}
-          extra={cfg.data.historical_approx.enabled ? <ApproxControl jobs={approxJobs} onStart={backfill} /> : null} />
+          onFeed={changeFeed} busy={feedBusy} error={feedErr} subs={sum.status?.subscriptions} backfill={bf} />
       </div>
 
       {/* ---- chart + candle profile panel (notices overlay the chart, so they never move the layout) */}
@@ -245,9 +260,9 @@ export default function OrderFlowPage() {
         )}
         <OrderFlowChart st={st} cfg={cfg.data} symbol={symbol} mode={mode} expiries={filter} tf={tf}
           toggles={{ ladder: ladderOn, footprint: true, highlightStrike: strikeParam ? Number(strikeParam) : null,
-            vp: vpOn, zones: false, dpoc: false, delta: deltaOn }} />
+            vp: vpOn, vpMode, zones: false, dpoc: false, delta: deltaOn }} />
         <LiveBadge state={sum.state} conn={conn} />
-        {!phone && <Legend cfg={cfg.data} />}
+        {!phone && <Legend cfg={cfg.data} vpMode={vpMode} />}
       </div>
       </div>
     </div>
@@ -272,19 +287,19 @@ function Toggle({ on, set, label }: { on: boolean; set: (v: boolean) => void; la
   );
 }
 
-function SymbolPicker({ value, segments, onPick }: { value: string; segments: Record<string, string[]>; onPick: (s: string) => void }) {
-  const [text, setText] = useState(value);
-  useEffect(() => setText(value), [value]);
-  const all = useMemo(() => Object.entries(segments).flatMap(([seg, l]) => l.map((u) => ({ u, seg }))), [segments]);
+function SessionTabs({ value, symbols, onPick, phone }: { value: string; symbols: string[]; onPick: (s: string) => void; phone: boolean }) {
+  if (phone || symbols.length > 6) return (
+    <select className="field h-[34px] min-w-0 shrink-0 font-semibold" value={value} aria-label="Instrument" onChange={(e) => onPick(e.target.value)}>
+      {symbols.map((s) => <option key={s}>{s}</option>)}
+    </select>
+  );
   return (
-    <form className="flex items-center" onSubmit={(e) => { e.preventDefault(); if (all.some((x) => x.u === text.toUpperCase())) onPick(text); }}>
-      <input className="field h-[34px] w-[104px] uppercase md:w-[150px]" list="of-symbols" value={text} aria-label="Symbol"
-        onChange={(e) => { setText(e.target.value); const v = e.target.value.toUpperCase(); if (all.some((x) => x.u === v)) onPick(v); }}
-        onFocus={(e) => e.target.select()} placeholder="Symbol" />
-      <datalist id="of-symbols">
-        {all.map((x) => <option key={x.u} value={x.u}>{x.seg}</option>)}
-      </datalist>
-    </form>
+    <div className="flex shrink-0 gap-1" role="group" aria-label="Instrument">
+      {symbols.map((s) => (
+        <button key={s} type="button" aria-pressed={s === value} onClick={() => onPick(s)}
+          className={`h-[34px] rounded-md px-2.5 text-[13px] font-semibold ${s === value ? "bg-accent text-white" : "raised text-muted hover:text-ink"}`}>{s}</button>
+      ))}
+    </div>
   );
 }
 
@@ -343,37 +358,25 @@ function TopBar({ stats, status, state, snapshotTs, conn, rtt, phone }:
   );
 }
 
-function ApproxControl({ jobs, onStart }: { jobs: Record<string, { state: string; done?: number; total?: number }>;
-  onStart: (days: number) => void }) {
-  const [days, setDays] = useState(5);
-  const list = Object.entries(jobs).sort(([a], [b]) => a.localeCompare(b));
-  return (
-    <span className="flex items-center gap-1.5">
-      <button className="raised rounded-full px-2 py-0.5" onClick={() => onStart(days)}
-        title="Rebuild an approximate footprint from Nubra 1-second history (about 1 min per trading day)">
-        Backfill approx.
-      </button>
-      <select className="field h-[24px] rounded-full px-1.5 py-0 text-[12px]" value={days} aria-label="Backfill days"
-        onChange={(e) => setDays(Number(e.target.value))}>
-        {[1, 3, 5, 10, 20].map((n) => <option key={n} value={n}>{n} trading day{n > 1 ? "s" : ""}</option>)}
-      </select>
-      {list.map(([d, j]) => (
-        <span key={d} className={`num rounded-full px-2 py-0.5 ${j.state === "done" ? "bg-up/15 text-up" : j.state === "error" || j.state === "unsupported" ? "bg-down/15 text-down" : "bg-accent/15 text-accent"}`}>
-          {d.slice(5)} {j.state === "running" && j.total ? `${j.done}/${j.total}` : j.state}
-        </span>
-      ))}
-    </span>
-  );
-}
-
-function ExpiryBar({ sel, filter, setFilter, onToggle, extra }:
+function ExpiryBar({ sel, filter, setFilter, onToggle, onFeed, busy, error, subs, backfill }:
   { sel: Selection | null; filter: string[] | null; setFilter: (f: string[] | null) => void;
-    onToggle: (e: string, selected: boolean, pinned: boolean) => void; extra?: React.ReactNode }) {
+    onToggle: (e: string, selected: boolean, pinned: boolean) => void;
+    onFeed: (c: Partial<FeedChoice>) => void; busy: boolean; error: string | null; subs?: number; backfill: Status["backfill"] }) {
   const chips = (sel?.scores ?? []).filter((s) => s.selected || s.pinned || s.score > 0.005).slice(0, 12);
   return (
     <div className="panel flex h-full flex-nowrap items-center gap-1.5 overflow-x-auto whitespace-nowrap px-2 text-[12.5px]">
-      <span className="mr-1 text-muted">Expiries</span>
-      {!sel && <span className="text-muted">scoring…</span>}
+      <span className="text-muted">Expiry</span>
+      <ExpirySelect className="h-[28px] shrink-0 py-0 text-[12.5px]" value={sel?.choice ?? "current"} expiries={sel?.expiries ?? []}
+        disabled={!sel || busy} onChange={(expiry) => onFeed({ expiry })} />
+      <span className="ml-1 text-muted">Strikes</span>
+      <StrikesSelect className="h-[28px] shrink-0 py-0 text-[12.5px]" value={sel?.strikes ?? 10} disabled={!sel || busy}
+        onChange={(strikes) => onFeed({ strikes })} />
+      {(!sel || busy) && <span className="text-muted" role="status">{busy ? "switching…" : "loading…"}</span>}
+      {error && <span className="text-down" role="alert">{error}</span>}
+      {backfill?.state === "running" && backfill.total > 0 && (
+        <span className="text-muted" role="status">Loading session history <b className="num text-ink">{backfill.done}/{backfill.total}</b></span>)}
+      {backfill?.state === "error" && <span className="text-down" role="alert" title={backfill.error ?? ""}>Session history not available</span>}
+      {subs != null && <span className="num text-muted" title="20-level depth subscriptions of all open order-flow charts">{subs} subs</span>}
       {chips.map((s) => (
         <button key={s.expiry} onClick={() => onToggle(s.expiry, s.selected, s.pinned)}
           title={`score ${s.score.toFixed(3)} · vol ${(s.vol_share * 100).toFixed(1)}% · OI ${(s.oi_share * 100).toFixed(1)}% · ΔOI ${(s.doi_share * 100).toFixed(1)}%`
@@ -387,6 +390,7 @@ function ExpiryBar({ sel, filter, setFilter, onToggle, extra }:
           {s.event_bonus > 0 && <span className="text-[10px] text-[#f59e0b]" aria-label="event">★</span>}
         </button>
       ))}
+      {(sel?.selected.length ?? 0) > 1 && <>
       <span className="mx-1 h-4 w-px bg-line" />
       <span className="text-muted">Show</span>
       <button onClick={() => setFilter(null)} className={`rounded-full px-2 py-0.5 ${filter === null ? "bg-accent text-white" : "raised"}`}>All</button>
@@ -399,7 +403,7 @@ function ExpiryBar({ sel, filter, setFilter, onToggle, extra }:
           </button>
         );
       })}
-      {extra && <><span className="mx-1 h-4 w-px shrink-0 bg-line" />{extra}</>}
+      </>}
     </div>
   );
 }
@@ -420,14 +424,14 @@ function LiveBadge({ state, conn }: { state: string; conn: SockState }) {
   );
 }
 
-function Legend({ cfg }: { cfg: OfConfig }) {
+function Legend({ cfg, vpMode }: { cfg: OfConfig; vpMode: VpMode }) {
   const c = cfg.ui.colors;
   const sw = (color: string) => <i className="inline-block h-2.5 w-2.5 rounded-sm" style={{ background: color }} />;
   return (
     <div className="pointer-events-none absolute left-[92px] top-[9px] z-10 flex flex-wrap gap-3 text-[11.5px] text-muted">
       <span className="flex items-center gap-1">{sw(c.resistance)} Resistance (CE ask + PE bid)</span>
       <span className="flex items-center gap-1">{sw(c.support)} Support (CE bid + PE ask)</span>
-      <span className="flex items-center gap-1">{sw(c.bullish)}{sw(c.bearish)} Volume profile (buy | sell)</span>
+      <span className="flex items-center gap-1">{sw(c.bullish)}{sw(c.bearish)} {vpMode === "delta" ? "Volume profile: delta (buy − sell)" : "Volume profile (buy | sell)"}</span>
     </div>
   );
 }

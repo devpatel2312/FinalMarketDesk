@@ -1,4 +1,4 @@
-/** Futures row (TASK 4): GET /api/futures/summary + the pure formatting used by the chips. */
+/** Futures row: GET /api/futures/summary (requested on click only) + the pure formatting used by the chips. */
 import { useQuery } from "@tanstack/react-query";
 import { fmtNum } from "../components/chain/ChainTable";
 import { api } from "./api";
@@ -16,7 +16,8 @@ export function useFuturesSummary(symbol: string) {
   return useQuery({
     queryKey: ["futures-summary", symbol],
     queryFn: () => api<FuturesSummary>(`/api/futures/summary?symbol=${encodeURIComponent(symbol)}`),
-    enabled: !!symbol, refetchInterval: 1000, retry: 1, placeholderData: (prev) => (prev?.symbol === symbol ? prev : undefined),
+    // mounted only after the Futures button is clicked: one request, then only on Refresh
+    enabled: !!symbol, retry: 0, staleTime: 0, gcTime: 0, refetchOnWindowFocus: false, refetchOnReconnect: false,
   });
 }
 
@@ -42,6 +43,7 @@ export function basisTone(points: number | null): "up" | "down" | "flat" | "none
 
 const REASON: Record<string, string> = {
   "not subscribed": "Not subscribed: this contract is not in the app's subscription universe",
+  "price not returned": "Nubra returned no price for this contract",
   "market closed": "Market closed: no trade received since the feed started",
   "no tick yet": "No tick yet: subscribed, waiting for the first trade",
   "no index/spot price": "No index/spot price yet, so the difference cannot be computed",

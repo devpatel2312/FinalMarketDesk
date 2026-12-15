@@ -1,7 +1,7 @@
 """OrderFlowService: runs the pipeline per market and feeds WebSocket clients (docs/WS_PROTOCOL.md).
 
 One live runtime, "india" (NubraSource: NSE / BSE / MCX): source -> FlowRouter (pricing, ladder,
-footprint) + ExpirySelector, and the approximate-history builder (HistoryApprox). A 100 ms tick recomputes
+footprint) + ExpirySelector. A 100 ms tick recomputes
 due flows and pushes per-client diffs (changed ladder buckets, changed footprint candles, stats) - at most
 10 messages/s per client, a full snapshot on connect / after a mapping-mode change, status once a second.
 """
@@ -11,22 +11,20 @@ import asyncio
 import logging
 import time
 from dataclasses import dataclass, field
-from datetime import date, datetime, timezone
+from datetime import date
 from pathlib import Path
 
+from .backfill import Backfill
 from .config import Settings, load_events
 from .expiry_selector import ExpirySelector, ExpiryService, Selection
+from .feed_prefs import ALL, SMART, FeedPrefs
 from .flow import FlowRouter, UnderlyingFlow
-from app.tradingcal import is_trading_day
-
 from .candles import TF_MINUTES, bucket_start
 from .footprint import CAPTURED, NO_ORDERFLOW
-from .history_approx import HistoryApprox
 from .ladder import LadderRow, diff as ladder_diff
 from .models import OptionQuote, TradeTick
 
 log = logging.getLogger("orderflow.service")
-TZ = {"india": "Asia/Kolkata"}
 TZ_OFFSET_MS = {"india": 19_800_000}        # daily-bar boundaries (IST has no DST)
 SNAPSHOT_CANDLES = 300
 SNAPSHOT_PROFILES = 30
@@ -70,7 +68,7 @@ class Runtime:
     router: FlowRouter | None = None
     selector: ExpirySelector | None = None
     expiry_svc: ExpiryService | None = None
-    approx: HistoryApprox | None = None
+    backfill: Backfill | None = None
     state: str = "starting"                    # starting | ready | disabled | error
     error: str | None = None
     clients: dict[str, set[Client]] = field(default_factory=dict)
@@ -100,6 +98,7 @@ class OrderFlowService:
         self.markets = markets
         self.runtimes: dict[str, Runtime] = {}
         self.events = load_events().events
+        self.prefs = FeedPrefs(self.base / "feed.json")
 
     # --------------------------------------------------------------------------------- lifecycle
     async def start(self) -> None:
@@ -116,8 +115,8 @@ class OrderFlowService:
             t.cancel()
         if rt.expiry_svc:
             await rt.expiry_svc.stop()
-        if rt.approx:
-            await rt.approx.stop()
+        if rt.backfill:
+            rt.backfill.stop_all()
         if rt.source is not None:
             try:
                 await rt.source.stop()
@@ -135,25 +134,37 @@ class OrderFlowService:
             await asyncio.sleep(1)
         raise RuntimeError("the app's Nubra login did not complete within 5 minutes")
 
+    async def _wait_core_ready(self) -> None:
+        if self.rec is None:
+            return
+        for _ in range(300):
+            if getattr(self.rec, "nubra_ready", False):
+                return
+            await asyncio.sleep(1)
+        raise RuntimeError("the app's market schedule did not become ready within 5 minutes")
+
     async def _start_live(self, rt: Runtime) -> None:
         try:
             from .sources.nubra import NubraSource
             shared = getattr(self.rec, "history_limiter", None)                  # the app's 60/min history limiter
             rt.source = NubraSource(self.s, session=await self._session(), data_dir=self.app_data_dir,
                                     history_limiter=shared)
+            rt.source.window_fn = self._strike_window
+            rt.source.on_keys = lambda u, keys, rt=rt: self._on_keys(rt, u, keys)
             await rt.source.start()
             rt.router = FlowRouter(self.s, rt.source.market, rt.source.store)
+            rt.backfill = Backfill(self.s, rt.source)
             es = self.s.expiry_selection
             rt.selector = ExpirySelector(es.weights, es.max_expiries, self.events, tuple(es.always_include),
                                          es.event_min_oi_share)
             rt.expiry_svc = ExpiryService(rt.selector, rt.source.market, rt.source.expiry_stats, rt.source.bounds,
                                           lambda sel, rt=rt: self._on_selection(rt, sel), es.recompute_minutes * 60,
-                                          segment_fn=lambda u, rt=rt: str(rt.source.store.info(u).segment))
-            if self.s.historical_approx.enabled:
-                rt.approx = HistoryApprox(self.s, rt.source, self.base)
+                                          segment_fn=lambda u, rt=rt: str(rt.source.store.info(u).segment),
+                                          prefs_fn=self.prefs.get, expiries_fn=rt.source.store.expiries)
             rt.tasks += [asyncio.create_task(self._consume(rt), name=f"of-consume-{rt.market}"),
                          asyncio.create_task(self._tick(rt), name=f"of-tick-{rt.market}")]
             rt.expiry_svc.start()
+            await self._wait_core_ready()
             rt.state = "ready"
             for u in self.s.underlyings.always_on:
                 if u in rt.source.store:
@@ -176,11 +187,47 @@ class OrderFlowService:
                     await rt.source.stop()
                 except Exception:
                     pass
-            rt.source = rt.router = rt.selector = rt.expiry_svc = rt.approx = None
+            rt.source = rt.router = rt.selector = rt.expiry_svc = rt.backfill = None
             rt.tasks = [asyncio.current_task()]
             await asyncio.sleep(wait)
             rt.state = "starting"
             await self._start_live(rt)
+
+    # ------------------------------------------------------------------------ expiry / strike choice
+    def _strike_window(self, u: str) -> int | None:
+        n = self.prefs.get(u)["strikes"]
+        return None if n == ALL else n
+
+    @staticmethod
+    def _on_keys(rt: Runtime, u: str, keys: frozenset[str] | None) -> None:
+        flow = rt.router.flows.get(u) if rt.router else None
+        if flow is not None:
+            flow.set_keys(keys)
+            if rt.backfill is not None:
+                rt.backfill.start(u, flow)         # chart opened, new expiry / strikes, or the price moved
+
+    def expiry_choice(self, rt: Runtime, u: str) -> str:
+        """current | smart | a listed date (an expired date counts as current)."""
+        c = self.prefs.get(u)["expiry"]
+        if c in (SMART, "current"):
+            return c
+        return c if c in {e.isoformat() for e in rt.source.store.expiries(u, rt.now_ms())} else "current"
+
+    async def set_feed(self, symbol: str | None, change: dict | None) -> None:
+        """Save a choice (change None = drop the symbol's own choice) and resubscribe the open charts it affects."""
+        open_ = [(rt, u) for rt in self.runtimes.values() if rt.state == "ready" for u in sorted(rt.expiry_svc.underlyings)]
+        before = {u: self.prefs.get(u) for _, u in open_}
+        if change is None:
+            self.prefs.reset(symbol)
+        else:
+            self.prefs.update(symbol, change)
+        for rt, u in open_:
+            if self.prefs.get(u) != before[u] and u in rt.router.flows:
+                rt.router.flows[u].reset_history()
+                for c in rt.clients.get(u, ()):
+                    c.need_snapshot = True
+        await asyncio.gather(*(rt.expiry_svc.refresh(u, force_notify=True) for rt, u in open_
+                               if self.prefs.get(u) != before[u]))
 
     # -------------------------------------------------------------------------------- charts
     def runtime_for(self, symbol: str, mode: str = "live") -> Runtime:
@@ -204,6 +251,8 @@ class OrderFlowService:
                 task = rt._opening[u] = asyncio.ensure_future(rt.expiry_svc.add(u))
                 task.add_done_callback(lambda _t, u=u: rt._opening.pop(u, None))
             await asyncio.shield(task)
+        if not rt.clients.get(u):                  # opened by a request: stop again unless a chart connects
+            self.close_chart_later(rt, u)
         return rt.router.flow(u)
 
     def close_chart_later(self, rt: Runtime, symbol: str, delay_s: float = 60) -> None:
@@ -211,6 +260,9 @@ class OrderFlowService:
         if rt.clients.get(u) or u in self.s.underlyings.always_on:
             return
         loop = asyncio.get_running_loop()
+        old = rt._close_timers.pop(u, None)
+        if old:
+            old.cancel()
         rt._close_timers[u] = loop.call_later(delay_s, lambda: asyncio.ensure_future(self._close_chart(rt, u)))
 
     async def _close_chart(self, rt: Runtime, u: str) -> None:
@@ -218,6 +270,8 @@ class OrderFlowService:
             return
         rt.expiry_svc.underlyings.discard(u)
         rt.router.flows.pop(u, None)
+        if rt.backfill is not None:
+            rt.backfill.stop(u)
         await rt.source.unwatch(u)
         log.info("%s: chart closed, unwatched", u)
 
@@ -287,7 +341,7 @@ class OrderFlowService:
         msg = {"type": "status", "state": state, "snapshot_ts": snap, "connected": src.connected,
                "feed_last_ms": src.last_msg_ms, "latency_ms": None if rt.latency_ms is None else round(rt.latency_ms, 1),
                "msg_rate": round(rt.msg_rate, 1), "subscriptions": src.subscriptions, "errors": src.errors[-3:],
-               "mode": rt.mode}
+               "mode": rt.mode, "backfill": rt.backfill.state.get(u) if rt.backfill else None}
         return msg
 
     def snapshot(self, rt: Runtime, flow: UnderlyingFlow, c: Client, now_ms: int) -> dict:
@@ -343,7 +397,7 @@ class OrderFlowService:
 
     # ----------------------------------------------------------------------------------- candles
     async def candles(self, rt: Runtime, symbol: str, tf: str, frm: int, to: int, cells: bool,
-                      approx: bool = False, expiries: list[date] | None = None) -> dict:
+                      expiries: list[date] | None = None) -> dict:
         u = symbol.upper()
         flow = rt.router.flows.get(u)
         if tf not in self.s.orderflow.timeframes:
@@ -354,10 +408,7 @@ class OrderFlowService:
             for c in flow.fp.series(tf, frm, to):
                 if c.ts_ms not in by_ts and c.open is not None:
                     by_ts[c.ts_ms] = {"t": c.ts_ms, "o": c.open, "h": c.high, "l": c.low, "c": c.close, "v": None}
-        jobs = {}
         rows = []
-        tz = TZ[rt.market]
-        from zoneinfo import ZoneInfo
         for ts in sorted(by_ts):
             r = by_ts[ts]
             fpc = flow.fp_candle(tf, ts, expiries) if flow is not None else None
@@ -365,31 +416,23 @@ class OrderFlowService:
                 src = fpc                                 # captured trades (cancellation-only candles do not count)
             else:
                 src = None
-                if rt.approx is not None:
-                    d = datetime.fromtimestamp(ts / 1000, timezone.utc).astimezone(ZoneInfo(tz)).date()
-                    ap = rt.approx.get(u, d)
-                    if ap is not None:
-                        src = ap.candles[tf].get(ts)
-                        src = src.view(expiries) if src is not None else None
-                    elif approx and (date.today() - d).days <= self.s.historical_approx.max_days_back \
-                            and is_trading_day(d):
-                        j = rt.approx.enqueue(u, d)
-                        jobs[d.isoformat()] = j.state
             if src is None:
                 r["status"] = NO_ORDERFLOW
             else:
                 full = src.to_dict(flow.fp.ratio if flow else self.s.orderflow.imbalance_ratio,
                                    flow.fp.min_dq if flow else self.s.orderflow.imbalance_min_dq)
                 r.update(status=full["status"], volume=full["volume"], delta=full["delta"], poc=full["poc"])
+                if full.get("backfilled"):
+                    r["backfilled"] = True
                 if cells:
                     r["cells"] = full["cells"]
             rows.append(r)
-        return {"symbol": u, "tf": tf, "candles": rows, "approx_jobs": jobs}
+        return {"symbol": u, "tf": tf, "candles": rows}
 
     async def _chart_candles(self, rt: Runtime, u: str, flow, tf: str, frm: int, to: int, cells: bool,
                              expiries: list[date] | None) -> dict:
         """30m .. 1mo: OHLC from the source; volume / delta / cells summed from 15m footprint candles
-        (captured first, approximate history where nothing was captured). No live pushes for these."""
+        (captured order flow only). No live pushes for these."""
         hist = await rt.source.candles(u, tf, frm, to)
         off = TZ_OFFSET_MS[rt.market]
         fp_tfs = self.s.orderflow.timeframes
@@ -400,30 +443,19 @@ class OrderFlowService:
             traded = {px: c for px, c in fc.cells.items() if c.bull_dq or c.bear_dq}   # cancellations only: no volume
             if not traded:
                 return
-            a = agg.setdefault(bucket_start(fc.ts_ms, tf, off), {"status": "approx", "cells": {}})
-            if fc.status == CAPTURED:
-                a["status"] = CAPTURED
+            a = agg.setdefault(bucket_start(fc.ts_ms, tf, off), {"status": CAPTURED, "cells": {}})
             for px, cell in traded.items():
-                x = a["cells"].setdefault(px, [0.0, 0.0])
+                x = a["cells"].setdefault(px, [0.0, 0.0, 0.0, 0.0])
                 x[0] += cell.bull_dq
                 x[1] += cell.bear_dq
+                x[2] += cell.bull_val
+                x[3] += cell.bear_val
 
-        seen: set[int] = set()
         if flow is not None:
             for fc in flow.fp.series(base, frm, to):
                 v = fc.view(expiries)
                 if any(c.bull_dq or c.bear_dq for c in v.cells.values()):
                     add(v)
-                    seen.add(fc.ts_ms)
-        if rt.approx is not None:
-            for d in rt.approx.cached_days(u):
-                day0 = int(datetime(d.year, d.month, d.day, tzinfo=timezone.utc).timestamp() * 1000) - off
-                if day0 + 86_400_000 < frm or day0 > to:
-                    continue
-                st = rt.approx.get(u, d)
-                for fc in st.series(base, frm, to) if st is not None and base in st.candles else []:
-                    if fc.ts_ms not in seen:
-                        add(fc.view(expiries))
         rows = []
         for c in sorted(hist, key=lambda c: c.ts_ms):
             r = {"t": c.ts_ms, "o": c.open, "h": c.high, "l": c.low, "c": c.close, "v": c.volume}
@@ -432,13 +464,14 @@ class OrderFlowService:
                 r["status"] = NO_ORDERFLOW
             else:
                 cs = a["cells"]
-                r.update(status=a["status"], volume=round(sum(b + s for b, s in cs.values()), 3),
-                         delta=round(sum(b - s for b, s in cs.values()), 3),
+                r.update(status=a["status"], volume=round(sum(x[0] + x[1] for x in cs.values()), 3),
+                         delta=round(sum(x[0] - x[1] for x in cs.values()), 3),
                          poc=max(cs, key=lambda p: cs[p][0] + cs[p][1]) if cs else None)
                 if cells:
                     r["cells"] = {str(px): {"bull": round(b, 3), "bear": round(s, 3), "bull_qty": 0, "bear_qty": 0,
                                             "trades": 0, "unknown": 0, "ask_orders": 0, "bid_orders": 0,
-                                            "cancel_qty": 0, "cancel_dq": 0, "imb": None}
-                                  for px, (b, s) in sorted(cs.items())}
+                                            "cancel_qty": 0, "cancel_dq": 0, "imb": None,
+                                            "val": {"bull": round(bv, 2), "bear": round(sv, 2)}}
+                                  for px, (b, s, bv, sv) in sorted(cs.items())}
             rows.append(r)
-        return {"symbol": u, "tf": tf, "candles": rows, "approx_jobs": {}}
+        return {"symbol": u, "tf": tf, "candles": rows}

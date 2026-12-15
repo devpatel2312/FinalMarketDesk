@@ -1,6 +1,6 @@
-import { useQuery } from "@tanstack/react-query";
+import { useQuery, useQueryClient } from "@tanstack/react-query";
 import { Search } from "lucide-react";
-import { useMemo, useState } from "react";
+import { useEffect, useMemo, useState } from "react";
 import { Link, useNavigate } from "react-router-dom";
 import { APPS } from "../components/Shell";
 import { StateChip } from "../components/sr/LevelCard";
@@ -38,28 +38,60 @@ function QuoteCard({ q, i }: { q: Quote; i: number }) {
 }
 
 interface OverviewRow {
-  symbol: string; segment: "INDEX" | "STOCK" | "MCX"; id: string | null; ltp: number | null; chg_pct: number | null;
+  symbol: string; segment: "INDEX" | "STOCK" | "MCX"; loaded: boolean; in_group: boolean; id: string | null; ltp: number | null; chg_pct: number | null;
   expiry: string | null; resistance: { strike: number; state: string } | null; support: { strike: number; state: string } | null;
 }
 
-/** Every underlying with live support / resistance detection: price, change and both levels with their state. */
+type Group = "NSE" | "MCX" | "NIFTY50" | "BANKNIFTY" | "ALL";
+const GROUPS: { value: Group; label: string }[] = [{ value: "NSE", label: "NSE Index" }, { value: "MCX", label: "MCX" },
+  { value: "NIFTY50", label: "NIFTY 50 stocks" }, { value: "BANKNIFTY", label: "BANKNIFTY stocks" }, { value: "ALL", label: "All" }];
+
+/** Live support / resistance of the loaded group. The group follows the clock (Settings > Session load schedule);
+ *  picking another one makes the server load those instruments, also for the order-flow page. */
 function LiveDetection() {
   const nav = useNavigate();
-  const [seg, setSeg] = useState<"ALL" | "INDEX" | "STOCK" | "MCX">("ALL");
+  const qc = useQueryClient();
+  const [pending, setPending] = useState<Group | null>(null);
+  const [err, setErr] = useState<string | null>(null);
   const [q, setQ] = useState("");
-  const data = useQuery({ queryKey: ["overview"], queryFn: () => api<{ rows: OverviewRow[] }>("/api/overview"), refetchInterval: 5_000 });
-  const rows = (data.data?.rows ?? []).filter((r) => (seg === "ALL" || r.segment === seg) && r.symbol.includes(q.trim().toUpperCase()));
+  const data = useQuery({ queryKey: ["overview"], queryFn: () => api<{ rows: OverviewRow[]; group: Group | "OFF" }>("/api/overview"), refetchInterval: pending ? 1_000 : 5_000 });
+  const group = data.data?.group;
+  const all = data.data?.rows ?? [];
+  const find = q.trim().toUpperCase();
+  const members = all.filter((r) => r.in_group);
+  const rows = find ? all.filter((r) => r.symbol.includes(find)) : members;      // search looks at every instrument
+  const arrived = pending !== null && group === pending && members.length > 0 && members.every((r) => r.loaded);
+  useEffect(() => {
+    if (!arrived) return;
+    setPending(null);
+    void qc.invalidateQueries({ queryKey: ["startup-symbols"] });
+  }, [arrived, qc]);
+  const pick = async (g: Group) => {
+    if (g === (pending ?? group)) return;
+    setPending(g); setErr(null); setQ("");
+    try {
+      await api("/api/session-group", { method: "PUT", body: JSON.stringify({ group: g }) });
+      await qc.invalidateQueries({ queryKey: ["overview"] });
+    } catch (e) {
+      setPending(null);
+      setErr(e instanceof Error ? e.message : "Could not load this group.");
+    }
+  };
+  const ready = members.filter((r) => r.resistance || r.support).length;
   const level = (l: OverviewRow["support"]) => l?.strike != null
     ? <span className="inline-flex items-center gap-2"><b className="num">{indian(l.strike, 0)}</b>{l.state && <StateChip code={l.state} />}</span>
     : <span className="text-muted">—</span>;
   return (
     <section aria-label="Live support and resistance" className="panel rise mb-8 p-4" style={{ animationDelay: "160ms" }}>
       <div className="mb-3 flex flex-wrap items-center gap-3">
-        <h2 className="mr-auto text-[16px] font-semibold">Live support / resistance <span className="text-[13px] font-normal text-muted">· {data.data?.rows.length ?? 0} underlyings, nearest expiry</span></h2>
+        <h2 className="mr-auto text-[16px] font-semibold">Live support / resistance <span className="text-[13px] font-normal text-muted" role="status">· {pending ? `loading ${GROUPS.find((g) => g.value === pending)!.label}…`
+          : `${members.length} instruments${members.length && ready < members.length ? `, ${ready} with levels so far` : ""}, nearest expiry`}</span></h2>
         <input className="field h-[34px] w-[160px] uppercase" placeholder="Search" value={q} onChange={(e) => setQ(e.target.value)} aria-label="Search symbol" />
-        <Segmented label="Segment" value={seg} onChange={setSeg}
-          options={[{ value: "ALL", label: "All" }, { value: "INDEX", label: "Indices" }, { value: "STOCK", label: "Stocks" }, { value: "MCX", label: "MCX" }]} />
+        <div className="max-w-full overflow-x-auto whitespace-nowrap">
+          <Segmented<Group | "OFF"> label="Instrument group" value={pending ?? group ?? "OFF"} onChange={(g) => void pick(g as Group)} options={GROUPS} />
+        </div>
       </div>
+      {err && <p role="alert" className="mb-2 text-[13px] text-down">{err}</p>}
       <div className="max-h-[560px] overflow-auto">
         <table className="w-full text-[14px]">
           <thead className="sticky top-0 bg-surface text-left text-[12.5px] text-muted">
@@ -69,7 +101,7 @@ function LiveDetection() {
           <tbody>
             {rows.map((r) => (
               <tr key={r.symbol} className="cursor-pointer border-t border-line hover:bg-raised" onClick={() => nav(`/chain?s=${encodeURIComponent(r.symbol)}`)}>
-                <td className="py-2 pr-3 font-semibold">{r.symbol} <span className="ml-1 text-[11px] font-normal text-muted">{r.segment}</span></td>
+                <td className="py-2 pr-3 font-semibold">{r.symbol} <span className="ml-1 text-[11px] font-normal text-muted">{r.loaded ? r.segment : `Click to load · ${r.segment}`}</span></td>
                 <td className="num pr-3 text-right">{r.ltp == null ? "—" : indian(r.ltp, 2)}</td>
                 <td className={`num pr-3 text-right ${(r.chg_pct ?? 0) >= 0 ? "text-up" : "text-down"}`}>{pct(r.chg_pct)}</td>
                 <td className="pr-3">{level(r.resistance)}</td>
@@ -77,7 +109,7 @@ function LiveDetection() {
                 <td className="num pr-3 text-muted">{r.expiry ?? "—"}</td>
               </tr>
             ))}
-            {!rows.length && <tr><td colSpan={6} className="py-6 text-center text-muted">{data.isLoading ? "Loading…" : "No underlyings yet (waiting for the Nubra login)."}</td></tr>}
+            {!rows.length && <tr><td colSpan={6} className="py-6 text-center text-muted">{find ? `No instrument matches “${q}”.` : data.isLoading || pending ? "Loading…" : "No instruments yet (waiting for the Nubra login)."}</td></tr>}
           </tbody>
         </table>
       </div>

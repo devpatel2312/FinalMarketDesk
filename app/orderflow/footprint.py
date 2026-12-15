@@ -18,7 +18,7 @@ from zoneinfo import ZoneInfo
 
 from .candles import bucket_start
 
-CAPTURED, NO_ORDERFLOW, APPROX = "captured", "no_orderflow", "approx"
+CAPTURED, NO_ORDERFLOW = "captured", "no_orderflow"
 TOP_CONTRIB = 5
 
 
@@ -39,6 +39,8 @@ class Cell:
     pe_bull: float = 0.0
     pe_bear: float = 0.0
     contrib: dict = field(default_factory=dict)   # "YYYY-MM-DD strike CE|PE" -> dq
+    bull_val: float = 0.0            # traded premium value in Rs (option price x units), same split as bull / bear dq
+    bear_val: float = 0.0
 
     @property
     def total(self) -> float:
@@ -46,7 +48,8 @@ class Cell:
 
     def merge(self, o: "Cell") -> None:
         for f in ("bear_dq", "bull_dq", "bear_qty", "bull_qty", "trades", "unknown_dq", "ask_orders_consumed",
-                  "bid_orders_consumed", "cancelled_qty", "cancelled_dq", "ce_bull", "ce_bear", "pe_bull", "pe_bear"):
+                  "bid_orders_consumed", "cancelled_qty", "cancelled_dq", "ce_bull", "ce_bear", "pe_bull", "pe_bear",
+                  "bull_val", "bear_val"):
             setattr(self, f, getattr(self, f) + getattr(o, f))
         for k, v in o.contrib.items():
             self.contrib[k] = self.contrib.get(k, 0.0) + v
@@ -67,6 +70,7 @@ class Cell:
                 "cancel_qty": self.cancelled_qty, "cancel_dq": round(self.cancelled_dq, 3),
                 "ce": {"bull": round(self.ce_bull, 3), "bear": round(self.ce_bear, 3)},
                 "pe": {"bull": round(self.pe_bull, 3), "bear": round(self.pe_bear, 3)},
+                "val": {"bull": round(self.bull_val, 2), "bear": round(self.bear_val, 2)},
                 "top": [[k, round(v, 3)] for k, v in top],
                 "imb": self.imbalance(ratio, min_dq)}
 
@@ -82,7 +86,9 @@ class CandleFlow:
     low: float | None = None
     close: float | None = None
     status: str = CAPTURED
-    filtered: bool = True             # False when per-expiry cells are unknown (older cached approx data)
+    backfilled: bool = False          # includes trades rebuilt from 1-second history
+    hist_px: bool = False             # close comes from history (a live tick replaces it)
+    filtered: bool = True             # False when per-expiry cells are unknown
 
     def cell(self, px: float, expiry: str | None = None) -> Cell:
         c = self.cells.get(px)
@@ -98,6 +104,7 @@ class CandleFlow:
         return c
 
     def tick(self, px: float) -> None:
+        self.hist_px = False
         if self.open is None:
             self.open = self.high = self.low = px
         self.high, self.low, self.close = max(self.high, px), min(self.low, px), px
@@ -110,6 +117,7 @@ class CandleFlow:
         if not self.by_exp and self.cells:            # no per-expiry data recorded: cannot filter
             v = CandleFlow(self.ts_ms, self.tf, self.cells, {}, self.open, self.high, self.low, self.close, self.status)
             v.filtered = False
+            v.backfilled = self.backfilled
             return v
         cells: dict[float, Cell] = {}
         for e, d in self.by_exp.items():
@@ -117,7 +125,8 @@ class CandleFlow:
                 continue
             for px, c in d.items():
                 cells.setdefault(px, Cell()).merge(c)
-        return CandleFlow(self.ts_ms, self.tf, cells, {}, self.open, self.high, self.low, self.close, self.status)
+        return CandleFlow(self.ts_ms, self.tf, cells, {}, self.open, self.high, self.low, self.close, self.status,
+                          self.backfilled)
 
     @property
     def volume(self) -> float:
@@ -137,6 +146,8 @@ class CandleFlow:
              "o": self.open, "h": self.high, "l": self.low, "c": self.close,
              "volume": round(self.volume, 3), "delta": round(self.delta, 3), "poc": self.poc,
              "cells": {str(px): c.to_dict(ratio, min_dq) for px, c in sorted(self.cells.items())}}
+        if self.backfilled:
+            d["backfilled"] = True
         if not self.filtered:
             d["expiry_filter"] = "unavailable"
         return d
@@ -169,7 +180,7 @@ class FootprintStore:
     # ---------------------------------------------------------------------------------- writes
     @staticmethod
     def _add(cell: Cell, direction: int, dq: float, qty: float, ask_orders: float, bid_orders: float,
-             opt: str | None, contrib: str | None) -> None:
+             opt: str | None, contrib: str | None, val: float = 0.0) -> None:
         if direction > 0:
             cell.bull_dq += dq; cell.bull_qty += qty
         elif direction < 0:
@@ -180,6 +191,9 @@ class FootprintStore:
             cell.unknown_dq += dq
         bull = dq if direction > 0 else dq / 2 if direction == 0 else 0.0
         bear = dq if direction < 0 else dq / 2 if direction == 0 else 0.0
+        share = 1.0 if direction > 0 else 0.0 if direction < 0 else 0.5
+        cell.bull_val += val * share
+        cell.bear_val += val * (1.0 - share)
         if opt == "CE":
             cell.ce_bull += bull; cell.ce_bear += bear
         elif opt == "PE":
@@ -196,15 +210,46 @@ class FootprintStore:
 
     def add_trade(self, ts_ms: int, bucket_px: float, direction: int, dq: float, qty: float,
                   ask_orders: float = 0.0, bid_orders: float = 0.0, expiry: str | None = None,
-                  opt: str | None = None, contrib: str | None = None) -> None:
+                  opt: str | None = None, contrib: str | None = None, val: float = 0.0) -> None:
         """direction +1 bullish, -1 bearish, 0 unknown (split 50/50 between both columns, flagged)."""
         for c in self._candles(ts_ms):
-            self._add(c.cell(bucket_px), direction, dq, qty, ask_orders, bid_orders, opt, contrib)
+            self._add(c.cell(bucket_px), direction, dq, qty, ask_orders, bid_orders, opt, contrib, val)
             if expiry:
-                self._add(c.exp_cell(bucket_px, expiry), direction, dq, qty, ask_orders, bid_orders, opt, contrib)
+                self._add(c.exp_cell(bucket_px, expiry), direction, dq, qty, ask_orders, bid_orders, opt, contrib, val)
         if direction:
             k = self.session_key(ts_ms)
             self.session_delta[k] = self.session_delta.get(k, 0.0) + direction * dq
+
+    def _quiet(self, ts_ms: int):
+        """Candles of every timeframe at ts_ms without marking them changed (history: clients reload instead)."""
+        for tf in self.tfs:
+            b = bucket_start(ts_ms, tf)
+            c = self.candles[tf].get(b)
+            if c is None:
+                c = self.candles[tf][b] = CandleFlow(b, tf)
+            yield c
+
+    def add_history(self, ts_ms: int, bucket_px: float, direction: int, dq: float, qty: float, trades: int, expiry: str,
+                    opt: str, contrib: str, val: float) -> None:
+        for c in self._quiet(ts_ms):
+            c.backfilled = True
+            for cell in (c.cell(bucket_px), c.exp_cell(bucket_px, expiry)):
+                self._add(cell, direction, dq, qty, 0.0, 0.0, opt, contrib, val)
+                cell.trades += trades - 1
+        if direction:
+            k = self.session_key(ts_ms)
+            self.session_delta[k] = self.session_delta.get(k, 0.0) + direction * dq
+
+    def add_history_price(self, ts_ms: int, o: float, h: float, l: float, cl: float) -> None:
+        """One minute of underlying prices, called in time order; a live close always wins."""
+        for c in self._quiet(ts_ms):
+            live = c.close is not None and not c.hist_px
+            if c.open is None or ts_ms == c.ts_ms:
+                c.open = o
+            c.high = h if c.high is None else max(c.high, h)
+            c.low = l if c.low is None else min(c.low, l)
+            if not live:
+                c.close, c.hist_px = cl, True
 
     def add_cancel(self, ts_ms: int, bucket_px: float, qty: float, dq: float, expiry: str | None = None) -> None:
         for c in self._candles(ts_ms):
@@ -221,7 +266,7 @@ class FootprintStore:
         return [c for t, c in sorted(self.candles[tf].items()) if t >= start_ms and (end_ms is None or t <= end_ms)]
 
     def status(self, tf: str, candle_ts: list[int]) -> dict[int, str]:
-        """captured / approx for candles we hold, no_orderflow for every other candle."""
+        """captured for candles we hold, no_orderflow for every other candle."""
         have = self.candles[tf]
         return {t: (have[t].status if t in have else NO_ORDERFLOW) for t in candle_ts}
 

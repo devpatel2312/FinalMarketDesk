@@ -197,6 +197,8 @@ def test_flow_trade_consumption_and_footprint(nubra_fx):
     assert c is not None
     cell = c.cell(float(bucket_floor(spot, f.bucket)))       # index_at_trade: footprint at the index price
     assert cell.bull_dq == pytest.approx(1 * d_ce)            # footprint = traded LOTS x |delta|
+    assert cell.bull_val == pytest.approx(a0.price * lot)     # traded value in Rs = premium x units
+    assert cell.bear_val == pytest.approx(p0.price * 2 * lot)
     assert cell.bear_dq == pytest.approx(2 * d_pe)
     assert cell.bull_qty == pytest.approx(1) and cell.bear_qty == pytest.approx(2)
     assert cell.trades == 2 and cell.unknown_dq == 0

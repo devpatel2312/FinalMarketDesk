@@ -44,7 +44,10 @@ export function useStatus(refetch = 5_000) {
 
 export function useExpiries(symbol: string, date?: string) {
   return useQuery({ queryKey: ["expiries", symbol, date], queryFn: () => api<string[]>(`/api/expiries?${qs({ symbol, date })}`),
-    enabled: !!symbol, staleTime: 60_000 });
+    enabled: !!symbol, staleTime: 60_000,
+    // The app can open before Nubra has finished loading its contract master. Keep retrying
+    // the empty/not-ready response, then stop polling as soon as expiries are available.
+    refetchInterval: (q) => q.state.data?.length ? false : 5_000 });
 }
 
 

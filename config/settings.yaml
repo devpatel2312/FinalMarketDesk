@@ -7,8 +7,8 @@ underlyings:
   favourites: [NIFTY, BANKNIFTY, SENSEX]
   # Default exchange for names listed on several (stock options exist on NSE and BSE).
   stock_exchange: NSE
-  # Underlyings kept subscribed even when no chart is open (live recording for later replay).
-  always_on: [NIFTY, BANKNIFTY, SENSEX]
+  # Underlyings streamed even when no order-flow chart is open. Empty = nothing is requested until a chart opens.
+  always_on: []
   include_segments:
     india: [INDEX_FO, STOCK_FO, COM_FO, COM_INDEX_FO]
 
@@ -85,11 +85,12 @@ profile:                                 # CANDLE PROFILE (docs/SPEC.md, Prompt 
   top_strikes: 5
   oi_units: {MCX: lots, default: units}  # Nubra OI units per exchange (NUBRA_API_NOTES section 9)
 
-historical_approx:                       # SPEC "HISTORICAL APPROXIMATE FOOTPRINT" (Nubra only)
+backfill:                                # when a chart opens: that session's buy / sell volume, delta, Rs value and profiles
   enabled: true
-  approx_strikes: 10                     # ATM +/- N strikes per side
-  max_days_back: 20
-  requests_per_min: 30                   # Nubra history limit is 60/min, shared with the recorder backfill
+  max_options: 150                       # with "All strikes": the options nearest the price
+  symbols_per_request: 4                 # options per history request (falls back to 1 if Nubra refuses lists)
+  settle_s: 6                            # wait for the first live data, so history stops exactly where live begins
+  lag_retry_s: 90                        # ask once more when Nubra's history ends well before the live data
 
 limits:
   nubra:
@@ -118,9 +119,8 @@ ui:
     bearish: "#e11d48"                   # footprint sell-aggressor column
     bullish: "#10b981"                   # footprint buy-aggressor column
     imbalance_outline: "#f59e0b"           # amber: significant imbalances
-    approx_opacity: 0.45                 # approximate (historical) footprint cells
     no_data_marker: "#6b7280"
 
 cache:
-  dir: data/{env}/orderflow             # {env} = PROD / UAT: approximate-history cache, market-closed snapshots
+  dir: data/{env}/orderflow             # {env} = PROD / UAT: market-closed snapshots
   closed_snapshot_cache: true            # cache the REST last-session snapshot so restarts are instant

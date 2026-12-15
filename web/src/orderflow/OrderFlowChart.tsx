@@ -8,9 +8,10 @@ import { useEffect, useRef, useState } from "react";
 import { CandleCard } from "./CandleCard";
 import { api, qs } from "../lib/api";
 import { usePrefs } from "../lib/store";
-import { cumulativeDelta } from "./analytics";
+import { compactIndian } from "../lib/format";
+import { cumulativeDelta, type VpMode, type VpRow } from "./analytics";
 import { FootprintPrimitive, LadderPrimitive, ladderWidth, ProfilePrimitive, type Colors } from "./primitives";
-import { compact, type OrderFlowState } from "./state";
+import { compact, pendingCandles, type OrderFlowState } from "./state";
 import type { BreakdownRow, OfConfig } from "./types";
 
 const css = (v: string) => getComputedStyle(document.documentElement).getPropertyValue(v).trim();
@@ -20,7 +21,7 @@ function tzOffsetMs(tz: string, at = Date.now()): number {
   return new Date(d.toLocaleString("en-US", { timeZone: tz })).getTime() - new Date(d.toLocaleString("en-US", { timeZone: "UTC" })).getTime();
 }
 
-export interface ChartToggles { ladder: boolean; footprint: boolean; highlightStrike: number | null; vp: boolean; zones: boolean; dpoc: boolean; delta: boolean }
+export interface ChartToggles { ladder: boolean; footprint: boolean; highlightStrike: number | null; vp: boolean; zones: boolean; dpoc: boolean; delta: boolean; vpMode: VpMode }
 
 /** Terminal palette (dark): near-black navy, subtle grid. */
 const TERMINAL = { bg: "#070b14", grid: "#141b2b", line: "#1e2738" };
@@ -143,9 +144,34 @@ export function OrderFlowChart({ st, cfg, toggles, symbol, mode, expiries, tf, o
           .catch(() => undefined);
       }, 120);
     };
+    const vpTip = (r: VpRow, x: number, y: number) => {
+      const d = r.bull - r.bear, share = r.total ? (r.bull / r.total) * 100 : 0;
+      const line = (label: string, color: string, qty: string, val: number) =>
+        `<tr><td style="color:${color}">${label}</td><td><b>${qty}</b></td><td><b>${r.valKnown ? `₹${compactIndian(val)}` : "—"}</b></td></tr>`;
+      showTip(x, y, `<div class="of-tip-h">${r.price.toLocaleString("en-IN")} – ${(r.price + (st.bucket ?? 0)).toLocaleString("en-IN")}</div>
+        <div class="m">Traded in the visible candles</div>
+        <table><tr class="m"><td></td><td>lots × |Δ|</td><td>traded value</td></tr>
+        ${line("Total", "inherit", compact(r.total), r.bullVal + r.bearVal)}
+        ${line(`Buy ${share.toFixed(0)}%`, c0.bullish, compact(r.bull), r.bullVal)}
+        ${line(`Sell ${(100 - share).toFixed(0)}%`, c0.bearish, compact(r.bear), r.bearVal)}
+        ${line("Delta", d >= 0 ? c0.bullish : c0.bearish, `${d >= 0 ? "+" : ""}${compact(d)}`, r.bullVal - r.bearVal)}</table>
+        ${r.valKnown ? "" : `<div class="m">₹ value was not recorded for some of these candles</div>`}`);
+    };
+    let vpAt: { x: number; y: number } | null = null;     // pointer while it is on a profile bar (tooltip follows live data)
+    const hoverVp = (at: { x: number; y: number } | null): boolean => {
+      const r = at ? prof.hit(at.x, at.y) : null;
+      const price = r?.price ?? null;
+      vpAt = r ? at : null;
+      if (price !== prof.hoverPrice) { prof.hoverPrice = price; prof.requestUpdate(); }
+      if (!r || !at) return false;
+      tipKey = `V${r.price}`;
+      vpTip(r, at.x, at.y);
+      return true;
+    };
     const touch = window.matchMedia("(hover: none)").matches;
     chart.subscribeClick((p) => {                 // click a candle -> its candle profile (+ the card on touch screens)
       if (!p.point || lad.hit(p.point.x, p.point.y) !== null) return;
+      if (!p.paneIndex && hoverVp({ x: p.point.x, y: p.point.y })) { if (touch) setCard(null); return; }
       const lg = chart.timeScale().coordinateToLogical(p.point.x);
       const c = lg === null ? undefined : st.candles[Math.round(lg)];
       if (touch) setCard(c ? { t: c.t, x: p.point.x, pinned: true } : null);
@@ -161,8 +187,14 @@ export function OrderFlowChart({ st, cfg, toggles, symbol, mode, expiries, tf, o
       if (wait <= 0) send(); else hoverTimer = setTimeout(send, wait);
     };
     chart.subscribeCrosshairMove((p) => {
-      if (!p.point) { lad.hoverBucket = null; hideTip(); hover(null); if (!touch && !cardRef.current?.pinned) setCard(null); return; }
+      if (!p.point) { lad.hoverBucket = null; hoverVp(null); hideTip(); hover(null); if (!touch && !cardRef.current?.pinned) setCard(null); return; }
       const { x, y } = p.point;
+      if (hoverVp(p.paneIndex ? null : { x, y })) {        // on a profile bar: its totals instead of the candle card
+        if (lad.hoverBucket !== null) { lad.hoverBucket = null; lad.requestUpdate(); }
+        hover(null);
+        if (!cardRef.current?.pinned) setCard(null);
+        return;
+      }
       if (lad.hit(x, y) === null) {
         const lg = chart.timeScale().coordinateToLogical(x);
         const hc = lg === null ? undefined : st.candles[Math.round(lg)];
@@ -184,24 +216,21 @@ export function OrderFlowChart({ st, cfg, toggles, symbol, mode, expiries, tf, o
       if (h) {
         const c = h.cell;
         tipKey = `F${h.candle.t}${h.price}`;
-        showTip(x, y, `<div class="of-tip-h">${h.price.toLocaleString("en-IN")} ${h.candle.status === "approx" ? "· approx." : ""}</div>
-          ${h.candle.status === "approx" ? `<div class="m">1-second data; several trades in one second are merged</div>` : ""}
+        showTip(x, y, `<div class="of-tip-h">${h.price.toLocaleString("en-IN")}</div>
           <div><span style="color:${c0.bearish}">Bearish</span> ${compact(c.bear)} <span class="m">(${compact(c.bear_qty)} lots)</span></div>
           <div><span style="color:${c0.bullish}">Bullish</span> ${compact(c.bull)} <span class="m">(${compact(c.bull_qty)} lots)</span></div>
           <div class="m">${c.trades} trades${c.unknown ? ` · ${compact(c.unknown)} split 50/50` : ""}</div>
           ${c.ce || c.pe ? `<div class="m">CE bull ${compact(c.ce?.bull ?? 0)} / bear ${compact(c.ce?.bear ?? 0)} · PE bull ${compact(c.pe?.bull ?? 0)} / bear ${compact(c.pe?.bear ?? 0)}</div>` : ""}
           ${c.top?.length ? `<table>${c.top.map(([k, v]) => `<tr><td>${k.slice(5)}</td><td>${compact(v)}</td></tr>`).join("")}</table>` : ""}
-          ${h.candle.status === "approx"
-            ? `<div class="m">orders consumed n/a · cancelled n/a (1-second history has no book)</div>`
-            : `<div class="m">orders consumed ask ${c.ask_orders} / bid ${c.bid_orders}</div>
-               <div class="m">cancelled ${compact(c.cancel_qty)} lots (${compact(c.cancel_dq)} × |Δ|)</div>`}`);
+          <div class="m">orders consumed ask ${c.ask_orders} / bid ${c.bid_orders}</div>
+               <div class="m">cancelled ${compact(c.cancel_qty)} lots (${compact(c.cancel_dq)} × |Δ|)</div>`);
         return;
       }
       hideTip();
     });
 
     // ---- render loop
-    const seen = { c: -1, l: -1, lad: -1, fp: -1, prof: -1, bs: -1, w: -1, ladOn: true };
+    const seen = { c: -1, l: -1, n: 0, lad: -1, fp: -1, prof: -1, bs: -1, w: -1, ladOn: true };
     const reserve = () => {                    // room for the ladder right of the last candle (only at the live edge)
       const ts = chart.timeScale();
       const bs = ts.options().barSpacing, w = ts.width();
@@ -219,11 +248,10 @@ export function OrderFlowChart({ st, cfg, toggles, symbol, mode, expiries, tf, o
       let redraw = false;
       if (st.candlesV !== seen.c) {
         series.setData(st.candles.map(toBar));
-        seen.c = st.candlesV; seen.l = st.lastCandleV; redraw = true;
+        seen.c = st.candlesV; seen.l = st.lastCandleV; seen.n = st.candles.length; redraw = true;
       } else if (st.lastCandleV !== seen.l) {
-        const last = st.candles[st.candles.length - 1];
-        if (last) series.update(toBar(last));
-        seen.l = st.lastCandleV; redraw = true;
+        for (const c of pendingCandles(st.candles, seen.n)) series.update(toBar(c));
+        seen.l = st.lastCandleV; seen.n = st.candles.length; redraw = true;
       }
       if (st.ladderV !== seen.lad || st.fpV !== seen.fp || st.profileV !== seen.prof) {
         seen.lad = st.ladderV; seen.fp = st.fpV; seen.prof = st.profileV; redraw = true;
@@ -232,6 +260,7 @@ export function OrderFlowChart({ st, cfg, toggles, symbol, mode, expiries, tf, o
       }
       if (redraw) lastAnim = now;
       reserve();
+      if (redraw && vpAt && !hoverVp(vpAt)) hideTip();
       if (redraw) { draws++; lad.requestUpdate(); prof.requestUpdate(); deltaDirty = true; }
       if (deltaDirty && dHist && now - deltaAt >= 250) { deltaDirty = false; deltaAt = now; pushDelta(); }
       window.__of = { fps: Math.round(fps), frames, draws, candles: st.candles.length, cellsMode: fp.cellsMode };
@@ -248,10 +277,10 @@ export function OrderFlowChart({ st, cfg, toggles, symbol, mode, expiries, tf, o
     p.fp.visible = toggles.footprint;
     if (!toggles.footprint && p.fp.cellsMode) { p.fp.cellsMode = false; p.fp.onCellsMode?.(false); }
     p.lad.highlightStrike = toggles.highlightStrike;
-    p.prof.toggles = { vp: toggles.vp, zones: toggles.zones, dpoc: toggles.dpoc, ladderOn: toggles.ladder };
+    p.prof.toggles = { vp: toggles.vp, zones: toggles.zones, dpoc: toggles.dpoc, ladderOn: toggles.ladder, vpMode: toggles.vpMode };
     p.setDelta(toggles.delta);
     p.lad.requestUpdate(); p.prof.requestUpdate();
-  }, [toggles.ladder, toggles.footprint, toggles.highlightStrike, toggles.vp, toggles.zones, toggles.dpoc, toggles.delta, st, tz, theme]);
+  }, [toggles.ladder, toggles.footprint, toggles.highlightStrike, toggles.vp, toggles.vpMode, toggles.zones, toggles.dpoc, toggles.delta, st, tz, theme]);
 
   const zoom = (f: number) => {
     const ts = prims.current?.chart.timeScale();

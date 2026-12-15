@@ -142,3 +142,55 @@ def test_master_uses_an_earlier_days_list_until_todays_is_published(tmp_path):
     m.load(force=True)
     assert not m.incomplete and F2.instrument_id in m.items
     assert load_cache(tmp_path / "instruments.json", "TEST") is not None
+
+
+# ------------------------------------------------------------------ on demand only
+def test_stock_futures_use_one_exchange():
+    """Stocks list futures on NSE (29 Dec) and BSE (31 Dec): the row must not show December twice."""
+    nse, bse = fut("ADANIENT", date(2026, 12, 29)), fut("ADANIENT", date(2026, 12, 31), "BSE")
+    jan = fut("ADANIENT", date(2027, 1, 25))
+    assert F.active_futures([bse, jan, nse], "ADANIENT", TODAY) == [nse, jan]
+    only_bse = fut("SENSEX", date(2026, 12, 31), "BSE")
+    assert F.active_futures([only_bse], "SENSEX", TODAY) == [only_bse]
+
+
+def test_futures_are_fetched_on_click_and_not_streamed(monkeypatch, tmp_path):
+    import asyncio
+    import types
+    from fastapi.testclient import TestClient
+    from app import settings
+    from app.main import create_app
+    from app.settings import IST
+    from datetime import datetime, timedelta
+    monkeypatch.setenv("ORDERFLOW_MARKETS", "")
+    s = settings.load()
+    monkeypatch.setattr(type(s), "data_dir", property(lambda self: tmp_path))
+    app = create_app(s)
+    core = app.state.core
+    e = datetime.now(IST).date() + timedelta(days=10)
+    f, g = fut("NIFTY", e), fut("CRUDEOIL", e, "MCX")
+    opt = Instrument("NSE:NIFTY:O", "nubra", "NSE", "option", "NIFTY", "X", ref_id=7, expiry=e, strike=25000.0, option_type="CE")
+    core.master.items = {i.instrument_id: i for i in (IDX, f, g, opt)}
+    core.loaded_symbols = {"NIFTY", "CRUDEOIL"}
+    kinds = lambda: {i.instrument_id for i in core.universe.instruments if i.kind == "future"}
+    asyncio.run(core.rebuild_universe("test"))
+    assert kinds() == {g.instrument_id}                                  # MCX needs its future as the price
+    core.nubra_ready = True
+    asyncio.run(core.load_future_basis("NIFTY"))
+    assert kinds() == {f.instrument_id, g.instrument_id}
+
+    calls = []
+
+    def call(fn, *a, **kw):
+        calls.append(a[0])
+        return types.SimpleNamespace(price=2458000 if a[0] == f.symbol else 2445000, prev_close=2440000)
+    core.session = types.SimpleNamespace(sdk=types.SimpleNamespace(), call=call)
+    monkeypatch.setattr("nubra_python_sdk.marketdata.market_data.MarketData",
+                        lambda sdk: types.SimpleNamespace(current_price=None, quote=None))
+    key = {"x-api-key": s.admin_key or s.api_key or ""}
+    c = TestClient(app)                                                   # no lifespan: no login, no feed
+    r = c.get("/api/futures/summary?symbol=NIFTY", headers=key).json()
+    assert r["futures"][0]["price"] == 24580.0 and r["futures"][0]["basis_points"] == 130.0
+    assert sorted(calls) == sorted([f.symbol, IDX.symbol])
+    c.get("/api/futures/summary?symbol=NIFTY", headers=key)
+    assert len(calls) == 2                                                # a double click is one request

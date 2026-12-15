@@ -25,6 +25,10 @@ roll_on = "last_expiry_day"        # last_expiry_day | after_last_expiry
 commodities = ["CRUDEOIL", "NATURALGAS", "GOLD", "SILVER"]
 option_expiries = 1                # nearest N option expiries per commodity (2 exceeds Nubra's 10,000 depth limit with all index expiries)
 
+[chain]   # option chain feed (chain, support / resistance, order books)
+strikes = 10                       # ATM +/- N strikes per expiry, following the price; 0 = every strike
+current_expiry_only = true         # other expiries are subscribed when opened on the Option Chain page
+
 [depth]
 max_levels = 20                    # order-book levels per contract (Nubra documents 20)
 max_instruments = 10000            # Nubra per-session depth limit
