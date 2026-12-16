@@ -11,12 +11,12 @@ const fmtExp = (e: string) => new Date(`${e}T00:00:00Z`).toLocaleDateString("en-
 export const saveFeed = (body: { symbol?: string; reset?: boolean } & Partial<FeedChoice>) =>
   api<FeedPrefs & { selection: Selection | null }>("/api/orderflow/feed", { method: "PUT", body: JSON.stringify(body) });
 
-export function ExpirySelect({ value, expiries, onChange, disabled, className = "" }:
-  { value: string; expiries: string[]; onChange: (v: string) => void; disabled?: boolean; className?: string }) {
+export function ExpirySelect({ value, expiries, onChange, disabled, smart = true, className = "" }:
+  { smart?: boolean; value: string; expiries: string[]; onChange: (v: string) => void; disabled?: boolean; className?: string }) {
   return (
     <select className={`field ${className}`} value={value} disabled={disabled} aria-label="Order-flow expiry" onChange={(e) => onChange(e.target.value)}>
       <option value="current">Current expiry{expiries[0] ? ` (${fmtExp(expiries[0])})` : ""}</option>
-      <option value="smart">Smart select (top scoring)</option>
+      {smart && <option value="smart">Smart select (top scoring)</option>}
       {(expiries.length > 1 || !["current", "smart"].includes(value)) && (
         <optgroup label="One expiry">
           {[...new Set([...expiries, ...(["current", "smart"].includes(value) ? [] : [value])])].sort()

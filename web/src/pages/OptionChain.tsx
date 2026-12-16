@@ -1,5 +1,5 @@
 import { useQuery } from "@tanstack/react-query";
-import { Activity, CalendarClock, Columns3, Maximize2, Minimize2 } from "lucide-react";
+import { Activity, CalendarClock, Columns3, History, Maximize2, Minimize2 } from "lucide-react";
 import { lazy, Suspense, useCallback, useEffect, useLayoutEffect, useMemo, useRef, useState } from "react";
 import { Link, useSearchParams } from "react-router-dom";
 import { ChainTable, fmtNum } from "../components/chain/ChainTable";
@@ -12,9 +12,10 @@ import { useLive } from "../lib/live";
 import { usePrefs, useView } from "../lib/store";
 import { ColumnsPanel } from "../components/chain/ColumnsPanel";
 import { FuturesRow } from "../components/FuturesRow";
+import { type Clock, PriceChange, useReplay } from "../replay/replay";
 import { LevelCard } from "../components/sr/LevelCard";
 import { SRDrawer } from "../components/sr/SRDrawer";
-import { useSR } from "../lib/sr";
+import { type SRCurrent, useSR } from "../lib/sr";
 import type { Chain, Row } from "../lib/types";
 import { WEAK_COLOR } from "../components/chain/ChainTable";
 
@@ -53,11 +54,12 @@ function window_(all: Row[], atm: number | null, n: number): Row[] {
 
 export default function OptionChainPage() {
   const cfg = useConfig();
+  const rp = useReplay();                  // historical view: the chain comes from /api/replay
   const [params, setParams] = useSearchParams();
   const p = usePrefs();
   const symbols: string[] = [...(cfg.data?.indices ?? ["NIFTY", "SENSEX", "BANKNIFTY", "FINNIFTY"]), ...(cfg.data?.commodities ?? []), ...(cfg.data?.stocks ?? [])];
-  const symbol = params.get("s") ?? symbols[0] ?? "NIFTY";
-  const exps = useExpiries(symbol);
+  const symbol = rp?.info.symbol ?? params.get("s") ?? symbols[0] ?? "NIFTY";
+  const exps = useExpiries(rp ? "" : symbol);
   const [strike, setStrike] = useState<number | null>(null);
   const [colsOpen, setColsOpen] = useState(false);
   const [futFor, setFutFor] = useState<string | null>(null);      // symbol whose futures were asked for
@@ -67,16 +69,34 @@ export default function OptionChainPage() {
   const q = useQuery({
     queryKey: ["chain", symbol, params.get("e"), basis],
     queryFn: () => api<Chain>(`/api/chain/live?${qs({ symbol, expiry: params.get("e") ?? exps.data?.[0], basis })}`),
-    enabled: !!exps.data,
+    enabled: !rp && !!exps.data,
     refetchInterval: usePollingInterval(),
   });
-  const expiry = params.get("e") ?? q.data?.expiry ?? exps.data?.[0] ?? "";
-  const expiryList: string[] = exps.data ?? [];
+  const past = useQuery({ queryKey: ["replay-chain", rp?.key, rp?.t], enabled: !!rp, placeholderData: (prev) => prev,
+    queryFn: () => api<Clock & { chain: Chain; sr: SRCurrent | null }>(`/api/replay/chain?${rp!.q()}`) });
+  const expiry = rp?.info.expiry ?? params.get("e") ?? q.data?.expiry ?? exps.data?.[0] ?? "";
+  const expiryList: string[] = rp?.info.expiries ?? exps.data ?? [];
 
   const [chain, setChain] = useState<Chain | null>(null);
   const [flash, setFlash] = useState<{ m: Map<string, number>; seq: number }>({ m: new Map(), seq: 0 });
   useEffect(() => { if (q.data) setChain(q.data); }, [q.data]);
-  const liveKey = expiry ? `${symbol}|${expiry}|${basis}` : null;
+  const setClock = rp?.setClock;
+  const shown = useRef<Chain | null>(null);
+  useEffect(() => {                                     // historical view: the chain at the chosen second
+    const next = past.data?.chain;
+    if (!next || !setClock) return;
+    setClock(past.data);
+    const old = new Map(shown.current?.rows.map((r) => [r.strike, r]));
+    const m = new Map<string, number>();                // flash what moved, as live updates do
+    for (const r of next.rows) for (const side of ["ce", "pe"] as const) for (const f of ["ltp", "oi", "volume"] as const) {
+      const a = old.get(r.strike)?.[side]?.[f], b = r[side]?.[f];
+      if (a != null && b != null && a !== b) m.set(`${r.strike}|${side}|${f}`, b > a ? 1 : -1);
+    }
+    shown.current = next;
+    setChain(next);
+    setFlash((f) => ({ m, seq: f.seq + 1 }));
+  }, [past.data, setClock]);
+  const liveKey = expiry && !rp ? `${symbol}|${expiry}|${basis}` : null;
   useLive("chain", liveKey, useCallback((msg: any) => {
     if (msg.full) {
       // the live socket's first frame usually repeats what the initial request just loaded: skip that re-render
@@ -96,10 +116,10 @@ export default function OptionChainPage() {
   const grouping = "indian";
   const dataTs = chain?.data_ts ?? null;
   // support / resistance: one level, one metric (docs/SR_SPEC.md section 1) from the S/R engine
-  const sr = useSR(symbol, expiry, basis, !!expiry);
+  const sr = useSR(symbol, expiry, basis, !!expiry && !rp);
   const fk = (n: number) => fmtNum(n, 0, grouping);
   const srStatus = sr.isLoading ? "loading…" : sr.error ? "not available yet" : undefined;
-  const srShown = sr.data;
+  const srShown = rp ? past.data?.sr : sr.data;
   // S/R history drawer (SR_SPEC section 3): opened from the cards or the S/R chips in the chain
   const [srSide, setSrSide] = useState<"S" | "R" | null>(null);
 
@@ -158,8 +178,8 @@ export default function OptionChainPage() {
     return () => { ro.disconnect(); window.removeEventListener("resize", schedule); cancelAnimationFrame(raf); };
   }, [phone, futOpen]);
 
-  const setSymbol = (s: string) => setParams({ s });
-  const setExpiry = (e: string) => setParams({ s: symbol, e });
+  const setSymbol = (s: string) => (rp ? rp.set({ s }) : setParams({ s }));
+  const setExpiry = (e: string) => (rp ? rp.set({ e }) : setParams({ s: symbol, e }));
 
   return (
     <div {...pull}>
@@ -171,6 +191,7 @@ export default function OptionChainPage() {
       )}
       {/* sticky top block: control bar + levels + legend (desktop/tablet; on phones it would cover the table) */}
       <div ref={topRef} className={`z-30 -mx-3 bg-bg px-3 pt-3 md:sticky md:top-0 ${full ? "md:-mx-3 md:px-3" : "md:-mx-6 md:px-6 md:pt-6"}`}>
+      {rp?.bar}
       {/* a) control bar */}
       <div className="panel mb-3 flex flex-wrap items-center gap-2 p-2.5">
         <Select label="Symbol" value={symbol} onChange={setSymbol} options={symbols.map((s) => ({ value: s, label: s }))} />
@@ -189,7 +210,11 @@ export default function OptionChainPage() {
           title={futOpen ? "Hide futures prices" : "Load futures prices"}>
           <CalendarClock className="h-4 w-4" aria-hidden /> Futures
         </button>
-        <Link to={`/orderflow?${qs({ s: symbol, e: expiry })}`}
+        {!rp && <a href={`/history/chain?${qs({ s: symbol })}`} target="_blank" rel="noopener"
+          className="raised flex h-[38px] items-center gap-1.5 px-3 text-[14px] font-semibold text-muted hover:text-ink" title="Replay a past session in a new tab">
+          <History className="h-4 w-4" aria-hidden /> Historical
+        </a>}
+        <Link to={rp ? rp.to("orderflow") : `/orderflow?${qs({ s: symbol, e: expiry })}`}
           className="btn h-[38px] gap-1.5" title="Open the options order-flow chart (liquidity ladder + footprint) for this symbol and expiry">
           <Activity className="h-4 w-4" aria-hidden /> Order-Flow Chart
         </Link>
@@ -207,8 +232,8 @@ export default function OptionChainPage() {
         <div className="mb-3 grid gap-3 md:grid-cols-[1fr_auto_1fr]">
           <LevelCard title="Resistance" side={srShown?.resistance} fmt={fk} tone="up" status={srStatus} onOpen={() => setSrSide("R")} />
           <div className="panel flex flex-wrap items-center justify-center gap-x-5 gap-y-1 px-4 py-3 text-[14px]">
-            {chain.spot !== null ? <span>Spot <b className="num">{fmtNum(chain.spot, 2, grouping)}</b></span>
-              : <span>Future <b className="num">{fmtNum(chain.basis_price, 2, grouping)}</b></span>}
+            {chain.spot !== null ? <span>Spot <b className="num">{fmtNum(chain.spot, 2, grouping)}</b> <PriceChange chg={chain.chg} pct={chain.chg_pct} /></span>
+              : <span>Future <b className="num">{fmtNum(chain.basis_price, 2, grouping)}</b> <PriceChange chg={chain.chg} pct={chain.chg_pct} /></span>}
             <span>Lot <b className="num">{chain.lot_size}</b></span>
           </div>
           <LevelCard title="Support" side={srShown?.support} fmt={fk} tone="down" align="end" status={srStatus} onOpen={() => setSrSide("S")} />
@@ -226,7 +251,7 @@ export default function OptionChainPage() {
       </div>
 
       {/* c) table */}
-      {q.isLoading || (!chain && !q.error) ? <Skeleton rows={10} /> : q.error && !chain ? <ErrorState error={q.error} onRetry={() => q.refetch()} /> : chain && (
+      {q.isLoading || (!chain && !q.error && !past.error) ? <Skeleton rows={10} /> : (q.error ?? past.error) && !chain ? <ErrorState error={q.error ?? past.error} onRetry={() => (rp ? past : q).refetch()} /> : chain && (
         <ChainTable chain={chain} rows={rows} columns={p.columns} flash={flash.m} flashSeq={flash.seq} onStrike={setStrike} grouping={grouping} stickyTop={topH} centerKey={full ? "full" : "normal"} onSR={setSrSide} />
       )}
 

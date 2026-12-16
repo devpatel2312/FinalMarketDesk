@@ -2,19 +2,23 @@
 // React renders the controls and the top bar (refreshed <= 4x/s from OrderFlowState); the chart itself
 // is driven by OrderFlowChart's requestAnimationFrame loop.
 import { useQuery } from "@tanstack/react-query";
-import { ArrowLeft, Moon, Pin, SlidersHorizontal, Sun } from "lucide-react";
+import { ArrowLeft, History, Moon, Pin, SlidersHorizontal, Sun } from "lucide-react";
 import { useEffect, useMemo, useRef, useState } from "react";
 import { Link, useSearchParams } from "react-router-dom";
 import { useSession } from "../components/SessionSchedule";
 import { ErrorState, Segmented, Skeleton } from "../components/ui";
 import { api, qs } from "../lib/api";
+import { type Clock, hms, PriceChange, useReplay } from "../replay/replay";
+import { type SRCurrent, useSR } from "../lib/sr";
+import { srLines } from "../orderflow/srLines";
+import { compactIndian } from "../lib/format";
 import { applyTheme, usePrefs } from "../lib/store";
 import { OrderFlowChart } from "../orderflow/OrderFlowChart";
 import { OrderFlowSocket, type SockState } from "../orderflow/socket";
 import { compact, OrderFlowState } from "../orderflow/state";
 import { ExpirySelect, saveFeed, StrikesSelect } from "../orderflow/FeedControls";
 import type { VpMode } from "../orderflow/analytics";
-import type { CandleProfile, ChartCandle, FeedChoice, OfConfig, Selection, ServerMsg, Stats, Status } from "../orderflow/types";
+import type { CandleProfile, ChartCandle, DayTotals, FeedChoice, OfConfig, Selection, ServerMsg, Stats, Status } from "../orderflow/types";
 
 // history loaded per chart timeframe (days); must stay within the server's MAX_RANGE_DAYS
 const RANGE_DAYS: Record<string, number> = { "1m": 7, "3m": 10, "5m": 15, "15m": 31, "30m": 31, "1h": 31, "2h": 62, "3h": 62,
@@ -39,6 +43,8 @@ function usePhone(): boolean {
   }, []);
   return m;
 }
+
+const TF_MS: Record<string, number> = { "1m": 60_000, "3m": 180_000, "5m": 300_000, "15m": 900_000 };     // historical view
 
 interface Summary { stats: Stats | null; status: Status | null; selection: Selection | null; state: string; snapshotTs: number | null; bucket: number | null }
 
@@ -81,11 +87,13 @@ export default function OrderFlowPage() {
     missing={asked !== null && !listed ? asked : null} />;
 }
 
-function Desk({ symbol, symbols, onPick, pinFromChain, strikeParam, missing }:
+export function Desk({ symbol, symbols, onPick, pinFromChain, strikeParam, missing }:
   { symbol: string; symbols: string[]; onPick: (s: string) => void; pinFromChain: string | null; strikeParam: string | null; missing: string | null }) {
   const mode = "live" as const;
+  const rp = useReplay();                  // historical view: no feed, everything comes from /api/replay
   const [tf, setTf] = useState("1m");
-  const [ladderOn, setLadderOn] = useState(true);
+  const [ladderWanted, setLadderOn] = useState(true);
+  const ladderOn = ladderWanted && !rp;     // Nubra keeps no past order-book quantities
   const [filter, setFilter] = useState<string[] | null>(null);
   const [conn, setConn] = useState<SockState>("connecting");
   const [wsError, setWsError] = useState<string | null>(null);
@@ -95,6 +103,7 @@ function Desk({ symbol, symbols, onPick, pinFromChain, strikeParam, missing }:
   const [vpOn, setVpOn] = useState(true);
   const [vpMode, setVpMode] = useState<VpMode>("total");
   const [deltaOn, setDeltaOn] = useState(true);
+  const [srOn, setSrOn] = useState(true);
   const [moreOpen, setMoreOpen] = useState(false);
   const theme = usePrefs((p) => p.theme);
   const setPrefs = usePrefs((p) => p.set);
@@ -116,7 +125,7 @@ function Desk({ symbol, symbols, onPick, pinFromChain, strikeParam, missing }:
 
   // ---- websocket
   useEffect(() => {
-    if (!cfg.data) return;
+    if (!cfg.data || rp) return;
     setWsError(null);
     const s = new OrderFlowSocket(symbol, mode, tf, (m: ServerMsg) => {
       if (m.type === "snapshot") st.applySnapshot(m);
@@ -134,7 +143,7 @@ function Desk({ symbol, symbols, onPick, pinFromChain, strikeParam, missing }:
 
   // ---- candles (history + footprint) for the timeframe
   useEffect(() => {
-    if (!cfg.data) return;
+    if (!cfg.data || rp) return;
     sock.current?.setTf(tf);
     let stop = false;
     setCandleErr(null);
@@ -153,10 +162,27 @@ function Desk({ symbol, symbols, onPick, pinFromChain, strikeParam, missing }:
     return () => { stop = true; if (id) clearInterval(id); };
   }, [st, tf, symbol, mode, cfg.data, reload, filter]);
 
+  // ---- historical view: the whole session once, then only the moment shown
+  const day = useQuery({ queryKey: ["replay-flow", rp?.key, tf], enabled: !!rp, staleTime: Infinity,
+    queryFn: () => api<{ bucket: number; candles: ChartCandle[]; profiles: CandleProfile[] }>(`/api/replay/flow?${rp!.q({ tf })}`) });
+  const past = useQuery({ queryKey: ["replay-at", rp?.key, tf, rp?.t], enabled: !!rp, placeholderData: (prev) => prev,
+    queryFn: () => api<Clock & { candle: ChartCandle | null; profile: CandleProfile | null; stats: Stats; sr: SRCurrent | null }>(`/api/replay/flow/at?${rp!.q({ tf })}`)
+      .then((r) => ({ ...r, tf })) });
+  const setClock = rp?.setClock;
+  useEffect(() => {
+    const d = day.data, a = past.data;
+    if (!setClock || !a) return;
+    setClock(a);
+    if (!d || a.tf !== tf) return;
+    const step = TF_MS[tf] ?? 60_000, now = a.t - (a.t % step);
+    st.applyReplay([...d.candles.filter((c) => c.t < now), ...(a.candle ? [a.candle] : [])],
+      [...d.profiles.filter((p) => p.t < now), ...(a.profile ? [a.profile] : [])], a.stats, d.bucket);
+  }, [day.data, past.data, setClock, st, tf]);
+
   // ---- arriving from the option chain: that expiry starts pinned
   const pinned = useRef(false);
   useEffect(() => {
-    if (!pinFromChain || pinned.current || mode !== "live") return;
+    if (rp || !pinFromChain || pinned.current || mode !== "live") return;
     pinned.current = true;
     api(`/api/orderflow/expiries/${encodeURIComponent(symbol)}/pin`, { method: "POST", body: JSON.stringify({ expiry: pinFromChain }) })
       .then((sel) => st.applySelection(sel)).catch(() => undefined);
@@ -172,6 +198,7 @@ function Desk({ symbol, symbols, onPick, pinFromChain, strikeParam, missing }:
   const [feedErr, setFeedErr] = useState<string | null>(null);
   useEffect(() => setFeedErr(null), [symbol]);
   const changeFeed = async (c: Partial<FeedChoice>) => {
+    if (rp) return rp.set({ ...(c.expiry ? { e: c.expiry } : {}), ...(c.strikes ? { n: String(c.strikes) } : {}) });
     setFeedBusy(true); setFeedErr(null);
     try {
       const r = await saveFeed({ symbol, ...c });
@@ -182,6 +209,13 @@ function Desk({ symbol, symbols, onPick, pinFromChain, strikeParam, missing }:
     } finally { setFeedBusy(false); }
   };
 
+  // the option chain's support / resistance for the (first) followed expiry
+  const basis = usePrefs((p) => p.basis);
+  const srExpiry = filter?.[0] ?? sum.selection?.selected[0] ?? "";
+  const sr = useSR(symbol, srExpiry, basis, srOn && !!srExpiry && !rp);
+  const levels = rp ? past.data?.sr : sr.data;
+  const lines = useMemo(() => (srOn ? srLines(levels) : []), [srOn, levels]);
+
   const bf = sum.status?.backfill ?? null;
   const bfSeq = bf?.seq ?? 0;
   useEffect(() => { if (bfSeq > 0) setReload((x) => x + 1); }, [bfSeq]);      // the session's history has arrived
@@ -190,6 +224,10 @@ function Desk({ symbol, symbols, onPick, pinFromChain, strikeParam, missing }:
 
   if (cfg.error) return <ErrorState error={cfg.error} onRetry={() => cfg.refetch()} />;
   if (!cfg.data) return <Skeleton rows={8} />;
+  const tfs = rp ? cfg.data.timeframes : cfg.data.chart_timeframes ?? cfg.data.timeframes;
+  const selection: Selection | null = rp ? { selected: [rp.info.expiry], choice: rp.info.choice, expiries: rp.info.expiries, scores: [],
+    strikes: rp.info.strikes === "all" ? "all" : Number(rp.info.strikes) } : sum.selection;
+  const pastError = (past.error ?? day.error) as Error | null;
   const stats = sum.stats, status = sum.status;
   const mapping = stats?.mapping_mode ?? cfg.data.mapping_mode;
   const toggleExpiry = async (e: string, selected: boolean, isPinned: boolean) => {
@@ -200,14 +238,15 @@ function Desk({ symbol, symbols, onPick, pinFromChain, strikeParam, missing }:
 
   return (
     <div className="flex min-h-[calc(100dvh-24px)] flex-col gap-2 pt-2 md:h-[calc(100dvh-16px)] md:min-h-0">
+      {rp && <div className="-mb-2 shrink-0">{rp.bar}</div>}
       {/* ---- controls */}
       <div className={phone ? "flex shrink-0 flex-col gap-2" : "panel flex shrink-0 flex-nowrap items-center gap-2 overflow-x-auto p-2"}>
       <div className={phone ? "panel flex items-center gap-2 p-2" : "contents"}>
-        <Link to={`/chain?${qs({ s: symbol, e: pinFromChain })}`} className="raised inline-flex h-[34px] items-center gap-1 px-2.5 text-[13px] text-muted hover:text-ink">
+        <Link to={rp ? rp.to("chain") : `/chain?${qs({ s: symbol, e: pinFromChain })}`} className="raised inline-flex h-[34px] items-center gap-1 px-2.5 text-[13px] text-muted hover:text-ink">
           <ArrowLeft className="h-4 w-4" aria-hidden /><span className="hidden md:inline">Chain</span>
         </Link>
         <SessionTabs value={symbol} symbols={symbols} onPick={onPick} phone={phone} />
-        {phone && <TfSelect value={tf} onChange={setTf} options={cfg.data.chart_timeframes ?? cfg.data.timeframes} />}
+        {phone && <TfSelect value={tf} onChange={setTf} options={tfs} />}
         {phone && (
           <button className={`raised ml-auto grid h-[34px] w-[34px] shrink-0 place-items-center ${moreOpen ? "text-accent" : "text-muted"}`}
             aria-label="More controls" aria-expanded={moreOpen} onClick={() => setMoreOpen(!moreOpen)}><SlidersHorizontal className="h-4 w-4" /></button>
@@ -216,15 +255,20 @@ function Desk({ symbol, symbols, onPick, pinFromChain, strikeParam, missing }:
       
       {(!phone || moreOpen) && (
       <div className={phone ? "panel flex shrink-0 flex-wrap items-center gap-2 p-2" : "contents"}>
-        {!phone && <TfSelect value={tf} onChange={setTf} options={cfg.data.chart_timeframes ?? cfg.data.timeframes} />}
-        <Segmented label="Mapping" value={mapping} onChange={(m) => sock.current?.send({ op: "mapping", mode: m })}
-          options={[{ value: "implied", label: "Implied" }, { value: "strike", label: "Strike" }]} />
-        <Toggle on={ladderOn} set={setLadderOn} label="Ladder" />
+        {!phone && <TfSelect value={tf} onChange={setTf} options={tfs} />}
+        {!rp && <Segmented label="Mapping" value={mapping} onChange={(m) => sock.current?.send({ op: "mapping", mode: m })}
+          options={[{ value: "implied", label: "Implied" }, { value: "strike", label: "Strike" }]} />}
+        {!rp && <Toggle on={ladderOn} set={setLadderOn} label="Ladder" />}
         <Toggle on={vpOn} set={setVpOn} label="VP" />
         {vpOn && <Segmented label="Volume profile bars" value={vpMode} onChange={(m) => setVpMode(m as VpMode)}
           options={[{ value: "total", label: "Total vol" }, { value: "delta", label: "Delta" }]} />}
+        <Toggle on={srOn} set={setSrOn} label="S/R" />
         <Toggle on={deltaOn} set={setDeltaOn} label="Δ pane" />
-        <button className="raised ml-auto grid h-[34px] w-[34px] place-items-center text-muted hover:text-ink" aria-label="Toggle theme"
+        {!rp && <a href={`/history/orderflow?${qs({ s: symbol })}`} target="_blank" rel="noopener" title="Replay a past session in a new tab"
+          className="raised inline-flex h-[34px] shrink-0 items-center gap-1.5 px-2.5 text-[13px] font-semibold text-muted hover:text-ink">
+          <History className="h-4 w-4" aria-hidden /> Historical
+        </a>}
+        <button className="raised ml-auto grid h-[34px] w-[34px] shrink-0 place-items-center text-muted hover:text-ink" aria-label="Toggle theme"
           onClick={() => { const t = theme === "light" ? "dark" : "light"; setPrefs({ theme: t }); applyTheme(t); }}>
           {theme === "light" ? <Moon className="h-4 w-4" /> : <Sun className="h-4 w-4" />}
         </button>
@@ -238,11 +282,18 @@ function Desk({ symbol, symbols, onPick, pinFromChain, strikeParam, missing }:
         </p>
       )}
       {/* ---- top bar */}
-      <TopBar stats={stats} status={status} state={sum.state} snapshotTs={sum.snapshotTs} conn={conn} rtt={sock.current?.rttMs ?? null} phone={phone} />
+      {!rp && <TopBar stats={stats} status={status} state={sum.state} snapshotTs={sum.snapshotTs} conn={conn} rtt={sock.current?.rttMs ?? null} phone={phone} />}
+      {rp && <div className="panel flex shrink-0 flex-wrap items-center gap-x-4 px-3 py-2 text-[14px]">
+        <span>{symbol} <b className="num text-[16px]">{stats?.spot?.toLocaleString("en-IN", { minimumFractionDigits: 2 }) ?? "—"}</b></span>
+        <PriceChange chg={stats?.chg} pct={stats?.chg_pct} />
+        {pastError ? <span className="ml-auto text-[12.5px] text-down" role="alert">{pastError.message}</span>
+          : <span className="ml-auto text-[12.5px] text-muted">At {hms(rp.t)} · no ladder: Nubra keeps no past order-book quantities</span>}
+      </div>}
+      <DayBar day={stats?.day ?? null} loading={bf?.state === "running"} />
 
       {/* ---- one fixed-height row (no layout shift): expiry, strikes, filter */}
       <div className="h-[42px] shrink-0">
-        <ExpiryBar sel={sum.selection} filter={filter} setFilter={setFilter} onToggle={toggleExpiry}
+        <ExpiryBar smart={!rp} sel={selection} filter={filter} setFilter={setFilter} onToggle={toggleExpiry}
           onFeed={changeFeed} busy={feedBusy} error={feedErr} subs={sum.status?.subscriptions} backfill={bf} />
       </div>
 
@@ -258,10 +309,10 @@ function Desk({ symbol, symbols, onPick, pinFromChain, strikeParam, missing }:
             </span>
           </div>
         )}
-        <OrderFlowChart st={st} cfg={cfg.data} symbol={symbol} mode={mode} expiries={filter} tf={tf}
+        <OrderFlowChart st={st} cfg={cfg.data} symbol={symbol} mode={mode} expiries={filter} tf={tf} srLines={lines}
           toggles={{ ladder: ladderOn, footprint: true, highlightStrike: strikeParam ? Number(strikeParam) : null,
             vp: vpOn, vpMode, zones: false, dpoc: false, delta: deltaOn }} />
-        <LiveBadge state={sum.state} conn={conn} />
+        <LiveBadge state={rp ? "REPLAY" : sum.state} conn={rp ? "open" : conn} />
         {!phone && <Legend cfg={cfg.data} vpMode={vpMode} />}
       </div>
       </div>
@@ -303,26 +354,55 @@ function SessionTabs({ value, symbols, onPick, phone }: { value: string; symbols
   );
 }
 
+/** The whole session's buying and selling for the followed expiries and strikes: history plus live trades. */
+function DayBar({ day, loading }: { day: DayTotals | null; loading: boolean }) {
+  const today = new Date().toLocaleDateString("en-CA", { timeZone: "Asia/Kolkata" });
+  const tot = day ? day.buy + day.sell : 0;
+  const share = tot ? (day!.buy / tot) * 100 : 50;
+  const up = (day?.delta ?? 0) >= 0;
+  const side = (label: string, v: number | undefined, rs: number | undefined, tone: string) => (
+    <span className="whitespace-nowrap" title="lots × |delta| · traded premium">
+      <span className={`mr-1.5 text-[11px] font-bold uppercase ${tone}`}>{label}</span>
+      <b className={`num text-[17px] ${tone}`}>{day ? compact(v!) : "—"}</b>
+      {day && <span className="num ml-1.5 text-[12px] text-muted">₹{compactIndian(rs)}</span>}
+    </span>
+  );
+  return (
+    <section aria-label="Delta of the day" className="panel flex shrink-0 flex-wrap items-center gap-x-5 gap-y-1 px-3 py-2">
+      <span className="text-[13px] font-semibold">{!day || day.date === today ? "Today" : shortExp(day.date)}
+        {loading && <span className="ml-1.5 text-[11.5px] font-normal text-muted" role="status">loading history…</span>}</span>
+      <span className="whitespace-nowrap" title="Delta = buy − sell, lots × |delta|">
+        <span className="mr-1.5 text-[12px] text-muted">Delta</span>
+        <b className={`num text-[20px] ${!day ? "text-muted" : up ? "text-up" : "text-down"}`}>{day ? `${up ? "+" : ""}${compact(day.delta)}` : "—"}</b>
+      </span>
+      {side("Buy", day?.buy, day?.buy_val, "text-up")}
+      <span className="flex h-2 min-w-[80px] flex-1 overflow-hidden rounded-full bg-raised" role="img"
+        aria-label={tot ? `${share.toFixed(0)}% buying` : "No trades yet"}>
+        {tot > 0 && <><i className="h-full bg-up" style={{ width: `${share}%` }} /><i className="h-full bg-down" style={{ width: `${100 - share}%` }} /></>}
+      </span>
+      {side("Sell", day?.sell, day?.sell_val, "text-down")}
+    </section>
+  );
+}
+
 function TopBar({ stats, status, state, snapshotTs, conn, rtt, phone }:
   { stats: Stats | null; status: Status | null; state: string; snapshotTs: number | null; conn: SockState; rtt: number | null; phone: boolean }) {
   const sup = stats?.support_dq ?? 0, res = stats?.resistance_dq ?? 0;
   const tot = sup + res || 1;
-  const net = stats?.session_net_delta ?? 0;
   const live = conn === "open" && (state === "LIVE" || state === "REPLAY");
   if (phone) return (                                   // phone: the three numbers that matter, large and on one line
     <div className="panel flex h-[48px] shrink-0 items-center justify-between gap-3 px-3">
-      <span className="text-[12px] text-muted">LTP <b className="num block text-[16px] leading-5 text-ink">{stats?.spot?.toLocaleString("en-IN", { maximumFractionDigits: 2 }) ?? "—"}</b></span>
+      <span className="text-[12px] text-muted">LTP <b className="num block text-[16px] leading-5 text-ink">{stats?.spot?.toLocaleString("en-IN", { maximumFractionDigits: 2 }) ?? "—"}</b><span className="text-[11px]"><PriceChange chg={stats?.chg} pct={stats?.chg_pct} /></span></span>
       <span className="flex h-2 min-w-0 flex-1 overflow-hidden rounded-full bg-raised" title="support vs resistance on screen">
         <i className="h-full bg-up" style={{ width: `${(sup / tot) * 100}%` }} /><i className="h-full bg-down" style={{ width: `${(res / tot) * 100}%` }} />
       </span>
-      <span className="text-right text-[12px] text-muted">Net Δ <b className={`num block text-[16px] leading-5 ${net >= 0 ? "text-up" : "text-down"}`}>{net >= 0 ? "+" : ""}{compact(net)}</b></span>
       {state === "MARKET_CLOSED" && <span className="rounded-full bg-[#f59e0b]/20 px-2 py-0.5 text-[11px] font-semibold text-[#fbbf24]">Closed</span>}
     </div>
   );
   return (
     <div className="panel flex h-[64px] shrink-0 flex-col justify-center gap-1 overflow-hidden px-3 text-[13.5px]">
      <div className="flex flex-nowrap items-center gap-x-5 overflow-x-auto whitespace-nowrap">
-      <span>LTP <b className="num text-[15px]">{stats?.spot?.toLocaleString("en-IN", { maximumFractionDigits: 2 }) ?? "—"}</b></span>
+      <span>LTP <b className="num text-[15px]">{stats?.spot?.toLocaleString("en-IN", { maximumFractionDigits: 2 }) ?? "—"}</b> <PriceChange chg={stats?.chg} pct={stats?.chg_pct} /></span>
       <span className="flex flex-wrap gap-x-3 text-muted">
         {Object.entries(stats?.forwards ?? {}).map(([e, f]) => (
           <span key={e} title={`forward via ${f.method}, basis ${f.basis.toFixed(2)}`}>F {shortExp(e)} <b className="num text-ink">{f.F.toLocaleString("en-IN", { maximumFractionDigits: 1 })}</b></span>
@@ -336,7 +416,6 @@ function TopBar({ stats, status, state, snapshotTs, conn, rtt, phone }:
         </span>
         <span className="num text-down">{compact(res)}</span>
       </span>
-      <span>Net Δ <b className={`num ${net >= 0 ? "text-up" : "text-down"}`}>{net >= 0 ? "+" : ""}{compact(net)}</b></span>
      </div>
      <div className="flex h-[22px] flex-nowrap items-center justify-end gap-3 whitespace-nowrap">
         {state === "MARKET_CLOSED" && (
@@ -358,18 +437,18 @@ function TopBar({ stats, status, state, snapshotTs, conn, rtt, phone }:
   );
 }
 
-function ExpiryBar({ sel, filter, setFilter, onToggle, onFeed, busy, error, subs, backfill }:
-  { sel: Selection | null; filter: string[] | null; setFilter: (f: string[] | null) => void;
+function ExpiryBar({ smart, sel, filter, setFilter, onToggle, onFeed, busy, error, subs, backfill }:
+  { smart: boolean; sel: Selection | null; filter: string[] | null; setFilter: (f: string[] | null) => void;
     onToggle: (e: string, selected: boolean, pinned: boolean) => void;
     onFeed: (c: Partial<FeedChoice>) => void; busy: boolean; error: string | null; subs?: number; backfill: Status["backfill"] }) {
   const chips = (sel?.scores ?? []).filter((s) => s.selected || s.pinned || s.score > 0.005).slice(0, 12);
   return (
     <div className="panel flex h-full flex-nowrap items-center gap-1.5 overflow-x-auto whitespace-nowrap px-2 text-[12.5px]">
       <span className="text-muted">Expiry</span>
-      <ExpirySelect className="h-[28px] shrink-0 py-0 text-[12.5px]" value={sel?.choice ?? "current"} expiries={sel?.expiries ?? []}
+      <ExpirySelect smart={smart} className="h-[30px] shrink-0 !py-0 leading-[28px] text-[12.5px]" value={sel?.choice ?? "current"} expiries={sel?.expiries ?? []}
         disabled={!sel || busy} onChange={(expiry) => onFeed({ expiry })} />
       <span className="ml-1 text-muted">Strikes</span>
-      <StrikesSelect className="h-[28px] shrink-0 py-0 text-[12.5px]" value={sel?.strikes ?? 10} disabled={!sel || busy}
+      <StrikesSelect className="h-[30px] shrink-0 !py-0 leading-[28px] text-[12.5px]" value={sel?.strikes ?? 10} disabled={!sel || busy}
         onChange={(strikes) => onFeed({ strikes })} />
       {(!sel || busy) && <span className="text-muted" role="status">{busy ? "switching…" : "loading…"}</span>}
       {error && <span className="text-down" role="alert">{error}</span>}

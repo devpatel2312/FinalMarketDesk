@@ -1,6 +1,7 @@
 /** S/R engine data: REST snapshot + live 'sr' pushes + optional browser notifications. */
 import { useQuery } from "@tanstack/react-query";
 import { useCallback, useEffect, useRef, useState } from "react";
+import { useReplay } from "../replay/replay";
 import { api, qs } from "./api";
 import { useLive } from "./live";
 
@@ -84,10 +85,11 @@ export interface SRStory {
 
 /** Today's S/R story for the drawer (kept in memory by the server since it started). */
 export function useSRStory(symbol: string, expiry: string, open: boolean) {
+  const rp = useReplay();
   return useQuery({
-    queryKey: ["sr-story", symbol, expiry], enabled: open && !!symbol && !!expiry,
-    refetchInterval: open ? 15_000 : false,
-    queryFn: () => api<SRStory>(`/api/sr/story?${qs({ symbol, expiry })}`),
+    queryKey: ["sr-story", symbol, expiry, rp?.key, rp?.t], enabled: open && !!symbol && !!expiry,
+    refetchInterval: open && !rp ? 15_000 : false, placeholderData: (prev) => (rp ? prev : undefined),
+    queryFn: () => api<SRStory>(rp ? `/api/replay/story?${rp.q()}` : `/api/sr/story?${qs({ symbol, expiry })}`),
   });
 }
 

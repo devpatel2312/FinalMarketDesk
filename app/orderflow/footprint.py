@@ -162,7 +162,8 @@ class FootprintStore:
         self.ratio, self.min_dq = imbalance_ratio, imbalance_min_dq
         self.candles: dict[str, dict[int, CandleFlow]] = {tf: {} for tf in self.tfs}
         self.tz = ZoneInfo(session_tz)
-        self.session_delta: dict[str, float] = {}       # session date (local) -> net aggressor delta
+        # session date (local) -> expiry -> [bull dq, bear dq, bull Rs, bear Rs]
+        self.sessions: dict[str, dict[str, list[float]]] = {}
         self.dirty: set[tuple[str, int]] = set()          # (tf, candle ts) changed since last take_dirty()
 
     def _candles(self, ts_ms: int):
@@ -208,6 +209,11 @@ class FootprintStore:
         for c in self._candles(ts_ms):
             c.tick(px)
 
+    def _day(self, ts_ms: int, direction: int, dq: float, val: float, expiry: str | None) -> None:
+        x = self.sessions.setdefault(self.session_key(ts_ms), {}).setdefault(expiry or "", [0.0, 0.0, 0.0, 0.0])
+        bull = 1.0 if direction > 0 else 0.0 if direction < 0 else 0.5
+        x[0] += dq * bull; x[1] += dq * (1 - bull); x[2] += val * bull; x[3] += val * (1 - bull)
+
     def add_trade(self, ts_ms: int, bucket_px: float, direction: int, dq: float, qty: float,
                   ask_orders: float = 0.0, bid_orders: float = 0.0, expiry: str | None = None,
                   opt: str | None = None, contrib: str | None = None, val: float = 0.0) -> None:
@@ -216,9 +222,7 @@ class FootprintStore:
             self._add(c.cell(bucket_px), direction, dq, qty, ask_orders, bid_orders, opt, contrib, val)
             if expiry:
                 self._add(c.exp_cell(bucket_px, expiry), direction, dq, qty, ask_orders, bid_orders, opt, contrib, val)
-        if direction:
-            k = self.session_key(ts_ms)
-            self.session_delta[k] = self.session_delta.get(k, 0.0) + direction * dq
+        self._day(ts_ms, direction, dq, val, expiry)
 
     def _quiet(self, ts_ms: int):
         """Candles of every timeframe at ts_ms without marking them changed (history: clients reload instead)."""
@@ -236,9 +240,7 @@ class FootprintStore:
             for cell in (c.cell(bucket_px), c.exp_cell(bucket_px, expiry)):
                 self._add(cell, direction, dq, qty, 0.0, 0.0, opt, contrib, val)
                 cell.trades += trades - 1
-        if direction:
-            k = self.session_key(ts_ms)
-            self.session_delta[k] = self.session_delta.get(k, 0.0) + direction * dq
+        self._day(ts_ms, direction, dq, val, expiry)
 
     def add_history_price(self, ts_ms: int, o: float, h: float, l: float, cl: float) -> None:
         """One minute of underlying prices, called in time order; a live close always wins."""
@@ -270,8 +272,17 @@ class FootprintStore:
         have = self.candles[tf]
         return {t: (have[t].status if t in have else NO_ORDERFLOW) for t in candle_ts}
 
-    def net_delta(self, ts_ms: int) -> float:
-        return self.session_delta.get(self.session_key(ts_ms), 0.0)
+    def day_totals(self, expiries=None) -> dict | None:
+        """Buy / sell / delta / Rs value of the newest session held (today, or the last one when the market is closed),
+        backfilled and live trades together; None before the first trade."""
+        if not self.sessions:
+            return None
+        day = max(self.sessions)
+        want = {e if isinstance(e, str) else e.isoformat() for e in expiries} if expiries else None
+        rows = [x for e, x in self.sessions[day].items() if want is None or e in want]
+        bull, bear, bv, sv = (sum(x[i] for x in rows) for i in range(4))
+        return {"date": day, "buy": round(bull, 2), "sell": round(bear, 2), "delta": round(bull - bear, 2),
+                "buy_val": round(bv), "sell_val": round(sv)}
 
     def take_dirty(self) -> set[tuple[str, int]]:
         d, self.dirty = self.dirty, set()

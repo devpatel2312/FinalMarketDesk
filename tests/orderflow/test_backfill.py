@@ -95,7 +95,9 @@ def test_fills_every_timeframe_and_the_profiles(setup):
     assert sum(x["val"]["bull"] + x["val"]["bear"] for x in d["cells"].values()) > 0
     p = f.profile_candle("1m", c.ts_ms)
     assert p["TOTAL"]["volume"]["dq"] == pytest.approx(c.volume) and p["delta"] == pytest.approx(c.delta)
-    assert f.fp.net_delta(int(idx_t[-1])) == pytest.approx(sum(c.delta for c in f.fp.series("1m")))
+    day = f.fp.day_totals()
+    assert day["date"] == "2026-12-11" and day["buy"] + day["sell"] == pytest.approx(want, abs=0.02)
+    assert day["delta"] == pytest.approx(sum(c.delta for c in f.fp.series("1m")), abs=0.02)
     assert not f.profile.pending                                           # a later live OI change must not touch history
 
 

@@ -26,10 +26,13 @@ export interface ChartCandle {
   cells?: Record<string, FpCell>; backfilled?: boolean;
 }
 
+/** Newest session (backfill + live) in lots x |delta|, and the traded premium in Rs. */
+export interface DayTotals { date: string; buy: number; sell: number; delta: number; buy_val: number; sell_val: number }
+
 export interface Stats {
   underlying: string; spot: number | null; bucket: number | null;
   forwards: Record<string, { F: number; method: string; basis: number }>;
-  support_dq: number; resistance_dq: number; session_net_delta: number; mapping_mode: "implied" | "strike";
+  support_dq: number; resistance_dq: number; day?: DayTotals | null; chg?: number | null; chg_pct?: number | null; mapping_mode: "implied" | "strike";
   quantity_unit?: "lots" | "units";
 }
 

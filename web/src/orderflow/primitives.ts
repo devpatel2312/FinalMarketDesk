@@ -12,6 +12,7 @@ import type {
 import type { CanvasRenderingTarget2D } from "fancy-canvas";
 import { developingPoc, srZones, volumeProfile, vpSize, type VolumeProfile, type VpMode, type VpRow } from "./analytics";
 import { compact, type OrderFlowState } from "./state";
+import type { SrLine } from "./srLines";
 import type { ChartCandle, FpCell, OfConfig } from "./types";
 
 export type Colors = OfConfig["ui"]["colors"] & { text: string; muted: string; line: string; bg: string };
@@ -368,6 +369,52 @@ export class ProfilePrimitive extends Layer {
         }
       }
       // no POC / VAH / VAL lines across the chart (histogram only)
+    }
+    ctx.restore();
+  }
+}
+
+// --------------------------------------------------------------- option-chain support / resistance lines
+export const WEAK_LINE = "#E8A200";             // same amber as the WTT / WTB cell in the option chain
+
+/** Red / green level lines and the WTT / WTB line, each with a label on the left. A level outside the visible prices
+ *  keeps its label at the top or bottom edge with an arrow, so it is never silently missing. */
+export class SrLinesPrimitive extends Layer {
+  lines: SrLine[] = [];
+  ladderOn = true;
+  constructor(st: OrderFlowState, colors: () => Colors, cfg: () => OfConfig["ui"]) { super(st, colors, cfg, "normal"); }
+
+  protected draw(ctx: CanvasRenderingContext2D, W: number, H: number): void {
+    if (!this.lines.length) return;
+    const col = this.colors();
+    const xr = W - (this.ladderOn ? ladderWidth(W) + 4 : 0);
+    const tone = { resistance: col.resistance, support: col.support, weak: WEAK_LINE, second: WEAK_LINE };
+    const placed: { x1: number; y: number }[] = [];
+    const top = 44, bottom = H - 34;                                  // clear of the legend and the delta bars
+    ctx.save();
+    ctx.font = `bold 12px "JetBrains Mono", ui-monospace, monospace`;
+    ctx.textBaseline = "middle"; ctx.textAlign = "left";
+    for (const l of this.lines) {
+      const y = this.y(l.price);
+      if (y === null) continue;
+      const main = l.tone === "resistance" || l.tone === "support";
+      const c = tone[l.tone];
+      if (y >= 0 && y <= H) {
+        ctx.strokeStyle = rgba(c, l.tone === "second" ? 0.55 : 0.95);
+        ctx.lineWidth = main ? 2 : 1.5;
+        ctx.setLineDash(main ? [] : l.tone === "weak" ? [8, 4] : [2, 4]);
+        ctx.beginPath(); ctx.moveTo(0, y); ctx.lineTo(xr, y); ctx.stroke();
+        ctx.setLineDash([]);
+      }
+      const text = `${y < 0 ? "\u2191 " : y > H ? "\u2193 " : ""}${l.label}`;
+      const ly = Math.max(top, Math.min(bottom, y));
+      const w = ctx.measureText(text).width + 12;
+      let x = 6;                                                      // labels at the same height sit side by side
+      for (const p of placed) if (Math.abs(p.y - ly) < 20) x = Math.max(x, p.x1 + 6);
+      placed.push({ x1: x + w, y: ly });
+      ctx.fillStyle = rgba(col.bg, 0.92); ctx.fillRect(x, ly - 9, w, 18);
+      ctx.strokeStyle = rgba(c, 0.95); ctx.lineWidth = 1; ctx.strokeRect(x + 0.5, ly - 8.5, w - 1, 17);
+      ctx.fillStyle = c; ctx.fillText(text, x + 6, ly + 0.5);
     }
     ctx.restore();
   }

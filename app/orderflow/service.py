@@ -323,11 +323,12 @@ class OrderFlowService:
                 log.exception("tick %s", rt.market)
 
     # --------------------------------------------------------------------------------- messages
-    def stats(self, flow: UnderlyingFlow, now_ms: int) -> dict:
-        st = flow.top_stats(now_ms)
+    def stats(self, flow: UnderlyingFlow, expiries: list[date] | None) -> dict:
+        st = flow.top_stats(expiries)
         st.pop("diag", None)
+        if self.rec is not None and hasattr(self.rec, "day_change"):
+            st["chg"], st["chg_pct"] = self.rec.day_change(flow.u, st["spot"])
         st["support_dq"], st["resistance_dq"] = round(st["support_dq"], 2), round(st["resistance_dq"], 2)
-        st["session_net_delta"] = round(st["session_net_delta"], 3)
         return st
 
     def market_state(self, rt: Runtime, u: str) -> tuple[str, int | None]:
@@ -348,7 +349,7 @@ class OrderFlowService:
         state, snap = self.market_state(rt, flow.u)
         view = flow.ladder_view(c.expiries)
         c.last_ladder, c.need_snapshot = view, False
-        c.last_stats = self.stats(flow, now_ms)
+        c.last_stats = self.stats(flow, c.expiries)
         sel = rt.selector.last.get(flow.u).to_dict() if rt.selector and flow.u in rt.selector.last else \
             {"selected": [e.isoformat() for e in rt.selections.get(flow.u, [])]}
         live_tf = c.tf in flow.fp.tfs                 # chart-only timeframes (30m .. 1mo) get no live footprint
@@ -385,7 +386,7 @@ class OrderFlowService:
             prof = [p for t in starts if (p := flow.profile_candle(c.tf, t, c.expiries))]
             if prof:
                 out["profile"] = prof
-        st = self.stats(flow, now_ms)
+        st = self.stats(flow, c.expiries)
         if st != c.last_stats:
             out["stats"] = st
             c.last_stats = st

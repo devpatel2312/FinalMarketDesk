@@ -10,7 +10,8 @@ import { api, qs } from "../lib/api";
 import { usePrefs } from "../lib/store";
 import { compactIndian } from "../lib/format";
 import { cumulativeDelta, type VpMode, type VpRow } from "./analytics";
-import { FootprintPrimitive, LadderPrimitive, ladderWidth, ProfilePrimitive, type Colors } from "./primitives";
+import { FootprintPrimitive, LadderPrimitive, ladderWidth, ProfilePrimitive, SrLinesPrimitive, type Colors } from "./primitives";
+import type { SrLine } from "./srLines";
 import { compact, pendingCandles, type OrderFlowState } from "./state";
 import type { BreakdownRow, OfConfig } from "./types";
 
@@ -30,12 +31,12 @@ const ANIM_FRAME_MS = 50;
 
 declare global { interface Window { __of?: { fps: number; frames: number; draws: number; candles: number; cellsMode: boolean } } }
 
-export function OrderFlowChart({ st, cfg, toggles, symbol, mode, expiries, tf, onPickCandle, onHoverCandle }:
-  { st: OrderFlowState; cfg: OfConfig; toggles: ChartToggles; symbol: string; mode: "live" | "replay"; expiries: string[] | null; tf: string;
+export function OrderFlowChart({ st, cfg, toggles, symbol, mode, expiries, tf, srLines, onPickCandle, onHoverCandle }:
+  { st: OrderFlowState; cfg: OfConfig; toggles: ChartToggles; symbol: string; mode: "live" | "replay"; expiries: string[] | null; tf: string; srLines: SrLine[];
     onPickCandle?: (t: number | null) => void; onHoverCandle?: (t: number | null) => void }) {
   const el = useRef<HTMLDivElement>(null);
   const tip = useRef<HTMLDivElement>(null);
-  const prims = useRef<{ fp: FootprintPrimitive; lad: LadderPrimitive; prof: ProfilePrimitive; chart: IChartApi; setDelta: (on: boolean) => void } | null>(null);
+  const prims = useRef<{ fp: FootprintPrimitive; lad: LadderPrimitive; prof: ProfilePrimitive; sr: SrLinesPrimitive; chart: IChartApi; setDelta: (on: boolean) => void } | null>(null);
   const tz = usePrefs((p) => p.tz);
   // candle card: follows the hovered candle (mouse) or stays on the tapped one (touch) until closed
   const [card, setCard] = useState<{ t: number; x: number; pinned: boolean } | null>(null);
@@ -102,8 +103,10 @@ export function OrderFlowChart({ st, cfg, toggles, symbol, mode, expiries, tf, o
     };
     fp.onCellsMode = (on) => series.applyOptions(on ? hidden : candleColors);   // cells replace the candle body
     series.attachPrimitive(fp);
+    const sr = new SrLinesPrimitive(st, colors, ui);
+    series.attachPrimitive(sr);
     series.attachPrimitive(lad);
-    prims.current = { fp, lad, prof, chart, setDelta };
+    prims.current = { fp, lad, prof, sr, chart, setDelta };
     (window as unknown as { __ofState?: OrderFlowState }).__ofState = st;    // debugging / browser tests
 
     // ---- tooltip (one DOM node, positioned directly)
@@ -281,6 +284,14 @@ export function OrderFlowChart({ st, cfg, toggles, symbol, mode, expiries, tf, o
     p.setDelta(toggles.delta);
     p.lad.requestUpdate(); p.prof.requestUpdate();
   }, [toggles.ladder, toggles.footprint, toggles.highlightStrike, toggles.vp, toggles.vpMode, toggles.zones, toggles.dpoc, toggles.delta, st, tz, theme]);
+
+  useEffect(() => {
+    const p = prims.current;
+    if (!p) return;
+    p.sr.lines = srLines;
+    p.sr.ladderOn = toggles.ladder;
+    p.sr.requestUpdate();
+  }, [srLines, toggles.ladder, st, tz, theme]);
 
   const zoom = (f: number) => {
     const ts = prims.current?.chart.timeScale();

@@ -163,7 +163,7 @@ class UnderlyingFlow:
         then fills the session up to now)."""
         self.flush()
         self.fp.candles = {tf: {} for tf in self.fp.tfs}
-        self.fp.session_delta.clear()
+        self.fp.sessions.clear()
         self.fp.dirty.clear()
         self.profile.candles.clear()
         self.profile.pending.clear()
@@ -571,14 +571,14 @@ class UnderlyingFlow:
                 out.append(p)
         return out
 
-    def top_stats(self, now_ms: int | None = None) -> dict:
-        now_ms = now_ms or int(time.time() * 1000)
+    def top_stats(self, expiries: list[date] | None = None) -> dict:
         sup, res = Ladder.totals(self.ladder_view())
         spot = self.spot or self.chain_cp
         return {"underlying": self.u, "spot": None if spot is None else float(spot), "bucket": self.bucket,
                 "forwards": {p.expiry.isoformat(): {"F": float(p.forward.F), "method": p.forward.method,
                                                     "basis": float(p.forward.basis)} for p in self.pricings},
-                "support_dq": sup, "resistance_dq": res, "session_net_delta": float(self.fp.net_delta(now_ms)),
+                "day": self.fp.day_totals(expiries),
+                "support_dq": sup, "resistance_dq": res,
                 "mapping_mode": self.mapping_mode, "quantity_unit": self.s.orderflow.quantity_unit,
                 "diag": dict(self.diag)}
 

@@ -2,10 +2,11 @@ import { useQuery } from "@tanstack/react-query";
 import { useState } from "react";
 import { Link } from "react-router-dom";
 import { api } from "../../lib/api";
-import { indian } from "../../lib/format";
+import { indian, timeIST } from "../../lib/format";
 import type { Chain } from "../../lib/types";
 import { CandleChart } from "../chart/CandleChart";
 import { MiniBars, MiniLine } from "../chart/Mini";
+import { useReplay } from "../../replay/replay";
 import { Ladder } from "../depth/Depth";
 import { ErrorState, Segmented, Sheet, Skeleton } from "../ui";
 
@@ -40,16 +41,21 @@ export function StrikePanel({ chain, strike, onClose }: { chain: Chain; strike: 
   const [side, setSide] = useState<"ce" | "pe">("ce");
   const row = chain.rows.find((r) => r.strike === strike);
   const leg = row?.[side];
-  const depth = useQuery({ queryKey: ["depth", leg?.id], enabled: !!leg, refetchInterval: 2000,
+  const rp = useReplay();
+  const past = useQuery({ queryKey: ["replay-option", rp?.key, rp?.t, strike, side], enabled: !!rp && strike !== null, placeholderData: (prev) => prev,
+    queryFn: () => api<{ points: [number, number | null][]; bid: number | null; ask: number | null }>(`/api/replay/option?${rp!.q({ strike, side })}`) });
+  const depth = useQuery({ queryKey: ["depth", leg?.id], enabled: !!leg && !rp, refetchInterval: 2000,
     queryFn: () => api(`/api/depth/snapshot?instrument=${encodeURIComponent(leg!.id)}`) });
   const greekRows = ["ltp", "oi", "iv", "delta", "gamma", "theta", "vega"];
   return (
     <Sheet open={strike !== null} onClose={onClose} title={`${chain.symbol} ${chain.expiry} · ${strike}`} wide>
-      <Link to={`/orderflow?s=${encodeURIComponent(chain.symbol)}&e=${encodeURIComponent(chain.expiry)}&k=${strike}`}
+      <Link to={rp ? rp.to("orderflow", { k: strike }) : `/orderflow?s=${encodeURIComponent(chain.symbol)}&e=${encodeURIComponent(chain.expiry)}&k=${strike}`}
         className="raised mb-3 inline-flex items-center gap-1.5 px-3 py-1.5 text-[13px] font-semibold text-accent">Show on order-flow chart →</Link>
       <div className="mb-4"><Segmented label="Side" value={side} onChange={setSide} options={[{ value: "ce", label: "Call (CE)" }, { value: "pe", label: "Put (PE)" }]} /></div>
       {!leg ? <div className="text-muted">No contract on this side.</div> : <>
-        <div className="panel mb-4 p-2"><CandleChart instrument={leg.id} tf="1m" height={300} compact /></div>
+        <div className="panel mb-4 p-2">{rp
+          ? <MiniLine xFmt={(x) => timeIST(x, "Asia/Kolkata", false)} series={[{ name: `${strike} ${side.toUpperCase()}`, color: side === "ce" ? "#22C55E" : "#EF4444", points: past.data?.points ?? [] }]} />
+          : <CandleChart instrument={leg.id} tf="1m" height={300} compact />}</div>
         <h3 className="mb-2 text-[14px] font-semibold">Greeks</h3>
         <div className="panel mb-4 grid grid-cols-2 gap-x-6 gap-y-1 px-4 py-3 text-[14px] sm:grid-cols-4">
           {greekRows.map((g) => (
@@ -60,7 +66,13 @@ export function StrikePanel({ chain, strike, onClose }: { chain: Chain; strike: 
           ))}
         </div>
         <h3 className="mb-2 text-[14px] font-semibold">Market depth</h3>
-        {depth.isLoading ? <Skeleton rows={6} /> : depth.error ? <ErrorState error={depth.error} onRetry={() => depth.refetch()} /> :
+        {rp ? (
+          <div className="panel px-4 py-3 text-[14px]">
+            <span className="mr-6">Best bid <b className="num text-up">{past.data?.bid != null ? indian(past.data.bid, 2) : "—"}</b></span>
+            <span>Best ask <b className="num text-down">{past.data?.ask != null ? indian(past.data.ask, 2) : "—"}</b></span>
+            <p className="mt-1.5 text-[12.5px] text-muted">Nubra keeps no past order-book quantities, so only the best prices are known.</p>
+          </div>
+        ) : depth.isLoading ? <Skeleton rows={6} /> : depth.error ? <ErrorState error={depth.error} onRetry={() => depth.refetch()} /> :
           <Ladder bids={depth.data.bids} asks={depth.data.asks} levels={depth.data.levels} />}
       </>}
     </Sheet>

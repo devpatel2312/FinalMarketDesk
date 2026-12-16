@@ -23,6 +23,19 @@ def nearest_future(master, symbol: str, on: date) -> Instrument | None:
     return futs[0] if futs else None
 
 
+def change_of(price: float | None, prev_close: float | None) -> tuple[float | None, float | None]:
+    """(points, percent) since the previous close; None when it is missing or clearly in another unit (MCX SILVER)."""
+    if not price or not prev_close or not 0.5 < price / prev_close < 2:
+        return None, None
+    return round(price - prev_close, 2), round((price / prev_close - 1) * 100, 2)
+
+
+def prev_close_of(inst: Instrument | None, st: dict | None) -> float | None:
+    if inst is None:
+        return None
+    return (st or {}).get("prev_close") or inst.prev_close or (inst.meta or {}).get("underlying_prev_close")
+
+
 def options_of(master, symbol: str, expiry: date) -> list[Instrument]:
     return [i for i in master.items.values() if i.kind == "option" and i.underlying == symbol and i.expiry == expiry]
 
@@ -48,6 +61,8 @@ def build_chain(master, get_state, symbol: str, expiry: date, basis: str = "spot
     fut = nearest_future(master, symbol, today or expiry)
     future = (get_state(fut.instrument_id) or {}).get("ltp") if fut else None
     basis_price = future if (basis == "future" or spot is None) and future else spot
+    und = master.get(sid) if sid else fut
+    chg, chg_pct = change_of(spot if sid else future, prev_close_of(und, get_state(und.instrument_id) if und else None))
     by_k: dict[float, dict] = {}
     lot = 1
     for o in opts:
@@ -59,7 +74,7 @@ def build_chain(master, get_state, symbol: str, expiry: date, basis: str = "spot
     atm = min(strikes, key=lambda k: abs(k - basis_price)) if strikes and basis_price else None
     stamps = [(get_state(i) or {}).get("ts") for i in [sid, fut.instrument_id if fut else None] + [o.instrument_id for o in opts] if i]
     return {"symbol": symbol, "expiry": expiry.isoformat(), "spot": spot, "spot_id": sid, "future": future,
-            "future_id": fut.instrument_id if fut else None, "basis": basis, "basis_price": basis_price,
+            "future_id": fut.instrument_id if fut else None, "basis": basis, "basis_price": basis_price, "chg": chg, "chg_pct": chg_pct,
             "atm": atm, "lot_size": lot, "rows": rows, "ts": ts,
             "data_ts": max((x for x in stamps if x), default=None),
             "totals": totals(rows), "analytics": chain_analytics(rows)}

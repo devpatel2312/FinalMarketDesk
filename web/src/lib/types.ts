@@ -14,7 +14,7 @@ export interface Analytics {
 
 export interface Chain {
   symbol: string; expiry: string; spot: number | null; future: number | null; spot_id: string | null;
-  future_id: string | null; basis: string; basis_price: number | null; atm: number | null; lot_size: number;
+  future_id: string | null; basis: string; basis_price: number | null; chg?: number | null; chg_pct?: number | null; atm: number | null; lot_size: number;
   rows: Row[]; ts: number | null; data_ts?: number | null; totals: any; analytics: Analytics; expiries?: string[];
 }
 

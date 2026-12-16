@@ -129,6 +129,16 @@ export class OrderFlowState {
     if (m.stats) { this.stats = m.stats; if (m.stats.bucket) this.bucket = m.stats.bucket; this.summaryV++; }
   }
 
+  /** Historical view: everything shown at one moment of the past. */
+  applyReplay(candles: ChartCandle[], profiles: CandleProfile[], stats: Stats, bucket: number | null): void {
+    this.bucket = bucket;
+    this.stats = stats;
+    this.state = "REPLAY";
+    this.profiles = new Map(profiles.map((p) => [p.t, p]));
+    this.profileV++; this.summaryV++;
+    this.setCandles(candles);
+  }
+
   applyProfiles(list: CandleProfile[] | undefined): void {
     if (!list?.length) return;
     for (const p of list) this.profiles.set(p.t, p);

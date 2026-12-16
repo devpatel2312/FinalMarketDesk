@@ -327,6 +327,8 @@ def create_app(s: settings_mod.Settings | None = None) -> FastAPI:
 
     app.state.orderflow = orderflow
     app.include_router(orderflow_router(orderflow))    # before the SPA catch-all below
+    from .replay import ReplayService, make_router as replay_router
+    app.include_router(replay_router(ReplayService(core, orderflow)))
 
     # ------------------------------------------------------------ web app
     @app.get("/{path:path}", include_in_schema=False)

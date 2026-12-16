@@ -1,6 +1,7 @@
 /** Futures row: GET /api/futures/summary (requested on click only) + the pure formatting used by the chips. */
 import { useQuery } from "@tanstack/react-query";
 import { fmtNum } from "../components/chain/ChainTable";
+import { useReplay } from "../replay/replay";
 import { api } from "./api";
 
 export type FutureRow = {
@@ -13,9 +14,11 @@ export type SpotRow = { id: string; kind: string; price: number | null; change: 
 export type FuturesSummary = { symbol: string; market_open: boolean; server_ts: number; spot: SpotRow | null; futures: FutureRow[] };
 
 export function useFuturesSummary(symbol: string) {
+  const rp = useReplay();
   return useQuery({
-    queryKey: ["futures-summary", symbol],
-    queryFn: () => api<FuturesSummary>(`/api/futures/summary?symbol=${encodeURIComponent(symbol)}`),
+    queryKey: ["futures-summary", symbol, rp?.key, rp?.t],
+    queryFn: () => api<FuturesSummary>(rp ? `/api/replay/futures?${rp.q()}` : `/api/futures/summary?symbol=${encodeURIComponent(symbol)}`),
+    placeholderData: (prev) => (rp && prev?.symbol === symbol ? prev : undefined),
     // mounted only after the Futures button is clicked: one request, then only on Refresh
     enabled: !!symbol, retry: 0, staleTime: 0, gcTime: 0, refetchOnWindowFocus: false, refetchOnReconnect: false,
   });

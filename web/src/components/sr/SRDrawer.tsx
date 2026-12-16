@@ -1,6 +1,7 @@
 /** S/R history drawer (docs/SR_SPEC.md section 3): how the support or resistance state changed from
  *  the previous close until now (or on a past recorded day). Right-side drawer on desktop, bottom
  *  sheet on mobile (ui.Sheet). */
+import { hms as hmsIst, useReplay } from "../../replay/replay";
 import { useMemo } from "react";
 import { fmtDur, type SRCurrent, type SREvent, useSRStory } from "../../lib/sr";
 import { STATES } from "../../lib/states";
@@ -55,6 +56,7 @@ export function SRDrawer({ open, onClose, side, onSide, symbol, expiry, current,
   open: boolean; onClose: () => void; side: "S" | "R"; onSide: (s: "S" | "R") => void; symbol: string; expiry: string;
   current: SRCurrent | null | undefined; fmt: (n: number) => string;
 }) {
+  const rp = useReplay();
   const q = useSRStory(symbol, expiry, open);
   const st = q.data;
   const name = side === "S" ? "Support" : "Resistance";
@@ -65,14 +67,14 @@ export function SRDrawer({ open, onClose, side, onSide, symbol, expiry, current,
   const curCode = live?.state?.code ?? lastPath?.state;
   const curStrike = live?.strike ?? lastPath?.strike ?? null;
   const curMetric = live?.label ?? (rows.rest[0] ?? rows.baseline ? METRIC[(rows.rest[0] ?? rows.baseline)!.metric_used] : null);
-  const title = `${name} history today · ${symbol} ${expiry}`;
+  const title = `${name} history ${rp ? rp.info.date : "today"} · ${symbol} ${expiry}`;
 
   return (
     <Sheet open={open} onClose={onClose} title={title} wide>
       <div className="space-y-5" data-testid="sr-drawer">
         <div className="flex flex-wrap items-center gap-3">
           <Segmented label="Side" value={side} onChange={onSide} options={[{ value: "R", label: "Resistance" }, { value: "S", label: "Support" }]} />
-          <span className="text-[12px] text-muted">Since the app started today (not stored)</span>
+          <span className="text-[12px] text-muted">{rp ? `From the session start to ${hmsIst(rp.t)}` : "Since the app started today (not stored)"}</span>
         </div>
 
         {/* 1. current state */}
@@ -90,7 +92,7 @@ export function SRDrawer({ open, onClose, side, onSide, symbol, expiry, current,
             <>
               {/* 2. state path */}
               <section aria-label="State path">
-                <h3 className="mb-2 text-[14px] font-semibold">State path today</h3>
+                <h3 className="mb-2 text-[14px] font-semibold">State path</h3>
                 <ol className="flex flex-wrap items-start gap-1.5" data-testid="sr-path">
                   {path.map((p, i) => (
                     <li key={i} className="flex items-start gap-1.5">
@@ -105,7 +107,7 @@ export function SRDrawer({ open, onClose, side, onSide, symbol, expiry, current,
                   ))}
                 </ol>
                 {!rows.rest.some((e) => e.kind === "LEADER_CHANGE" || e.kind === "LEAN_CHANGE" || e.kind === "RETAKE") && (
-                  <p className="mt-2 text-[13px] text-muted" data-testid="sr-no-change">No change since the app started today.</p>
+                  <p className="mt-2 text-[13px] text-muted" data-testid="sr-no-change">{rp ? "No change up to this moment." : "No change since the app started today."}</p>
                 )}
               </section>
 

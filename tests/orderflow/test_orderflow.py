@@ -207,7 +207,10 @@ def test_flow_trade_consumption_and_footprint(nubra_fx):
     assert canc == pytest.approx(1)                          # the PE bid shrink with no sell (1 lot)
     assert c.delta == pytest.approx(d_ce - 2 * d_pe)
     assert c.poc == float(bucket_floor(spot, f.bucket))
-    assert f.fp.net_delta(t0) == pytest.approx(c.delta)
+    day = f.fp.day_totals()
+    assert day["delta"] == pytest.approx(c.delta, abs=0.02) and day["buy"] == pytest.approx(d_ce, abs=0.01)
+    assert day["buy_val"] == round(a0.price * lot) and day["sell_val"] == round(p0.price * 2 * lot)
+    assert f.fp.day_totals([f.expiries[0]]) == day and f.fp.day_totals(["2030-01-01"])["buy"] == 0      # expiry filter
     # candles we did not capture are reported as no_orderflow
     st = f.fp.status("1m", [c.ts_ms, c.ts_ms - 86_400_000])
     assert st[c.ts_ms] == "captured" and st[c.ts_ms - 86_400_000] == NO_ORDERFLOW

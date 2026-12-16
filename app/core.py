@@ -11,7 +11,7 @@ from datetime import date, datetime, time as dtime, timedelta
 
 from . import tradingcal
 from .alerts import Alerter
-from .chain import build_chain, expiries_of
+from .chain import build_chain, change_of, expiries_of, nearest_future, prev_close_of, spot_id
 from .hub import Hub
 from .instruments import InstrumentMaster, from_nubra_rows
 from .livestate import LiveState
@@ -50,6 +50,7 @@ class LiveCore:
         self.extra_expiries: dict[str, set[str]] = {}    # expiries opened besides the current one
         self._recentre_checked = self._recentred = 0.0
         self._rest_due = False                           # new contracts: refresh the closed-market snapshot now
+        self._prev_close: dict[str, tuple[float, float | None]] = {}
         self._future_prices: dict[str, tuple[float, dict]] = {}
         self._future_locks: dict[str, asyncio.Lock] = {}
         self.group_override: str | None = None           # group picked on Home; None = follow the clock
@@ -221,6 +222,15 @@ class LiveCore:
                 if px:
                     out.setdefault(i.underlying, px)
         return out
+
+    def day_change(self, symbol: str, price: float | None) -> tuple[float | None, float | None]:
+        """Change of `price` since the previous close of the symbol (index / stock, or the nearest MCX future)."""
+        hit = self._prev_close.get(symbol)
+        if hit is None or time.time() - hit[0] > 30:              # finding the future walks the whole contract list
+            sid = spot_id(self.master, symbol)
+            inst = self.master.get(sid) if sid else nearest_future(self.master, symbol, datetime.now(IST).date())
+            hit = self._prev_close[symbol] = (time.time(), prev_close_of(inst, self.live.snapshot(inst.instrument_id) if inst else None))
+        return change_of(price, hit[1])
 
     async def _recentre(self) -> None:
         """Keep the subscribed strikes around the price."""

@@ -24,6 +24,7 @@ Conventions:
 | `GET /feed` | What the feed subscribes to: `{default: {expiry, strikes}, symbols: {SYMBOL: {expiry?, strikes?}}}`. `expiry`: `current` (nearest only, default), `smart` (scored, loads every expiry's chain) or a date (per symbol). `strikes`: N above and N below ATM (default 10), or `all`. |
 | `PUT /feed` `{"symbol"?, "expiry"?, "strikes"?}` | Saves the default (no symbol) or a symbol's own choice and resubscribes. `{"symbol", "reset": true}` returns to the default. |
 | (automatic) | Opening a chart backfills that session for the followed options from Nubra 1-second history (`app/orderflow/backfill.py`). Progress is in every `status` message: `backfill: {state, done, total, seq, error}`; when `seq` rises, reload `/candles` and `/profile`. Such candles carry `"backfilled": true`. |
+| `GET /api/replay/load?symbol&date&expiry&strikes` | Historical view (`app/replay.py`): loads a past session from Nubra 1-second history, poll until `state: done`. Then `/api/replay/chain`, `/story`, `/option`, `/futures`, `/flow`, `/flow/at` with the same parameters and `t` (ms). |
 | `GET /expiry-list/{symbol}` | Listed expiries from the instrument master; subscribes nothing |
 | `GET /candles/{symbol}?tf=1m&from=&to=&cells=false&expiries=a,b` | Chart candles: venue history merged with the footprint. Default range: the last 3 days. See [Candles](#candles). |
 | `GET /profile/{symbol}?tf=1m&from=&to=&expiries=a,b` | Candle profiles (docs/SPEC.md "CANDLE PROFILE"), oldest first, each with the session-cumulative `cum_delta`. `{symbol, tf, unit, profiles: [profile]}` (see "profile" below). |
@@ -118,7 +119,7 @@ this is the last-session snapshot. All zeros (never missing) before any book/OI 
  "top_bull": [{"expiry", "strike", "type", "flow"}], "top_bear": [...]}
 ```
 
-**stats**: `{underlying, spot, bucket, quantity_unit, forwards: {expiry: {F, method, basis}}, support_dq, resistance_dq, session_net_delta, mapping_mode}`.
+**stats**: `{underlying, spot, bucket, quantity_unit, forwards: {expiry: {F, method, basis}}, support_dq, resistance_dq, day: {date, buy, sell, delta, buy_val, sell_val} | null, mapping_mode}`.
 
 **Ladder colours**: `res_*` = RESISTANCE = CE ask + PE bid (red). `sup_*` = SUPPORT = CE bid + PE ask (green).
 

@@ -135,7 +135,7 @@ class Hub:
             if cur is None:
                 continue
             flat = _flat_chain(cur)
-            head = {h: cur.get(h) for h in ("spot", "future", "basis_price", "atm", "data_ts")}
+            head = {h: cur.get(h) for h in ("spot", "future", "basis_price", "atm", "data_ts", "chg", "chg_pct")}
             if k not in c.sent_chain:
                 chs[k] = {"full": cur}
             else:

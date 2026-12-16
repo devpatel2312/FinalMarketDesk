@@ -1,0 +1,157 @@
+// Historical view: one past session replayed on the normal Option Chain / Order Flow pages. The pages ask useReplay();
+// when it is set they read /api/replay at the chosen second instead of the live feeds.
+import { useQuery } from "@tanstack/react-query";
+import { ChevronLeft, ChevronRight, Pause, Play, Radio, RotateCw } from "lucide-react";
+import { createContext, type ReactNode, useCallback, useContext, useEffect, useMemo, useRef, useState } from "react";
+import { Link, useSearchParams } from "react-router-dom";
+import { api, qs } from "../lib/api";
+
+export interface ReplayInfo {
+  symbol: string; date: string; start: number; end: number; complete: boolean; expiry: string; choice: string; strikes: string;
+  expiries: string[]; options: number;
+}
+interface LoadState extends Partial<ReplayInfo> { state: "running" | "done" | "error"; date: string; done?: number; total?: number; error?: string | null }
+export interface Clock { t: number; next_tick: number | null; prev_tick: number | null }
+
+export interface Replay {
+  info: ReplayInfo; key: string; t: number;
+  /** query string of the loaded session and moment, plus extras */
+  q: (extra?: Record<string, unknown>) => string;
+  setClock: (c: Clock | undefined) => void;
+  /** change symbol (s), date (d), expiry (e) or strikes (n) */
+  set: (c: Record<string, string>) => void;
+  /** address of a historical page at the same moment */
+  to: (page: "chain" | "orderflow", extra?: Record<string, unknown>) => string;
+  bar: ReactNode;
+}
+
+const Ctx = createContext<Replay | null>(null);
+export const useReplay = () => useContext(Ctx);
+
+export const STEPS = [{ value: 0, label: "Next tick" }, ...[1, 3, 5, 6, 9].map((n) => ({ value: n, label: `${n} min` }))];
+const HMS = new Intl.DateTimeFormat("en-GB", { timeZone: "Asia/Kolkata", hour: "2-digit", minute: "2-digit", second: "2-digit", hour12: false });
+export const hms = (t: number) => HMS.format(new Date(t));
+
+/** Where a skip lands: a number of minutes, or (0) the next / previous second in which something traded or moved. */
+export function skipTo(t: number, minutes: number, dir: 1 | -1, clock: Clock | null, start: number, end: number): number {
+  const tick = dir > 0 ? clock?.next_tick : clock?.prev_tick;
+  const to = minutes ? t + dir * minutes * 60_000 : clock?.t === t ? tick ?? t : t;
+  return Math.min(end, Math.max(start, to));
+}
+
+const btn = "raised grid h-[34px] place-items-center px-2.5 text-muted hover:text-ink disabled:opacity-40";
+
+export function ReplayProvider({ kind, children }: { kind: "chain" | "orderflow"; children: ReactNode }) {
+  const [params, setParams] = useSearchParams();
+  const s = (params.get("s") ?? "NIFTY").toUpperCase(), d = params.get("d") ?? undefined;
+  const e = params.get("e") ?? "current", n = params.get("n") ?? "10";
+  const base = useMemo(() => ({ symbol: s, date: d, expiry: e, strikes: n }), [s, d, e, n]);
+  const key = `${s}|${d ?? ""}|${e}|${n}`;
+  const load = useQuery({ queryKey: ["replay-load", key], queryFn: () => api<LoadState>(`/api/replay/load?${qs(base)}`), retry: false,
+    staleTime: 0, gcTime: 0, refetchInterval: (q) => (q.state.data?.state === "running" ? 800 : false) });
+  const info = load.data?.state === "done" ? (load.data as ReplayInfo) : null;
+
+  // the time of day is kept when the date, symbol or expiry changes
+  const [sod, setSod] = useState<number | null>(null);            // ms since the session start
+  const wanted = useRef(Number(params.get("t")) || 0);
+  const first = info && wanted.current >= info.start && wanted.current <= info.end ? wanted.current - info.start : 60_000;
+  const t = info ? Math.min(info.end, info.start + (sod ?? first)) : 0;
+  const setT = useCallback((x: number) => { if (info) setSod(Math.min(info.end, Math.max(info.start, x)) - info.start); }, [info]);
+  useEffect(() => {                                                // a reload or a copied address opens the same moment
+    if (!info) return;
+    const u = new URL(window.location.href);
+    u.searchParams.set("t", String(t)); u.searchParams.set("d", info.date);
+    window.history.replaceState(window.history.state, "", u);
+  }, [info, t]);
+
+  const [clock, setClockState] = useState<Clock | null>(null);
+  const setClock = useCallback((c: Clock | undefined) => { if (c) setClockState({ t: c.t, next_tick: c.next_tick, prev_tick: c.prev_tick }); }, []);
+  const [step, setStep] = useState(1);
+  const [playing, setPlaying] = useState(false);
+  const skip = (dir: 1 | -1) => { if (info) setT(skipTo(t, step, dir, clock, info.start, info.end)); };
+  const skipRef = useRef(skip);
+  skipRef.current = skip;
+  useEffect(() => {
+    if (!playing) return;
+    const id = setInterval(() => skipRef.current(1), 1000);
+    return () => clearInterval(id);
+  }, [playing]);
+  useEffect(() => { if (info && t >= info.end) setPlaying(false); }, [info, t]);
+  useEffect(() => {
+    const on = (ev: KeyboardEvent) => {
+      const el = ev.target as HTMLElement;
+      if (/^(INPUT|SELECT|TEXTAREA)$/.test(el.tagName) || ev.ctrlKey || ev.metaKey || ev.altKey) return;
+      if (ev.key === "ArrowRight") { ev.preventDefault(); skipRef.current(1); }
+      if (ev.key === "ArrowLeft") { ev.preventDefault(); skipRef.current(-1); }
+    };
+    window.addEventListener("keydown", on);
+    return () => window.removeEventListener("keydown", on);
+  }, []);
+
+  const set = useCallback((c: Record<string, string>) => {
+    setPlaying(false); setClockState(null);
+    if (info) setSod(t - info.start);
+    const p = new URLSearchParams(window.location.search);
+    p.delete("t"); p.delete("k");
+    if (c.s || c.d) p.delete("e");                                 // another day or symbol has its own expiries
+    for (const [k, v] of Object.entries(c)) p.set(k, v);
+    setParams(p);
+  }, [setParams, info, t]);
+
+  const today = new Date().toLocaleDateString("en-CA", { timeZone: "Asia/Kolkata" });
+  const err = load.error?.message ?? (load.data?.state === "error" ? load.data.error : null);
+  const by = step ? `${step} min` : "one tick";
+  const bar = (
+    <section aria-label="Historical playback" className="panel mb-2 flex flex-wrap items-center gap-2 px-3 py-2" style={{ borderColor: "#f59e0b" }}>
+      <span className="rounded-full bg-[#f59e0b]/20 px-2.5 py-1 text-[12px] font-bold text-[#b45309] dark:text-[#fbbf24]">Historical</span>
+      <input type="date" className="field h-[34px] !py-0" aria-label="Date" max={today} value={info?.date ?? load.data?.date ?? d ?? ""}
+        onChange={(ev) => { if (ev.target.value) set({ d: ev.target.value }); }} />
+      {info && <>
+        <button type="button" className={btn} aria-label={`Back ${by}`} title={`Back ${by} (←)`} disabled={t <= info.start} onClick={() => skip(-1)}><ChevronLeft className="h-4 w-4" /></button>
+        <button type="button" className={btn} aria-label={playing ? "Pause" : "Play"} disabled={t >= info.end} onClick={() => setPlaying(!playing)}>
+          {playing ? <Pause className="h-4 w-4" /> : <Play className="h-4 w-4" />}</button>
+        <button type="button" className={`${btn} !flex items-center gap-1 text-[13px] font-semibold`} title={`Skip ${by} (→)`} disabled={t >= info.end} onClick={() => skip(1)}>
+          Skip <ChevronRight className="h-4 w-4" aria-hidden /></button>
+        <select className="field h-[34px] !py-0 font-semibold" aria-label="Skip by" value={step} onChange={(ev) => setStep(Number(ev.target.value))}>
+          {STEPS.map((x) => <option key={x.value} value={x.value}>{x.label}</option>)}
+        </select>
+        <b className="num w-[82px] text-center text-[17px]">{hms(t)}</b>
+        <input type="range" className="min-w-[140px] flex-1" aria-label="Time of day" aria-valuetext={hms(t)} min={info.start} max={info.end} step={1000} value={t}
+          onChange={(ev) => { setPlaying(false); setT(Number(ev.target.value)); }} />
+        {!info.complete && (
+          <button type="button" className={`${btn} !flex items-center gap-1.5 text-[12.5px]`} title="This session is still running"
+            onClick={() => { void api(`/api/replay/load?${qs({ ...base, refresh: true })}`).then(() => load.refetch()); }}>
+            <RotateCw className="h-3.5 w-3.5" aria-hidden /> Newer data</button>)}
+      </>}
+      {!info && !err && <span role="status" className="text-[13px] text-muted">
+        {load.data?.total ? <>Loading the session <b className="num text-ink">{load.data.done}/{load.data.total}</b> options…</> : "Loading the session…"}</span>}
+      <Link to={`/${kind}?s=${encodeURIComponent(s)}`} className={`${btn} ml-auto !flex items-center gap-1.5 text-[12.5px] font-semibold`}>
+        <Radio className="h-3.5 w-3.5" aria-hidden /> Live</Link>
+    </section>
+  );
+  if (!info) return (
+    <div className="pt-3">{bar}
+      {err && <div role="alert" className="panel p-6 text-center text-[14px]">
+        <p className="text-down">{err}</p>
+        <button type="button" className="btn-ghost mt-3" onClick={() => load.refetch()}>Try again</button>
+      </div>}
+    </div>
+  );
+  const value: Replay = {
+    info, key: `${key}|${info.date}|${info.end}`, t, setClock, set, bar,
+    q: (extra = {}) => qs({ ...base, date: info.date, t, ...extra }),
+    to: (page, extra = {}) => `/history/${page}?${qs({ s, d: info.date, e, n, t, ...extra })}`,
+  };
+  return <Ctx.Provider value={value}>{children}</Ctx.Provider>;
+}
+
+/** Price move since the previous close, e.g. "▼ −233.90 (−0.90%)" in red. */
+export function PriceChange({ chg, pct }: { chg: number | null | undefined; pct: number | null | undefined }) {
+  if (chg == null || pct == null) return null;
+  const up = chg >= 0;
+  return (
+    <span className={`num ml-1.5 whitespace-nowrap font-semibold ${up ? "text-up" : "text-down"}`} title="Change since the previous close">
+      {up ? " ▲ +" : " ▼ −"}{Math.abs(chg).toLocaleString("en-IN", { minimumFractionDigits: 2, maximumFractionDigits: 2 })} ({up ? "+" : "−"}{Math.abs(pct).toFixed(2)}%)
+    </span>
+  );
+}
