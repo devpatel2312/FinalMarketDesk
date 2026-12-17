@@ -46,7 +46,6 @@ shift_margin_pct = 2
 min_hold_seconds = 10
 settle_seconds = 60
 trend_minutes = 5
-sr_sample_seconds = 30
 confusion_mode = "metric_diff" # metric_diff | strike_gap
 confusion_min_minutes = 60
 confusion_diff_pct = 20        # 10-20

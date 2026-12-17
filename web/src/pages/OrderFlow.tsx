@@ -3,11 +3,10 @@
 // is driven by OrderFlowChart's requestAnimationFrame loop.
 import { useQuery } from "@tanstack/react-query";
 import { ArrowLeft, History, Moon, Pin, SlidersHorizontal, Sun } from "lucide-react";
-import { useEffect, useMemo, useRef, useState } from "react";
+import { useEffect, useLayoutEffect, useMemo, useRef, useState } from "react";
 import { Link, useSearchParams } from "react-router-dom";
-import { useSession } from "../components/SessionSchedule";
 import { ErrorState, Segmented, Skeleton } from "../components/ui";
-import { api, qs } from "../lib/api";
+import { api, qs, useConfig } from "../lib/api";
 import { type Clock, hms, PriceChange, useReplay } from "../replay/replay";
 import { type SRCurrent, useSR } from "../lib/sr";
 import { srLines } from "../orderflow/srLines";
@@ -63,26 +62,20 @@ function useSummary(st: OrderFlowState): Summary {
   return s;
 }
 
-/** The chart follows Settings > Session load schedule: only the active group's instruments can be opened, so
- *  nothing is subscribed until that list is known. */
+/** Any instrument can be opened; only the one on screen is loaded. */
 export default function OrderFlowPage() {
   const [params, setParams] = useSearchParams();
-  const session = useSession();
-  const symbols = session.data?.session_symbols ?? [];
+  const cfg = useConfig();
+  const ready = useQuery({ queryKey: ["of-ready"], queryFn: () => api<any>("/api/orderflow/indices").then((r) => r.markets?.india ?? {}),
+    refetchInterval: (q) => (q.state.data?.state === "ready" ? false : 3_000) });
+  if (cfg.isError) return <ErrorState error={cfg.error} onRetry={() => cfg.refetch()} />;
+  if (!cfg.data || ready.data?.state !== "ready") return (
+    <><Skeleton rows={8} /><p role="status" className="mt-3 text-center text-[13px] text-muted">{ready.data?.error ?? "Waiting for the Nubra login…"}</p></>
+  );
+  const symbols: string[] = [...new Set<string>([...cfg.data.indices, ...cfg.data.commodities, ...cfg.data.stocks])];
   const asked = params.get("s")?.toUpperCase() ?? null;
-  const onPick = (s: string) => setParams({ s });
-  if (session.isError && !session.data) return <ErrorState error={session.error} onRetry={() => session.refetch()} />;
-  if (!session.data || session.data.active_session === "OFF") return (
-    <><Skeleton rows={8} />{session.data && <p role="status" className="mt-3 text-center text-[13px] text-muted">Waiting for the Nubra login…</p>}</>
-  );
-  if (!symbols.length) return (
-    <div className="panel mt-4 p-6 text-center text-[14px]">
-      No instruments are selected for the {session.data.active_session} session.{" "}
-      <Link className="font-semibold text-accent" to="/settings">Open the session load schedule</Link>
-    </div>
-  );
   const listed = asked !== null && symbols.includes(asked);
-  return <Desk symbol={listed ? asked : symbols[0]} symbols={symbols} onPick={onPick}
+  return <Desk symbol={listed ? asked : "NIFTY"} symbols={symbols} onPick={(s) => setParams({ s })}
     pinFromChain={listed ? params.get("e") : null} strikeParam={listed ? params.get("k") : null}
     missing={asked !== null && !listed ? asked : null} />;
 }
@@ -117,7 +110,7 @@ export function Desk({ symbol, symbols, onPick, pinFromChain, strikeParam, missi
     [symbol, cfg.data]);
   const sock = useRef<OrderFlowSocket | null>(null);
   const sum = useSummary(st);
-  useEffect(() => {                         // spec: dark by default (config ui.theme) unless the user chose a theme
+  useLayoutEffect(() => {                   // before the chart reads its colours. spec: dark by default (config ui.theme) unless the user chose a theme
     if (theme !== "system" || !cfg.data) return;
     applyTheme(cfg.data.ui.theme);
     return () => applyTheme("system");
@@ -278,7 +271,7 @@ export function Desk({ symbol, symbols, onPick, pinFromChain, strikeParam, missi
 
       {missing && (
         <p role="status" className="shrink-0 px-1 text-[12.5px] text-muted">
-          {missing} is not in the current session, so {symbol} is shown. <Link className="font-semibold text-accent" to="/settings">Change the schedule</Link>
+          {missing} has no order-flow chart, so {symbol} is shown.
         </p>
       )}
       {/* ---- top bar */}

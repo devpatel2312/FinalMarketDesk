@@ -194,32 +194,25 @@ Clicking a level shows how its state changed over time, from the previous close 
 
 ### Contents, top to bottom
 
-1. **Now**: the current state chip, level strike and metric label (OI / VOL / OI+VOL).
-2. **State path from the previous close**: one chip per state, each with its start-end time, duration and strike.
-3. **Events**: the previous-close baseline row is always pinned first, then events newest first.
-   - Columns: Time (HH:MM:SS), Event, Strike, Value (the level's chosen metric), State chip, Challenger (strike and %), Price.
-   - If nothing changed since the previous close, the table shows **"No change since previous close"** plus the baseline row.
-4. **Level strike vs price**: a step chart of the level strike over time, with a price line and event markers. Hovering or touching shows a tooltip with the time, strike and price.
-5. **Level and top challengers (% of the level)**: the challenger % over time, with reference lines at 75% (WTT / WTB threshold) and 100% (a challenger overtakes).
+1. **Now**: the state, level strike and metric label (OI / VOL / OI+VOL).
+2. **Events**, newest first: Time (HH:MM:SS), Support / Resistance strike, State (Strong / WTT / WTB), Challenger (strike and % of the level).
+   One row is added when the level strike, its state or the WTT / WTB strike changes. On a Strong row the challenger is the closest strike, below the threshold.
 
-It shows today (since the app started). Loading shows skeletons, an empty day shows an empty state, and an error shows a message with a **Retry** button.
+It shows the time from the previous close until now. Loading shows skeletons, an empty day shows an empty state, and an error shows a message with a **Retry** button.
 
 Selection logic (section 1) and state colours (section 2) are unchanged. Every chip uses `StateChip` and the colour tokens in `web/src/lib/states.ts`.
 
 ### Live data (nothing is stored)
 
-- Events and samples are kept in memory for the current day (reset at midnight and on restart):
-  - events: every state change, plus one `BASELINE` row per side;
-  - samples: the level and challengers every `sr_sample_seconds` (30 s by default).
-- `GET /api/sr/story?symbol&expiry` returns `{events, path, samples, counters, verdict}` for today.
-- WebSocket channel `sr` pushes the current levels to the cards. While the drawer is open, the story refreshes every 15 s.
+- Changes are kept in memory for the current day (reset at midnight and on restart): `SREngine.changes()`.
+- `GET /api/sr/events?symbol&expiry` returns `{events: [{ts, side, strike, state, challenger, pct, previous_close?}], history: {state, error}}` from the previous close until now. The part before the chain was opened comes from Nubra 1-minute history (`app/sr_history.py`), loaded when the drawer is first opened; `/api/replay/events` for a past day, also from its previous close.
+- WebSocket channel `sr` pushes the current levels to the cards. While the drawer is open, the events refresh every 5 s.
 
 ### Implementation
 
 | Part | Where |
 |---|---|
-| Drawer, row ordering, charts | `web/src/components/sr/SRDrawer.tsx` (`tableRows`, `eventName`, `eventChallenger`, `metricValue`, `StepChart`) |
-| Data hooks | `web/src/lib/sr.ts` (`useSRStory`) |
+| Drawer | `web/src/components/sr/SRDrawer.tsx` (`tableRows`) |
+| Data hooks | `web/src/lib/sr.ts` (`useSREvents`) |
 | Clickable card / chain chips | `web/src/components/sr/LevelCard.tsx`, `web/src/components/chain/ChainTable.tsx` (`onSR`) |
-| Story builder | `app/sr_story.py`; endpoints in `app/main.py` |
-| Tests | `web/src/lib/srDrawer.test.ts` (row naming, ordering, challenger column) |
+| Tests | `web/src/lib/srDrawer.test.ts` (ordering) |

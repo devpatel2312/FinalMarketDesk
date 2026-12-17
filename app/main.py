@@ -18,13 +18,14 @@ from fastapi.responses import FileResponse, PlainTextResponse, Response
 
 from . import settings as settings_mod
 from . import tradingcal
-from .chain import nearest_future, spot_id
+from .chain import change_of, prev_close_of
 from .compare import COMPARE_TF, LIMITS as COMPARE_LIMITS, CompareService, Unsupported
-from .core import LiveCore
+from .core import ARBITRAGE, GROUPS, LiveCore
 from .futures import MISSING_NOT_RETURNED, active_futures, spot_instrument
 from .futures import basis as futures_basis, missing_reason as futures_missing_reason, summary as futures_summary_of
 from .security import COOKIE, ApiMiddleware, key_ok, supplied_key
 from .settings import IST, ROOT
+from .sr_history import SRHistory
 
 log = logging.getLogger("api")
 WEB_DIST = ROOT / "web" / "dist"
@@ -48,6 +49,7 @@ def create_app(s: settings_mod.Settings | None = None) -> FastAPI:
     of_markets = ("india",) if os.getenv("ORDERFLOW_MARKETS", "india").strip() == "india" else ()
     orderflow = OrderFlowService(of_settings, app_settings=s, rec=core, markets=of_markets)
     compare = CompareService(core)
+    sr_history = SRHistory(core, orderflow)
 
     @asynccontextmanager
     async def lifespan(app):
@@ -84,29 +86,6 @@ def create_app(s: settings_mod.Settings | None = None) -> FastAPI:
         return {**s.public(), "indices": s.c("india", "indices", default=[]), "stocks": core.stocks(),
                 "commodities": s.c("mcx", "commodities", default=[])}
 
-    @app.get("/api/startup-symbols")
-    async def startup_symbols():
-        return core.startup_options()
-
-    @app.put("/api/startup-symbols")
-    async def update_startup_symbols(body: dict = Body(...)):
-        try:
-            return core.save_startup_symbols(body.get("nse_symbols"), body.get("mcx_symbols"),
-                                             body.get("mode", "custom"))
-        except ValueError as e:
-            raise HTTPException(400, str(e))
-
-    @app.put("/api/session-group")
-    async def session_group(body: dict = Body(...)):
-        """Home page group: NSE | MCX | NIFTY50 | BANKNIFTY | ALL. Loads its instruments until the next clock switch."""
-        if not core.nubra_ready:
-            raise HTTPException(503, "waiting for the Nubra login")
-        try:
-            core.set_group(str(body.get("group", "")))
-        except ValueError as e:
-            raise HTTPException(400, str(e))
-        return {"group": core.group_override or core.scheduled_group}
-
     @app.post("/api/login")
     async def login(request: Request, body: dict = Body(...)):
         """Accepts the viewer key (API_KEY) or the admin password (ADMIN_KEY); remembered 30 days."""
@@ -132,43 +111,21 @@ def create_app(s: settings_mod.Settings | None = None) -> FastAPI:
 
     @app.get("/api/market")
     async def market():
-        out = {"status": tradingcal.market_status(datetime.now(IST), s.session_open, s.session_close), "indices": []}
-        for name in s.c("india", "indices", default=[]):
-            if name not in core.loaded_symbols:
-                continue
-            iid = spot_id(core.master, name)
-            st = (core.live.snapshot(iid) if iid else None) or {}
-            ltp, pc = st.get("ltp"), st.get("prev_close")
-            out["indices"].append({"name": name, "id": iid, "ltp": ltp, "prev_close": pc,
-                                   "chg": (ltp - pc) if ltp and pc else None,
-                                   "chg_pct": ((ltp - pc) / pc * 100) if ltp and pc else None})
-        return out
+        return {"status": tradingcal.market_status(datetime.now(IST), s.session_open, s.session_close)}
 
-    @app.get("/api/overview")
-    async def overview():
-        """Every underlying with live S/R detection (indices, stocks, MCX): price, day change and the current
-        support / resistance (strike + state) of its nearest expiry. One row per symbol, for the Home page."""
-        indices = set(s.c("india", "indices", default=[]))
-        mcx = set(s.c("mcx", "commodities", default=[]))
-        basis = core.sr.default_basis
+    @app.get("/api/quotes")
+    async def quotes(group: str = Query("NSE", pattern="^(" + "|".join(GROUPS) + ")$")):
+        """Home page: price and day change of a list of instruments. Prices stream only while this is being asked for."""
+        core.watch_prices(group)
+        indices, mcx = set(s.c("india", "indices", default=[])), set(s.c("mcx", "commodities", default=[]))
         rows = []
-        for sym in core.chain_symbols():
-            iid = spot_id(core.master, sym)
-            if iid is None:                                  # MCX: the nearest future is the price
-                fut = nearest_future(core.master, sym, today())
-                iid = fut.instrument_id if fut else None
-            st = (core.live.snapshot(iid) if iid else None) or {}
-            ltp, pc = st.get("ltp"), st.get("prev_close")
-            exps = core.universe.active_expiries.get(sym, []) if core.universe and sym in core.loaded_symbols else []
-            e = core.sr.engines.get(core.sr.key(sym, exps[0], basis)) if exps else None
-            cur = e.current(int(time.time() * 1000)) if e is not None and e.price is not None else {}
-            side = lambda x: {"strike": x.get("strike"), "state": (x.get("state") or {}).get("code")} if x else None
+        for sym in core.group_symbols(group):
+            i = core.price_instrument(sym)
+            st = (core.live.snapshot(i.instrument_id) if i else None) or {}
+            chg, pct = change_of(st.get("ltp"), prev_close_of(i, st))
             rows.append({"symbol": sym, "segment": "INDEX" if sym in indices else "MCX" if sym in mcx else "STOCK",
-                         "loaded": sym in core.loaded_symbols, "in_group": sym in core.scheduled_symbols,
-                         "id": iid, "ltp": ltp, "chg_pct": ((ltp - pc) / pc * 100) if ltp and pc else None,
-                         "expiry": exps[0] if exps else None,
-                         "resistance": side(cur.get("resistance")), "support": side(cur.get("support"))})
-        return {"rows": rows, "group": core.group_override or core.scheduled_group, "market_open": core.india_open(), "ts": int(time.time() * 1000)}
+                         "ltp": st.get("ltp"), "chg": chg, "chg_pct": pct})
+        return {"rows": rows, "ready": core.nubra_ready, "ts": int(time.time() * 1000)}
 
     # ------------------------------------------------------------ instruments
     @app.get("/api/search")
@@ -207,26 +164,14 @@ def create_app(s: settings_mod.Settings | None = None) -> FastAPI:
 
     @app.get("/api/arbitrage")
     async def arbitrage():
-        """Stock vs nearest active future, for the live arbitrage spread scanner."""
-        items = list(core.master.items.values())
+        """Stock vs nearest active future, for the live arbitrage spread scanner (streamed only while it is open)."""
+        core.watch_prices(ARBITRAGE)
         symbols = core.stocks()
-        stocks = {}
-        futures = {}
-        for inst in items:
-            if inst.kind == "stock" and inst.underlying in symbols:
-                # Prefer NSE if the master contains the same equity on multiple exchanges.
-                if inst.underlying not in stocks or inst.exchange == "NSE":
-                    stocks[inst.underlying] = inst
-            elif inst.kind == "future" and inst.underlying in symbols and inst.expiry and inst.expiry >= today():
-                futures.setdefault(inst.underlying, []).append(inst)
-        subs = core.universe.ids() if core.universe else set()
+        subs = set(core.price_items)
         open_ = core.india_open()
-        asof = today()
         rows = []
         for sym in symbols:
-            spot_inst = stocks.get(sym)
-            active = sorted((f for f in futures.get(sym, []) if f.expiry >= asof), key=lambda f: f.expiry)
-            future = active[0] if active else None
+            spot_inst, future = core.price_instrument(sym), core.near_future(sym)
             spot_state = (core.live.snapshot(spot_inst.instrument_id) or {}) if spot_inst else {}
             future_state = (core.live.snapshot(future.instrument_id) or {}) if future else {}
             stock_price, future_price = spot_state.get("ltp"), future_state.get("ltp")
@@ -261,10 +206,11 @@ def create_app(s: settings_mod.Settings | None = None) -> FastAPI:
             raise HTTPException(503, "support/resistance not available yet (waiting for chain data)")
         return cur
 
-    @app.get("/api/sr/story")
-    async def sr_story(symbol: str, expiry: str | None = None):
+    @app.get("/api/sr/events")
+    async def sr_events(symbol: str, expiry: str | None = None):
         sym = symbol.upper()
-        return core.sr.story(sym, expiry_or_first(sym, expiry).isoformat())
+        """Changes of the levels from the previous close until now (history is loaded on the first call, see app/sr_history.py)."""
+        return sr_history.events(sym, expiry_or_first(sym, expiry).isoformat())
 
     @app.get("/api/depth/snapshot")
     async def depth_snapshot(instrument: str):

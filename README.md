@@ -7,7 +7,7 @@ WebSockets and the React app. Live data only: nothing is recorded to a database.
 |---|---|
 | **Option Chain** | NSE / BSE indices (NIFTY, BANKNIFTY, FINNIFTY, SENSEX) and MCX commodities (CRUDEOIL, NATURALGAS, GOLD, SILVER). Columns are only fields Nubra sends. Live **support / resistance** detector with Strong / WTT / WTB states and shift alerts. |
 | **Compare** | An index or stock against its futures (or any two series): Nubra history on demand, absolute / % / rebased, difference or ratio pane. |
-| **Order Flow** | Index-equivalent liquidity ladder, footprint, volume profile and delta for any NSE / BSE / MCX underlying with options. Instruments follow the Session load schedule in Settings. |
+| **Order Flow** | Index-equivalent liquidity ladder, footprint, volume profile and delta for any NSE / BSE / MCX underlying with options. Loads only for the instrument on screen. |
 | Home, Settings | Index quotes and feed status; theme, highlights, column presets. |
 
 ## Support / resistance rules

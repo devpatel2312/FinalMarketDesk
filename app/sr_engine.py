@@ -30,7 +30,6 @@ class SRConfig:
     min_hold_s: float = 10.0
     settle_s: float = 60.0
     trend_minutes: float = 5.0
-    sample_s: float = 30.0
     confusion_mode: str = "metric_diff"      # metric_diff | strike_gap
     confusion_min_minutes: float = 60.0
     confusion_diff_pct: float = 20.0
@@ -40,7 +39,7 @@ class SRConfig:
     def from_dict(cls, d: dict | None) -> "SRConfig":
         d = d or {}
         keymap = {"sr_depth": "depth", "lean_threshold": "threshold", "lean_tie_margin": "tie_margin",
-                  "min_hold_seconds": "min_hold_s", "settle_seconds": "settle_s", "sr_sample_seconds": "sample_s"}
+                  "min_hold_seconds": "min_hold_s", "settle_seconds": "settle_s"}
         kw = {}
         for k, v in d.items():
             k2 = keymap.get(k, k)
@@ -175,6 +174,7 @@ class SideState:
     challengers: dict = field(default_factory=dict)
     history: dict = field(default_factory=dict)      # strike -> deque[(ts, pct)] for trends
     snapshot: dict = field(default_factory=dict)
+    shown: tuple | None = None                       # last row given out by changes()
 
 
 class SREngine:
@@ -186,7 +186,6 @@ class SREngine:
         self.confusion_since: int | None = None
         self.confusion_active = False
         self.last_eval = 0
-        self.last_sample = 0
         self.price: float | None = None
         self.atm: float | None = None
         self.baseline_done = False
@@ -436,7 +435,7 @@ class SREngine:
     def confusion_minutes(self, ts: int) -> float:
         return (ts - self.confusion_since) / 60_000 if self.confusion_since is not None else 0.0
 
-    # ------------------------------------------------------------- snapshot / samples / bias
+    # ------------------------------------------------------------- snapshot / changes / bias
     def _snapshot(self, s: SideState, vals, pcts, ts: int, li: dict | None = None) -> None:
         li = li or s.lean_info or {}
         k = s.leader
@@ -455,26 +454,33 @@ class SREngine:
         s.snapshot = {"side": s.side, "strike": k, "leader_metric": s.metric, **level_view, "oi": vals.get(k, (0, 0))[0],
                       "volume": vals.get(k, (0, 0))[1], "pct_oi": pcts.get(k, (0, 0))[0], "pct_vol": pcts.get(k, (0, 0))[1],
                       "leader_pct": lead_pct, "state": info, "level": s.level, "lean": s.lean,
+                      "lean_now": li.get("lean") or s.lean,          # without the settle time after a shift
                       "up_strike": li.get("up_strike"), "up_pct": li.get("up_pct") or 0.0,
                       "down_strike": li.get("down_strike"), "down_pct": li.get("down_pct") or 0.0,
                       "challengers": chall, "settling": ts < s.settle_until,
                       "pending": s.pending[0] if s.pending else None,
                       "distance": (k - self.price) if self.price is not None and k is not None else None}
 
-    def samples(self, ts: int) -> list[dict]:
-        """sr_samples rows, at most every sample_s seconds."""
-        if ts - self.last_sample < self.cfg.sample_s * 1000:
-            return []
-        self.last_sample = ts
+    def changes(self, ts: int) -> list[dict]:
+        """Rows of the events table: one per side whenever the level strike, its state (STRONG / WTT / WTB) or the
+        WTT / WTB strike has changed since the last call. STRONG rows carry the closest strike for information."""
         out = []
         for s in self.sides.values():
-            if s.leader is None:
+            if s.leader is None or not s.snapshot:
                 continue
-            ch = sorted(s.challengers.items(), key=lambda kv: -kv[1])[:3] + [(None, None)] * 3
-            out.append({"trade_date": self.trade_date, "env": self.env, "symbol": self.symbol, "expiry": self.expiry, "side": s.side,
-                        "ts": int(ts), "leader_strike": s.leader, "leader_pct": s.snapshot.get("leader_pct", 100.0),
-                        "c1_strike": ch[0][0], "c1_pct": ch[0][1], "c2_strike": ch[1][0], "c2_pct": ch[1][1],
-                        "c3_strike": ch[2][0], "c3_pct": ch[2][1], "price": self.price})
+            up, dn = ((s.snapshot[f"{d}_strike"], s.snapshot[f"{d}_pct"]) for d in ("up", "down"))
+            state = s.snapshot["lean_now"]
+            if state == "STRONG" and max(up[1], dn[1]) >= self.cfg.threshold:
+                # strikes on both sides are above the threshold and about equal: the engine keeps its old state, but a
+                # level with a challenger is not strong. Name the larger one and stay with it while the tie lasts.
+                was = s.shown[1] if s.shown and s.shown[0] == s.leader else "STRONG"
+                state = was if was != "STRONG" else "WTT" if up[1] >= dn[1] else "WTB"
+            strike, pct = up if state == "WTT" else dn if state == "WTB" else max(up, dn, key=lambda x: x[1])
+            key = (s.leader, state, strike if state != "STRONG" else None)
+            if key != s.shown:
+                s.shown = key
+                out.append({"ts": int(ts), "side": s.side, "strike": s.leader, "state": state, "challenger": strike,
+                            "pct": round(pct, 1) if strike is not None else None})
         return out
 
     def overall_bias(self, ts: int) -> dict:

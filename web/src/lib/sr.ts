@@ -63,38 +63,23 @@ export function useSR(symbol: string, expiry: string, basis: string, enabled = t
   return { data, error: q.error, isLoading: q.isLoading && !live };
 }
 
-/** One row of sr_events (docs/SR_SPEC.md section 3). */
+/** One change of a level: its strike, state and the strike closest to overtaking it (docs/SR_SPEC.md section 3). */
 export interface SREvent {
-  ts: number; side: "S" | "R" | "B"; kind: string; strike: number | null; metric_used: string;
-  oi: number; volume: number; pct_oi: number; pct_vol: number; state_code: string; lean: string;
-  up_strike: number | null; up_pct: number | null; down_strike: number | null; down_pct: number | null;
-  price: number | null; reason: string; flags: number;
+  ts: number; side: "S" | "R"; strike: number; state: "STRONG" | "WTT" | "WTB"; challenger: number | null; pct: number | null;
+  previous_close?: boolean;
 }
-
-export interface SRPathItem { state: string; label: string; score: number; strike: number | null; start: number; end: number; duration_s: number; kind: string }
-
-export interface SRStory {
-  symbol: string; expiry: string; date: string; threshold: number; verdict: string;
-  state_path: Record<"S" | "R", SRPathItem[]>;
+export interface SREvents {
   events: SREvent[];
-  samples: Record<"S" | "R", { ts: number; leader_strike: number; leader_pct: number; c1_strike: number | null; c1_pct: number | null; c2_strike: number | null; c2_pct: number | null; price: number | null }[]>;
-  strike_steps: Record<"S" | "R", [number, number][]>;
-  price: [number, number][];
-  counters: { shifts_up: Record<"S" | "R", number>; shifts_down: Record<"S" | "R", number>; flips: Record<"S" | "R", number>; time_in_state: Record<string, number>; confusion_minutes: number };
+  /** loading of the part that starts at the previous close */
+  history?: { state: "running" | "done" | "error"; error: string | null } | null;
 }
 
-/** Today's S/R story for the drawer (kept in memory by the server since it started). */
-export function useSRStory(symbol: string, expiry: string, open: boolean) {
+/** The day's changes for the drawer (from the previous close until now, or until the replayed moment). */
+export function useSREvents(symbol: string, expiry: string, open: boolean) {
   const rp = useReplay();
   return useQuery({
-    queryKey: ["sr-story", symbol, expiry, rp?.key, rp?.t], enabled: open && !!symbol && !!expiry,
-    refetchInterval: open && !rp ? 15_000 : false, placeholderData: (prev) => (rp ? prev : undefined),
-    queryFn: () => api<SRStory>(rp ? `/api/replay/story?${rp.q()}` : `/api/sr/story?${qs({ symbol, expiry })}`),
+    queryKey: ["sr-events", symbol, expiry, rp?.key, rp?.t], enabled: open && !!symbol && !!expiry,
+    refetchInterval: (q) => (!open ? false : q.state.data?.history?.state === "running" ? 1_000 : rp ? false : 5_000), placeholderData: (prev) => (rp ? prev : undefined),
+    queryFn: () => api<SREvents>(rp ? `/api/replay/events?${rp.q()}` : `/api/sr/events?${qs({ symbol, expiry })}`),
   });
-}
-
-export function fmtDur(s: number): string {
-  if (s < 60) return `${s}s`;
-  const m = Math.floor(s / 60);
-  return m < 60 ? `${m}m` : `${Math.floor(m / 60)}h ${m % 60}m`;
 }

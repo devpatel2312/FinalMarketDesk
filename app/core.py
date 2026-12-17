@@ -7,16 +7,17 @@ import json
 import logging
 import time
 from concurrent.futures import ThreadPoolExecutor, as_completed
+from dataclasses import replace
 from datetime import date, datetime, time as dtime, timedelta
 
 from . import tradingcal
 from .alerts import Alerter
-from .chain import build_chain, change_of, expiries_of, nearest_future, prev_close_of, spot_id
+from .chain import build_chain, change_of, expiries_of, prev_close_of, spot_id
 from .hub import Hub
 from .instruments import InstrumentMaster, from_nubra_rows
 from .livestate import LiveState
 from .models import Event
-from .ratelimit import RateLimiter
+from .ratelimit import RateLimiter, iso_utc
 from .settings import IST, Settings
 from .sr_manager import SRManager
 from .universe import Universe, build_india, plan_shards
@@ -26,9 +27,11 @@ log = logging.getLogger("core")
 DAILY_LOGIN = dtime(8, 15)
 DAILY_UNIVERSE = dtime(8, 30)
 RECENTRE_CHECK_S, RECENTRE_MIN_S = 5, 60    # option strikes follow the price: look every 5 s, move at most once a minute
-GROUPS = ("NSE", "MCX", "NIFTY50", "BANKNIFTY", "ALL")      # what the Home page can load
+GROUPS = ("NSE", "MCX", "NIFTY50", "BANKNIFTY", "ALL")      # lists of the Home page
+ARBITRAGE = "ARBITRAGE"         # price list of the Arbitrage page: every stock and its nearest future
+PRICE_IDLE_S = 20               # prices stream only while a page keeps asking for them
+CHAIN_IDLE_S = 60               # an option chain is dropped this long after the last page using it was left
 CLOSED_REFRESH_S = 1800         # REST snapshot interval while the market is closed (the WebSocket is silent)
-SESSION_SWITCH = dtime(16, 0)    # 00:00-16:00 the NSE group is loaded, 16:00-24:00 the MCX group
 
 
 class LiveCore:
@@ -37,15 +40,21 @@ class LiveCore:
         self.env = s.env
         self.alerter = Alerter(s)
         self.master = InstrumentMaster(s, self._load_master, self._exchanges)
-        self.startup_mode = "auto"                       # auto = every index / commodity | custom = the saved lists
-        self.startup_nse_symbols, self.startup_mcx_symbols = self._read_startup_symbols()
         self.history_limiter = RateLimiter(60, 60)       # Nubra historical API: shared by Compare + order flow
         self.live = LiveState(self.master, int(s.c("depth", "max_levels", default=20)))
         self.sr = SRManager(self)
         self.hub = Hub(self.live, self.chain, sr_payload=self.sr.ws_payload)
         self.universe: Universe | None = None
-        self.loaded_symbols: set[str] = set()
-        self.on_demand_symbols: set[str] = set()
+        self.loaded_symbols: set[str] = set()            # option chains in use (opened by a page)
+        self.loaded_at: dict[str, float] = {}            # symbol -> since when its chain (or a further expiry) streams
+        self.touched: dict[str, float] = {}              # symbol -> last time a page asked for its chain
+        self.price_watch: dict[str, float] = {}          # price list -> watched until
+        self.price_feed = None
+        self.price_items: dict[str, object] = {}         # instruments of the running price feed
+        self._price_rest: dict[str, float] = {}          # instrument -> next REST price when its market is closed
+        self._prev_rest: dict[tuple, float] = {}         # (MCX future, day) -> next try for its previous close
+        self._near_futures: tuple | None = None
+        self._priced: tuple | None = None
         self.future_basis_symbols: set[str] = set()      # chains opened with ATM basis = future
         self.extra_expiries: dict[str, set[str]] = {}    # expiries opened besides the current one
         self._recentre_checked = self._recentred = 0.0
@@ -53,9 +62,6 @@ class LiveCore:
         self._prev_close: dict[str, tuple[float, float | None]] = {}
         self._future_prices: dict[str, tuple[float, dict]] = {}
         self._future_locks: dict[str, asyncio.Lock] = {}
-        self.group_override: str | None = None           # group picked on Home; None = follow the clock
-        self.scheduled_group = "OFF"                     # OFF until the first login
-        self.scheduled_symbols: set[str] = set()         # the active group; what the order-flow chart offers
         self.mcx_session = mcx_session
         self._universe_lock = asyncio.Lock()
         self.session = None
@@ -73,15 +79,15 @@ class LiveCore:
                                   + list(self.s.c("mcx", "commodities", default=[]))))
 
     def _universe_config(self) -> dict:
-        """Restrict market subscriptions to the symbols the user has opened this session."""
+        """Restrict the option chain feed to the symbols a page is using."""
         cfg = dict(self.s.c("india", default={}))
         cfg["indices"] = sorted(self.loaded_symbols & set(cfg.get("indices", [])))
         cfg["nifty50"] = sorted(self.loaded_symbols & set(cfg.get("nifty50", [])))
         cfg["banknifty"] = sorted(self.loaded_symbols & set(cfg.get("banknifty", [])))
         cfg["commodities"] = sorted(self.loaded_symbols & set(self.s.c("mcx", "commodities", default=[])))
         # Futures are fetched on click (fetch_prices), not streamed. Only the nearest one is subscribed, and only
-        # where it is the price itself: MCX, ATM basis = future, and scheduled stocks (Arbitrage page).
-        stream = set(cfg["commodities"]) | (self.future_basis_symbols & self.loaded_symbols) | (self.startup_nse_symbols & self.loaded_symbols & set(self.stocks()) if self.startup_mode == "custom" else set())
+        # where it is the price itself: MCX and ATM basis = future.
+        stream = set(cfg["commodities"]) | (self.future_basis_symbols & self.loaded_symbols)
         cfg["futures_by_symbol"] = {u: 1 for u in stream}
         cfg["option_strikes"] = int(self.s.c("chain", "strikes", default=10))
         cfg["current_expiry_only"] = bool(self.s.c("chain", "current_expiry_only", default=True))
@@ -89,133 +95,172 @@ class LiveCore:
         cfg["mcx_option_expiries"] = self.s.c("mcx", "option_expiries", default=2)
         return cfg
 
-    @property
-    def startup_symbols_path(self):
-        return self.s.data_dir / "startup_symbols.json"
-
-    def _read_startup_symbols(self) -> tuple[set[str], set[str]]:
-        path = self.s.data_dir / "startup_symbols.json"
-        if not path.exists():
-            return self._auto_symbols()
-        try:
-            data = json.loads(path.read_text("utf-8"))
-            allowed_nse = set(self.s.c("india", "indices", default=[])) | set(self.stocks())
-            allowed_mcx = set(self.s.c("mcx", "commodities", default=[]))
-            # Migrate the first version of the startup preference file.
-            if "symbols" in data:
-                old = {str(v).upper() for v in data.get("symbols", [])}
-                return old & allowed_nse, (old & allowed_mcx) or allowed_mcx
-            nse = {str(v).upper() for v in data.get("nse_symbols", [])}
-            mcx = {str(v).upper() for v in data.get("mcx_symbols", [])}
-            self.startup_mode = "custom" if data.get("mode") == "custom" else "auto"
-            return nse & allowed_nse, mcx & allowed_mcx
-        except (OSError, ValueError, TypeError, AttributeError):
-            log.warning("Could not read session instrument preferences; using the defaults")
-            return self._auto_symbols()
-
-    def _auto_symbols(self) -> tuple[set[str], set[str]]:
-        return set(self.s.c("india", "indices", default=[])), set(self.s.c("mcx", "commodities", default=[]))
-
-    def session_symbols(self) -> list[str]:
-        """Symbols of the active session group, in config order (indices, stocks, commodities)."""
-        return [x for x in self.chain_symbols() if x in self.scheduled_symbols]
-
-    def group_symbols(self, group: str) -> set[str]:
-        """Instruments of a Home page group. NSE and MCX follow the session schedule (Automatic or Custom)."""
-        if group in ("NSE", "MCX"):
-            k = 0 if group == "NSE" else 1
-            own = (self.startup_nse_symbols, self.startup_mcx_symbols)[k] if self.startup_mode == "custom" else None
-            return set(own or self._auto_symbols()[k])
-        if group in ("NIFTY50", "BANKNIFTY"):
-            return set(self.s.c("india", group.lower(), default=[]))
-        return set(self.chain_symbols())
-
-    def set_group(self, group: str) -> None:
-        """Load another group until the next clock switch; picking the clock's own group follows the clock again."""
-        if group not in GROUPS:
-            raise ValueError(f"group must be one of {', '.join(GROUPS)}")
-        new = None if group == self._scheduled_symbols(datetime.now(IST))[0] else group
-        if new != self.group_override:
-            self.group_override = new
-            self._clear_opened()                         # the jobs loop subscribes the new group within a second
-
-    def _clear_opened(self) -> None:
-        self.on_demand_symbols.clear()
-        self.future_basis_symbols.clear()
-        self.extra_expiries.clear()
-
-    def startup_options(self) -> dict:
-        return {"indices": list(self.s.c("india", "indices", default=[])), "stocks": self.stocks(),
-                "commodities": list(self.s.c("mcx", "commodities", default=[])),
-                "nse_selected": sorted(self.startup_nse_symbols), "mcx_selected": sorted(self.startup_mcx_symbols),
-                "mode": self.startup_mode, "switch_at": SESSION_SWITCH.strftime("%H:%M"),
-                "group": self.group_override or self.scheduled_group,
-                "active_session": self.scheduled_group, "session_symbols": self.session_symbols(), "loaded": sorted(self.loaded_symbols)}
-
-    def save_startup_symbols(self, nse_symbols, mcx_symbols, mode: str = "custom") -> dict:
-        if mode not in ("auto", "custom"):
-            raise ValueError("mode must be auto or custom")
-        if any(not isinstance(values, list) or any(not isinstance(x, str) for x in values)
-               for values in (nse_symbols, mcx_symbols)):
-            raise ValueError("nse_symbols and mcx_symbols must be lists of instrument names")
-        allowed_nse = set(self.s.c("india", "indices", default=[])) | set(self.stocks())
-        allowed_mcx = set(self.s.c("mcx", "commodities", default=[]))
-        nse = {x.strip().upper() for x in nse_symbols}
-        mcx = {x.strip().upper() for x in mcx_symbols}
-        unknown = sorted((nse - allowed_nse) | (mcx - allowed_mcx))
-        if unknown:
-            raise ValueError(f"unknown instruments: {', '.join(unknown)}")
-        path = self.startup_symbols_path
-        temp = path.with_suffix(".tmp")
-        saved = {"mode": mode, "nse_symbols": sorted(nse), "mcx_symbols": sorted(mcx)}
-        temp.write_text(json.dumps(saved, indent=2) + "\n", encoding="utf-8")
-        temp.replace(path)
-        self.startup_mode, self.startup_nse_symbols, self.startup_mcx_symbols = mode, nse, mcx
-        return saved
-
-    def _scheduled_symbols(self, now: datetime) -> tuple[str, set[str]]:
-        """By the clock (IST), every day: the NSE group from midnight to 16:00, the MCX group after that."""
-        nse, mcx = self._auto_symbols() if self.startup_mode == "auto" else (self.startup_nse_symbols, self.startup_mcx_symbols)
-        return ("NSE", set(nse)) if now.time() < SESSION_SWITCH else ("MCX", set(mcx))
-
-    async def _sync_scheduled_symbols(self, now: datetime) -> None:
-        async with self._universe_lock:
-            group, scheduled = self._scheduled_symbols(now)
-            if group != self.scheduled_group:
-                self.scheduled_group = group
-                self.group_override = None
-                self._clear_opened()
-            if self.group_override:
-                scheduled = self.group_symbols(self.group_override)
-            self.scheduled_symbols = scheduled
-            target = scheduled | self.on_demand_symbols
-            if target != self.loaded_symbols:
-                self.loaded_symbols = target
-                await self.rebuild_universe(f"{self.group_override or group} group")
-
     async def load_symbol(self, symbol: str, expiry: str | None = None) -> bool:
         """Subscribe one configured underlying (and an expiry other than the current one) when its chain is opened."""
         sym = symbol.upper().strip()
         if sym not in self.chain_symbols() or not self.nubra_ready:
             return False
+        self.touched[sym] = time.time()
         async with self._universe_lock:
             if sym not in self.loaded_symbols:
                 self.loaded_symbols.add(sym)
-                self.on_demand_symbols.add(sym)
+                self.loaded_at[sym] = time.time()
                 await self.rebuild_universe(f"open {sym}")
             u = self.universe
             if expiry and u and expiry in u.listed_expiries.get(sym, []) and expiry not in u.active_expiries.get(sym, []):
                 self.extra_expiries.setdefault(sym, set()).add(expiry)
+                self.loaded_at[sym] = time.time()
                 await self.rebuild_universe(f"open {sym} {expiry}")
         return True
+
+    async def _drop_idle_chains(self) -> None:
+        """Unsubscribe option chains no page uses any more."""
+        t = time.time()
+        shown = {k.split("|")[0] for c in self.hub.clients for ch in ("chain", "sr") for k in c.subs[ch]}
+        idle = {u for u in self.loaded_symbols if u not in shown and t - self.touched.get(u, 0) > CHAIN_IDLE_S}
+        if idle:
+            async with self._universe_lock:
+                self.loaded_symbols -= idle
+                self.future_basis_symbols -= idle
+                for u in idle:
+                    self.touched.pop(u, None)
+                    self.extra_expiries.pop(u, None)
+                await self.rebuild_universe(f"left {', '.join(sorted(idle))}")
+
+    # ------------------------------------------------------------ prices only (Home, Arbitrage)
+    def group_symbols(self, group: str) -> list[str]:
+        """Instruments of a price list, in config order."""
+        if group == "NSE":
+            return list(self.s.c("india", "indices", default=[]))
+        if group == "MCX":
+            return list(self.s.c("mcx", "commodities", default=[]))
+        if group in ("NIFTY50", "BANKNIFTY"):
+            return sorted(self.s.c("india", group.lower(), default=[]))
+        return self.stocks() if group == ARBITRAGE else self.chain_symbols()
+
+    def watch_prices(self, group: str) -> None:
+        """A page shows this list: stream its prices until PRICE_IDLE_S after the last call."""
+        self.price_watch[group] = time.time() + PRICE_IDLE_S
+
+    def near_future(self, symbol: str):
+        """Nearest future of a symbol (the NSE one when it is listed twice); the contract list is walked once a day."""
+        today = datetime.now(IST).date()
+        if self._near_futures is None or self._near_futures[0] is not self.master.items or self._near_futures[1] != today:
+            best: dict = {}
+            for i in self.master.items.values():
+                if i.kind == "future" and i.expiry and i.expiry >= today:
+                    k = (i.exchange not in ("NSE", "MCX"), i.expiry)
+                    if i.underlying not in best or k < best[i.underlying][0]:
+                        best[i.underlying] = (k, i)
+            self._near_futures = (self.master.items, today, {u: v[1] for u, v in best.items()})
+        return self._near_futures[2].get(symbol)
+
+    def price_instrument(self, symbol: str):
+        sid = spot_id(self.master, symbol)
+        return self.master.get(sid) if sid else self.near_future(symbol)
+
+    async def _price_loop(self) -> None:
+        while True:
+            await asyncio.sleep(0.5)
+            if not self.nubra_ready:
+                continue
+            try:
+                await self._sync_prices()
+                await self._rest_prices()
+            except Exception as e:
+                log.exception("price loop error")
+                self.errors["prices"] = f"{type(e).__name__}: {e}"[:300]
+                await asyncio.sleep(5)
+
+    async def _sync_prices(self) -> None:
+        t = time.time()
+        groups = [g for g, until in list(self.price_watch.items()) if until > t or self.price_watch.pop(g, None) is None]
+        want: dict = {}
+        for g in groups:
+            for u in self.group_symbols(g):
+                for i in (self.price_instrument(u), self.near_future(u) if g == ARBITRAGE else None):
+                    if i is not None:
+                        want[i.instrument_id] = i
+        if want.keys() == self.price_items.keys():
+            return
+        self.price_items = want
+        if not want:
+            if self.price_feed is not None:
+                await self.price_feed.stop()
+                self.price_feed = None
+            log.info("prices: no page shows them, feed stopped")
+            return
+        from .feeds.nubra import NubraFeed
+        if self.price_feed is None:
+            self.price_feed = NubraFeed(self.session, self.env, self.on_event, self.alerter, market_open=lambda: any(
+                self.market_open_for_symbol(i.underlying) for i in self.price_items.values()))
+        # copies: the depth level of the option chain feed's instruments must not change
+        u = Universe([replace(i, depth_levels=5 if i.kind == "future" else 0) for i in want.values()], {})
+        try:
+            await self.price_feed.apply(u, plan_shards(u))
+        except Exception:
+            self.price_items = {}                        # try again
+            raise
+        self.errors.pop("prices", None)
+        log.info("prices: %d instruments for %s", len(want), ", ".join(groups))
+
+    async def _rest_prices(self) -> None:
+        """Closed markets are silent: ask once per CLOSED_REFRESH_S. MCX futures also need their previous close."""
+        t, now = time.time(), datetime.now(IST)
+        due = [i for i in self.price_items.values() if self._price_rest.get(i.instrument_id, 0) <= t
+               and not self.market_open_for_symbol(i.underlying, now)]
+        if due:
+            part = due[:6]
+            got = await self.fetch_prices("list:" + part[0].instrument_id, part, 0)
+            for i in part:
+                g = got.get(i.instrument_id)
+                self._price_rest[i.instrument_id] = t + (CLOSED_REFRESH_S if g else 120)
+                if g:
+                    ts = g.pop("ts")
+                    self.on_event(Event(i.instrument_id, self.env, "nubra", ts, ts, "snapshot", {k: v for k, v in g.items() if v}))
+        mcx = set(self.s.c("mcx", "commodities", default=[]))
+        futures = [i for i in self.price_items.values() if i.exchange == "MCX"] + [self.near_future(u) for u in self.loaded_symbols & mcx]
+        for i in futures:
+            if i is None or (self.live.snapshot(i.instrument_id) or {}).get("prev_close"):
+                continue
+            day = now.date() if tradingcal.is_trading_day(now.date()) and now.time() >= dtime.fromisoformat(self.mcx_session[0]) \
+                else tradingcal.prev_trading_day(now.date())
+            if self._prev_rest.get((i.instrument_id, day), 0) > t:
+                continue
+            self._prev_rest[(i.instrument_id, day)] = t + 600
+            pc = await self._daily_close_before(i, day)
+            if pc:
+                ms = int(t * 1000)
+                self.on_event(Event(i.instrument_id, self.env, "nubra", ms, ms, "snapshot", {"prev_close": pc}))
+
+    async def _daily_close_before(self, i, day: date) -> float | None:
+        """Last daily close before `day` from Nubra's history."""
+        from nubra_python_sdk.marketdata.market_data import MarketData
+        from .feeds.nubra import PRICE_DIVISOR
+        end = int(datetime.combine(day, dtime(0), IST).timestamp() * 1000)
+        req = {"exchange": i.exchange, "type": "FUT", "values": [i.symbol], "fields": ["close"], "startDate": iso_utc(end - 10 * 86_400_000),
+               "endDate": iso_utc(end), "interval": "1d", "intraDay": False, "realTime": False}
+        try:
+            await self.history_limiter.acquire()
+            res = await asyncio.to_thread(self.session.call, MarketData(self.session.sdk).historical_data, req)
+            pts = [(p.timestamp, p.value) for r in res.result or [] for d in r.values or [] for s in d.values() for p in s.close or [] if p.value]
+            pts = [x for x in pts if x[0] // 1_000_000 < end]
+            return max(pts)[1] / PRICE_DIVISOR if pts else None
+        except Exception as e:
+            log.info("previous close of %s: %s", i.symbol, str(e)[:120])
+            return None
 
     def underlying_prices(self) -> dict[str, float]:
         """Underlying -> live price (or previous close): the index / stock, else the nearest future (MCX)."""
         out: dict[str, float] = {}
         today = datetime.now(IST).date()
-        items = [i for i in self.master.items.values() if i.kind in ("index", "stock")
-                 or (i.kind == "future" and i.expiry and i.expiry >= today)]
-        items.sort(key=lambda i: (i.kind == "future", i.expiry or date.min, i.exchange != "NSE"))
+        key = (id(self.master.items), len(self.master.items), today)
+        if self._priced is None or self._priced[0] != key:
+            items = [i for i in self.master.items.values() if i.kind in ("index", "stock")
+                     or (i.kind == "future" and i.expiry and i.expiry >= today)]
+            items.sort(key=lambda i: (i.kind == "future", i.expiry or date.min, i.exchange != "NSE"))
+            self._priced = (key, items)
+        items = self._priced[1]
         for closing in (False, True):
             for i in items:
                 px = i.prev_close if closing else (self.live.snapshot(i.instrument_id) or {}).get("ltp")
@@ -226,9 +271,9 @@ class LiveCore:
     def day_change(self, symbol: str, price: float | None) -> tuple[float | None, float | None]:
         """Change of `price` since the previous close of the symbol (index / stock, or the nearest MCX future)."""
         hit = self._prev_close.get(symbol)
-        if hit is None or time.time() - hit[0] > 30:              # finding the future walks the whole contract list
+        if hit is None or time.time() - hit[0] > 10:
             sid = spot_id(self.master, symbol)
-            inst = self.master.get(sid) if sid else nearest_future(self.master, symbol, datetime.now(IST).date())
+            inst = self.master.get(sid) if sid else self.near_future(symbol)
             hit = self._prev_close[symbol] = (time.time(), prev_close_of(inst, self.live.snapshot(inst.instrument_id) if inst else None))
         return change_of(price, hit[1])
 
@@ -391,16 +436,18 @@ class LiveCore:
         self.hub.start()
         self._tasks += [asyncio.create_task(self._boot(), name="nubra-boot"),
                         asyncio.create_task(self._jobs(), name="jobs"),
+                        asyncio.create_task(self._price_loop(), name="prices"),
                         asyncio.create_task(self._closed_market_loop(), name="rest-snapshot")]
 
     async def stop(self) -> None:
         for t in self._tasks:
             t.cancel()
-        if self.feed is not None:
-            await self.feed.stop()
+        for f in (self.feed, self.price_feed):
+            if f is not None:
+                await f.stop()
 
     async def _boot(self) -> None:
-        """Log in, load the instrument master and start the feed - retrying with backoff, without blocking
+        """Log in, load the instrument master (nothing is subscribed until a page needs it) - retrying with backoff, without blocking
         the web server (Nubra's API can be slow)."""
         delay = 60
         while True:
@@ -408,10 +455,6 @@ class LiveCore:
                 await asyncio.wait_for(asyncio.to_thread(self.session.login, "startup"), timeout=180)
                 self.errors.pop("login", None)
                 await asyncio.wait_for(asyncio.to_thread(self.master.load), timeout=300)
-                self.scheduled_group, self.loaded_symbols = self._scheduled_symbols(datetime.now(IST))
-                self.scheduled_symbols = set(self.loaded_symbols)
-                self.on_demand_symbols.clear()
-                await self.rebuild_universe("startup")
                 self.nubra_ready = True
                 log.info("Nubra ready")
                 return
@@ -430,6 +473,11 @@ class LiveCore:
         log.info("universe (%s): %d instruments, %d depth subscriptions", reason,
                  len(self.universe.instruments), self.universe.depth_count)
         if self.session is None or self.session.sdk is None:
+            return
+        if not self.universe.instruments:                  # no chain is open
+            if self.feed is not None:
+                await self.feed.stop()
+                self.feed = None
             return
         from .feeds.nubra import NubraFeed
         if self.feed is None:
@@ -513,7 +561,7 @@ class LiveCore:
         last = 0.0
         while True:
             ready = self.nubra_ready and self.session is not None and self.session.sdk is not None
-            # per symbol: in the evening MCX streams while the NSE names of a group need the snapshot
+            # per symbol: in the evening MCX streams while NSE names need the snapshot
             now = datetime.now(IST)
             closed = {u for u in self.loaded_symbols if not self.market_open_for_symbol(u, now)} if ready else set()
             if closed and (last == 0.0 or self._rest_due or time.time() - last >= CLOSED_REFRESH_S):
@@ -528,7 +576,7 @@ class LiveCore:
                 except Exception as e:
                     log.warning("REST snapshot failed: %s", e)
                     last = time.time() - CLOSED_REFRESH_S + 60
-            await asyncio.sleep(5)
+            await asyncio.sleep(1)
 
     # ------------------------------------------------------------ every second: S/R + daily jobs
     async def _jobs(self) -> None:
@@ -543,7 +591,7 @@ class LiveCore:
             now = datetime.now(IST)
             try:
                 if self.nubra_ready:
-                    await self._sync_scheduled_symbols(now)
+                    await self._drop_idle_chains()
                     await self._recentre()
                 self.sr.tick()
                 trading = tradingcal.is_trading_day(now.date())
@@ -565,13 +613,14 @@ class LiveCore:
 
     # ------------------------------------------------------------ status
     def status(self) -> dict:
-        feeds = {"nubra": self.feed.refresh_status()} if self.feed is not None and hasattr(self.feed, "refresh_status") else {}
+        feeds = {name: f.refresh_status() if hasattr(f, "refresh_status") else dict(f.status)
+                 for name, f in (("prices", self.price_feed), ("option chain", self.feed)) if f is not None}
         for k, v in self.errors.items():
             feeds.setdefault(k, {"state": "error"})["error"] = v
         if self.master.incomplete:
             feeds.setdefault("instruments", {"state": "error"})["error"] = self.master.note
         u = self.universe
-        return {"env": self.env, "started_at": self.started_at,
+        return {"env": self.env, "started_at": self.started_at, "ready": self.nubra_ready,
                 "login": self.session.status() if self.session else {"logged_in": False},
                 "feeds": feeds, "market_open": self.india_open(),
                 "universe": {"instruments": len(u.instruments) if u else 0, "depth_subscriptions": u.depth_count if u else 0,

@@ -1,7 +1,7 @@
 """Runs one SREngine per (symbol, active expiry, basis) on the live chain (docs/SR_SPEC.md).
 
-Every second: read OI / volume of the chain from LiveState, evaluate, keep the day's events and samples
-in memory (for the history drawer) and raise alerts. Nothing is stored: after a restart the first live
+Every second: read OI / volume of the chain from LiveState, evaluate, keep the day's changes
+in memory (for the events drawer) and raise alerts. Nothing is stored: after a restart the first live
 update becomes the baseline (flag `first_live`).
 """
 from __future__ import annotations
@@ -15,11 +15,9 @@ from .chain import nearest_future, options_of, spot_id
 from .settings import IST
 from .sr_engine import SRConfig, SREngine
 from .sr_states import ALERT_STATES, STATES
-from .sr_story import build_story, hhmm
 
 log = logging.getLogger("sr")
 MAX_EVENTS = 5000          # per engine and day
-MAX_SAMPLES = 2000
 
 
 class SRManager:
@@ -32,7 +30,6 @@ class SRManager:
                                                              "resistance_shift_up", "resistance_shift_down", "confusion"]))
         self.engines: dict[str, SREngine] = {}
         self.events: dict[str, deque] = {}
-        self.samples: dict[str, deque] = {}
         self.alerts: dict[str, deque] = {}
         self._opts: dict[str, list] = {}
         self._opts_master = None
@@ -101,7 +98,6 @@ class SRManager:
             self._day = today
             self.engines.clear()
             self.events.clear()
-            self.samples.clear()
         for symbol, expiry, basis in self.tracked():
             e = self.engine(symbol, expiry, basis)
             price = self._price(symbol, basis) if e is not None else None
@@ -112,8 +108,7 @@ class SRManager:
                 continue
             k = self.key(symbol, expiry, basis)
             events = e.evaluate(calls, puts, price, now, today)
-            self.events.setdefault(k, deque(maxlen=MAX_EVENTS)).extend(events)
-            self.samples.setdefault(k, deque(maxlen=MAX_SAMPLES)).extend(e.samples(now))
+            self.events.setdefault(k, deque(maxlen=MAX_EVENTS)).extend(e.changes(now))
             self._alerts(e, events)
 
     def _alerts(self, e: SREngine, events: list[dict]) -> None:
@@ -129,7 +124,7 @@ class SRManager:
             label = {"CONFUSION_START": "Confusion started", "CONFUSION_END": "Confusion ended"}.get(
                 ev["kind"]) or STATES[ev["state_code"]][1]
             text = f"{e.symbol} {e.expiry}: {label}" + (f" at {ev['strike']:,.0f}" if ev.get("strike") else "") \
-                + (f" (level {ev['level']})" if ev.get("level", 0) > 1 else "") + f" - {hhmm(ev['ts'])}"
+                + (f" (level {ev['level']})" if ev.get("level", 0) > 1 else "") + f" - {datetime.fromtimestamp(ev['ts'] / 1000, IST):%H:%M}"
             k = self.key(e.symbol, e.expiry, e.basis)
             self.alerts.setdefault(k, deque(maxlen=20)).append({"ts": ev["ts"], "kind": kind, "text": text})
             self.core.alerter.alert(f"sr:{k}:{kind}:{ev.get('level')}", text, level="info")
@@ -157,11 +152,7 @@ class SRManager:
         cur["alerts"] = list(self.alerts.get(key, []))
         return (e.signature(), len(cur["alerts"])), cur
 
-    def story(self, symbol: str, expiry: str) -> dict:
-        """Today's S/R history (kept in memory since the app started)."""
+    def day_events(self, symbol: str, expiry: str) -> dict:
+        """Today's changes of the levels, oldest first (kept in memory since the app started)."""
         k = self.key(symbol, expiry, self.default_basis)
-        e = self.engines.get(k)
-        story = build_story(list(self.events.get(k, [])), list(self.samples.get(k, [])), int(time.time() * 1000),
-                            e._step if e else None)
-        story.update(symbol=symbol, expiry=expiry, date=self._day, threshold=self.cfg.threshold)
-        return story
+        return {"symbol": symbol, "expiry": expiry, "date": self._day, "events": list(self.events.get(k, []))}

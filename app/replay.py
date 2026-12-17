@@ -35,7 +35,7 @@ from .orderflow.pricing.core import _d1, _npdf, black76_delta, black76_vega
 from .ratelimit import iso_utc
 from .settings import IST
 from .sr_engine import SREngine
-from .sr_story import build_story
+from .sr_history import BEFORE_CLOSE_MS, FIELDS as SR_FIELDS, PER_REQUEST, _last
 
 log = logging.getLogger("replay")
 VERSION = 1
@@ -73,6 +73,8 @@ class DaySet:
     prev_close: float | None
     opts: list[Opt]
     lot: int = 1
+    # previous session's close: {"ts", "price", "legs": [(strike, is call, OI, volume)]}; loaded with the events drawer
+    before: dict | None = None
     derived: dict = field(default_factory=dict)      # rebuilt after loading, not saved
 
     def sec(self, t: int) -> int:
@@ -87,6 +89,8 @@ class ReplayService:
         self.state: dict[tuple, dict] = {}
         self.asked: dict[tuple, float] = {}              # when a page last asked for this key
         self.dir = core.s.data_dir / "replay"
+        self.lists: OrderedDict[tuple, dict] = OrderedDict()     # (exchange, day) -> asset -> contract rows
+        self.lists_lock = asyncio.Lock()
 
     # ---------------------------------------------------------------------------------- loading
     def _rt(self, u: str):
@@ -117,10 +121,12 @@ class ReplayService:
     def load(self, key: tuple, refresh: bool = False) -> dict:
         self.asked[key] = time.time()
         ds = self.sets.get(key)
-        if key not in self.jobs and ds is not None and not (refresh and not ds.complete):
+        # by state, not by job: a finished job stays listed for a moment
+        loading = (self.state.get(key) or {}).get("state") == "running"
+        if not loading and ds is not None and not (refresh and not ds.complete):
             self.sets.move_to_end(key)
             return {"state": "done", **self.info(ds, key)}
-        if key not in self.jobs:
+        if not loading:
             for k, t in list(self.jobs.items()):         # nobody waits for it any more: stop asking Nubra
                 if time.time() - self.asked.get(k, 0) > 5:
                     t.cancel()
@@ -206,19 +212,46 @@ class ReplayService:
             url = f"{sdk.API_BASE_URL}/refdata/refdata/{day.isoformat()}" + ("" if info.exchange == "NSE" else f"?exchange={info.exchange}")
             r = src._session.call(requests.get, url, headers=headers, timeout=120)
             data = r.json().get("refdata") if r.status_code == 200 else None
-            rows = [x for x in data or [] if str(x.get("asset") or "").upper() == u and str(x.get("exchange") or "NSE").upper() == info.exchange]
+            by: dict[str, list] = {}
+            for x in data or []:
+                if x.get("derivative_type") in ("OPT", "FUT") and str(x.get("exchange") or "NSE").upper() == info.exchange:
+                    by.setdefault(str(x.get("asset") or "").upper(), []).append(x)
+            return by
+
+        def parsed(rows):
             closes = {k: v for k, v in self.of.s.pricing.expiry_close.items() if k in ("NSE", "BSE", "MCX")}
             opts = list(nb.instruments([x for x in rows if x.get("derivative_type") == "OPT"], closes).values())
             futs = sorted((nb.ymd(x["expiry"]), x["stock_name"], int(x["ref_id"])) for x in rows
                           if x.get("derivative_type") == "FUT" and x.get("expiry"))
             return opts, futs
         try:
-            opts, futs = await asyncio.to_thread(fetch)
+            k = (info.exchange, day)
+            async with self.lists_lock:                      # one download serves every instrument of that day
+                if not self.lists.get(k):
+                    self.lists[k] = await asyncio.to_thread(fetch)
+                    while len(self.lists) > 2:
+                        self.lists.popitem(last=False)
+            opts, futs = parsed(self.lists[k].get(u, []))
             if opts:
                 return opts, futs or live[1]
         except Exception as e:
             log.warning("contract list of %s failed: %s", day, str(e)[:160])
         return live
+
+    def calendar(self, symbol: str) -> dict:
+        """Days the historical view can open."""
+        rt = self._rt(symbol.upper())
+        last = rt.source.last_session_date(rt.source.store.info(symbol.upper()).exchange)
+        first = last - timedelta(days=MONTH_LIMIT_DAYS)
+        days = (first + timedelta(days=k) for k in range((last - first).days + 1))
+        return {"first": first.isoformat(), "last": last.isoformat(), "days": [d.isoformat() for d in days if tradingcal.is_trading_day(d)]}
+
+    async def expiries(self, symbol: str, day: str) -> list[str]:
+        """Expiries that were listed on a day, nearest first."""
+        u, d, _, _ = self.key(symbol, day, "current", "10")
+        rt, d = self._rt(u), date.fromisoformat(d)
+        opts, _ = await self._contracts(rt, u, rt.source.store.info(u), d)
+        return [e.isoformat() for e in sorted({i.expiry for i in opts if i.expiry >= d})]
 
     async def _fetch(self, key: tuple) -> DaySet:
         u, day_s, choice, n_s = key
@@ -327,16 +360,27 @@ class ReplayService:
         ds.derived["day_cum"] = np.cumsum(np.concatenate(cols, axis=1)[:, order], axis=1)
         moved = ds.idx_t[1:][np.diff(ds.idx_p) != 0]
         ds.derived["ticks"] = np.unique(np.concatenate([t, moved, [ds.start, ds.end]]))
-        self._levels(ds)
+        ds.derived["sr"], ds.derived["sr_events"] = self._levels(ds, None)
+        if ds.before:
+            ds.derived["sr_events"] = self._levels(ds, ds.before)[1]
 
-    def _levels(self, ds: DaySet) -> None:
-        """Runs the live S/R engine over the session (same strike window around the price as the live feed)."""
+    def _levels(self, ds: DaySet, before: dict | None) -> tuple[list, list]:
+        """Runs the live S/R engine over the session (same strike window around the price as the live feed).
+        (levels every SR_STEP_S, changes); `before` starts it at the previous session's close."""
         e = SREngine(ds.symbol, ds.expiry.isoformat(), "spot", "REPLAY", self.core.sr.cfg)
         ks = sorted({o.inst.strike for o in ds.opts})
         e.set_step(ks)
         arr = np.array(ks)
         legs = [(o.inst.strike, o.inst.opt is OptType.CE, np.nan_to_num(o.grid["oi"]), np.nan_to_num(o.grid["volume"])) for o in ds.opts]
-        snaps, events, samples, today = [], [], [], ds.day.isoformat()
+        snaps, events, today = [], [], ds.day.isoformat()
+        if before:
+            near = self._near(np.array(sorted({k for k, *_ in before["legs"]})), before["price"], ds.n)
+            calls, puts = {}, {}
+            for k, ce, oi, vol in before["legs"]:
+                if near[0] <= k <= near[1]:
+                    (calls if ce else puts)[k] = (oi, vol)
+            e.evaluate(calls, puts, before["price"], before["ts"], "")
+            events += [{**r, "previous_close": True} for r in e.changes(before["ts"])]
         price = _at(ds.idx_t, ds.idx_p, np.arange(ds.start, ds.end + 1000, 1000))
         for s in range(0, price.size, SR_STEP_S):
             p = price[s]
@@ -347,12 +391,12 @@ class ReplayService:
                     if near[0] <= k <= near[1]:
                         (calls if ce else puts)[k] = (float(oi[s]), float(vol[s]))
                 ts = ds.start + s * 1000
-                events += e.evaluate(calls, puts, float(p), ts, today)
-                samples += e.samples(ts)
+                e.evaluate(calls, puts, float(p), ts, today)
+                events += e.changes(ts)
                 snaps.append({**e.current(ts), "alerts": []})
             else:
                 snaps.append(None)
-        ds.derived.update(sr=snaps, sr_events=events, sr_samples=samples, sr_step=e._step)
+        return snaps, events
 
     @staticmethod
     def _near(ks: np.ndarray, p: float, n: int | None) -> tuple[float, float]:
@@ -431,11 +475,46 @@ class ReplayService:
         return {"points": [[ds.start + int(k) * 1000, num(o.grid["ltp"][k])] for k in s],
                 "bid": num(o.grid["bid"][s[-1]]), "ask": num(o.grid["ask"][s[-1]])}
 
-    def story(self, ds: DaySet, t: int) -> dict:
-        d = ds.derived
-        out = build_story([e for e in d["sr_events"] if e["ts"] <= t], [x for x in d["sr_samples"] if x["ts"] <= t], t, d["sr_step"])
-        out.update(symbol=ds.symbol, expiry=ds.expiry.isoformat(), date=ds.day.isoformat(), threshold=self.core.sr.cfg.threshold)
-        return out
+    async def _load_before(self, key: tuple, ds: DaySet) -> None:
+        """Closing OI and volume of the session before (a few 1-minute requests), kept with the saved day."""
+        st = ds.derived["before"]
+        try:
+            if not ds.context:
+                raise RuntimeError("Nubra has no prices before this session")
+            rt, price = self._rt(ds.symbol), float(ds.context[-1].close)
+            close = dtime.fromisoformat(self.of.s.sessions.get(ds.exchange, ("09:15", "15:30"))[1])
+            end = int(datetime.combine(tradingcal.prev_trading_day(ds.day), close, IST).timestamp() * 1000)
+            options, _ = await self._contracts(rt, ds.symbol, rt.source.store.info(ds.symbol), ds.day)
+            options = [i for i in options if i.expiry == ds.expiry] or [o.inst for o in ds.opts]
+            lo, hi = self._near(np.array(sorted({i.strike for i in options})), price, ds.n)
+            want = sorted((i for i in options if lo <= i.strike <= hi), key=lambda i: abs(i.strike - price))[:MAX_OPTIONS]
+            legs = []
+            async for part, got in rt.backfill._options(ds.exchange, want, end - BEFORE_CLOSE_MS, end, SR_FIELDS, "1m", PER_REQUEST):
+                for i in part:
+                    ser = got.get(i.symbol) or {}
+                    if ser:
+                        oi, vol = (_last(ser.get(f), end, 0) for f in SR_FIELDS)
+                        legs.append((i.strike, i.opt is OptType.CE, oi, vol))
+            if not legs:
+                raise RuntimeError("Nubra has no option history for the session before")
+            ds.before = {"ts": end, "price": price, "legs": legs}
+            ds.derived["sr_events"] = (await asyncio.to_thread(self._levels, ds, ds.before))[1]
+            st.update(state="done", error=None)
+            if ds.complete:
+                await asyncio.to_thread(self._write, key, ds)
+        except Exception as e:
+            log.warning("replay %s: previous close: %s", key, e)
+            st.update(state="error", error=str(e)[:160], retry=time.time() + 60)
+
+    def events(self, key: tuple, ds: DaySet, t: int) -> dict:
+        """Changes of the levels from the previous session's close up to t; that close is loaded on the first call."""
+        st = ds.derived.setdefault("before", {"state": "done" if ds.before else "new", "error": None})
+        if st["state"] == "new" or (st["state"] == "error" and time.time() >= st["retry"]):
+            st.update(state="running", error=None)
+            ds.derived["before_task"] = asyncio.create_task(self._load_before(key, ds), name=f"replay-before-{ds.symbol}")
+        return {"history": {"state": st["state"], "error": st["error"]},
+                "symbol": ds.symbol, "expiry": ds.expiry.isoformat(), "date": ds.day.isoformat(),
+                "events": [e for e in ds.derived["sr_events"] if e["ts"] <= t]}
 
     async def futures(self, ds: DaySet, t: int) -> dict:
         """Asked for on click: one request for the day's futures prices, then local."""
@@ -516,6 +595,14 @@ def make_router(svc: ReplayService) -> APIRouter:
         ds = svc.get(key)
         return ds, min(max(t - t % 1000, ds.start), ds.end)
 
+    @r.get("/calendar")
+    async def calendar(symbol: str = S):
+        return svc.calendar(symbol)
+
+    @r.get("/expiries")
+    async def expiries(symbol: str = S, day: str = Query(..., alias="date")):
+        return await svc.expiries(symbol, day)
+
     @r.get("/load")
     async def load(symbol: str = S, day: str | None = D, expiry: str = E, strikes: str = N, refresh: bool = False):
         key = svc.key(symbol, day, expiry, strikes)
@@ -526,10 +613,11 @@ def make_router(svc: ReplayService) -> APIRouter:
         ds, t = at(svc.key(symbol, day, expiry, strikes), t)
         return {**svc.clock(ds, t), "chain": svc.chain(ds, t), "sr": svc.levels(ds, t)}
 
-    @r.get("/story")
-    async def story(t: int, symbol: str = S, day: str | None = D, expiry: str = E, strikes: str = N):
-        ds, t = at(svc.key(symbol, day, expiry, strikes), t)
-        return svc.story(ds, t)
+    @r.get("/events")
+    async def events(t: int, symbol: str = S, day: str | None = D, expiry: str = E, strikes: str = N):
+        key = svc.key(symbol, day, expiry, strikes)
+        ds, t = at(key, t)
+        return svc.events(key, ds, t)
 
     @r.get("/option")
     async def option(t: int, strike: float, side: str = Query(pattern="^(ce|pe)$"), symbol: str = S, day: str | None = D,

@@ -1,4 +1,4 @@
-"""Support/resistance engine - windows, guards, challengers, confusion, baseline/restore, samples.
+"""Support/resistance engine - windows, guards, challengers, confusion, baseline/restore, changes.
 State transitions (docs/SR_SPEC.md section 2) are tested in test_sr_states.py."""
 
 from app.sr_engine import FLAG_RECONSTRUCTED, SRConfig, SREngine, confusion_tier, pick_candidate, window
@@ -226,10 +226,27 @@ def test_signature_changes_only_on_meaningful_change():
     assert e.signature() != sig
 
 
-def test_samples_every_30s():
+def test_changes_are_one_row_per_real_change():
     e, clk = eng(), Clock()
-    step(e, clk, {23900: (1000, 1000), 23800: (820, 820)}, {24200: (1000, 1000)})
-    rows = e.samples(clk.t)
-    assert len(rows) == 2 and e.samples(clk.t + 10_000) == []
-    s = next(r for r in rows if r["side"] == "S")
-    assert s["leader_strike"] == 23900 and s["c1_strike"] == 23800 and round(s["c1_pct"]) == 82
+    side = lambda rows: [(r["strike"], r["state"], r["challenger"], r["pct"]) for r in rows if r["side"] == "S"]
+    calls = {24200: (1000, 1000)}
+    step(e, clk, {23900: (1000, 1000), 23800: (600, 600)}, calls)
+    assert side(e.changes(clk.t)) == [(23900, "STRONG", 23800, 60.0)]       # the closest strike, for information
+    step(e, clk, {23900: (1000, 1000), 23800: (700, 700)}, calls)
+    assert side(e.changes(clk.t)) == []                                     # still strong: no row for a moving %
+    step(e, clk, {23900: (1000, 1000), 23800: (820, 820)}, calls)
+    assert side(e.changes(clk.t)) == [(23900, "WTB", 23800, 82.0)]
+    step(e, clk, {23900: (1000, 1000), 23800: (850, 850)}, calls)
+    assert side(e.changes(clk.t)) == []
+    step(e, clk, {23900: (1000, 1000), 23800: (500, 500)}, calls)
+    assert side(e.changes(clk.t)) == [(23900, "STRONG", 23800, 50.0)]
+
+
+def test_a_level_with_challengers_on_both_sides_is_never_listed_as_strong():
+    e, clk = eng(), Clock()
+    calls = {24200: (1000, 1000)}
+    step(e, clk, {23900: (1000, 1000), 23950: (900, 900), 23850: (910, 910)}, calls)
+    rows = [r for r in e.changes(clk.t) if r["side"] == "S"]
+    assert [(r["strike"], r["state"], r["challenger"]) for r in rows] == [(23900, "WTB", 23850)]
+    step(e, clk, {23900: (1000, 1000), 23950: (915, 915), 23850: (910, 910)}, calls)
+    assert [r for r in e.changes(clk.t) if r["side"] == "S"] == []          # a tie does not flip back and forth

@@ -186,22 +186,23 @@ class Backfill:
             self._set(u, state="error", error=str(e)[:160])
 
     # --------------------------------------------------------------------------------------- data
-    async def _fetch(self, exchange: str, typ: str, symbols: list[str], fields: list[str], a: int, b: int) -> dict[str, dict]:
+    async def _fetch(self, exchange: str, typ: str, symbols: list[str], fields: list[str], a: int, b: int,
+                     interval: str = "1s") -> dict[str, dict]:
         """{symbol: series}; the large JSON bodies are downloaded and parsed off the event loop."""
         req = {"exchange": exchange, "type": typ, "values": symbols, "fields": fields, "startDate": iso_utc(a),
-               "endDate": iso_utc(b), "interval": "1s", "intraDay": False, "realTime": False}
+               "endDate": iso_utc(b), "interval": interval, "intraDay": False, "realTime": False}
         await self.src._hist.acquire()                              # 60 requests / minute, shared with Compare
         self.requests += 1
         return await asyncio.to_thread(lambda: parse(self.src.history_json({"query": [req]})))
 
-    async def _options(self, exchange: str, insts: list[Instrument], a: int, b: int):
+    async def _options(self, exchange: str, insts: list[Instrument], a: int, b: int, fields: list[str] = FIELDS,
+                       interval: str = "1s", per_request: int | None = None):
         """Yields (instruments, {symbol: series}) per request. When Nubra does not answer lists: one option at a time."""
-        todo, size = list(insts), self.batch
+        todo, size = list(insts), self.batch if self.batch == 1 else per_request or self.batch
         while todo:
-            size = min(size, self.batch)
             part, todo = todo[:size], todo[size:]
             try:
-                got = await self._fetch(exchange, "OPT", [i.symbol for i in part], FIELDS, a, b)
+                got = await self._fetch(exchange, "OPT", [i.symbol for i in part], fields, a, b, interval)
             except Exception as e:
                 log.info("backfill %s: %s", ", ".join(i.symbol for i in part), str(e)[:120])
                 if len(part) > 1:
@@ -210,7 +211,7 @@ class Backfill:
                 got = {}
             if len(part) > 1 and len(got) <= 1:
                 log.info("backfill: Nubra answers one option per request")
-                self.batch, todo = 1, part + todo
+                self.batch, size, todo = 1, 1, part + todo
                 continue
             yield part, got
 

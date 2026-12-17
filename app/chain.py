@@ -16,11 +16,27 @@ def spot_id(master, symbol: str) -> str | None:
     return None
 
 
+def _by_symbol(master) -> dict[str, tuple[list[Instrument], dict[date, list[Instrument]]]]:
+    """symbol -> (its futures by expiry, expiry -> its options). Built once per contract list: the list has over
+    100,000 entries and these lookups run every second."""
+    items = master.items
+    hit = getattr(master, "_by_symbol", None)
+    if hit is None or hit[0] is not items or hit[1] != len(items):
+        out: dict[str, tuple[list, dict]] = {}
+        for i in items.values():
+            if i.kind == "future":
+                out.setdefault(i.underlying, ([], {}))[0].append(i)
+            elif i.kind == "option":
+                out.setdefault(i.underlying, ([], {}))[1].setdefault(i.expiry, []).append(i)
+        for futs, _ in out.values():
+            futs.sort(key=lambda i: i.expiry or date.max)
+        hit = master._by_symbol = (items, len(items), out)
+    return hit[2]
+
+
 def nearest_future(master, symbol: str, on: date) -> Instrument | None:
-    futs = [i for i in master.items.values()
-            if i.kind == "future" and i.underlying == symbol and (i.expiry is None or i.expiry >= on)]
-    futs.sort(key=lambda i: i.expiry or date.max)
-    return futs[0] if futs else None
+    futs = _by_symbol(master).get(symbol, ([], {}))[0]
+    return next((i for i in futs if i.expiry is None or i.expiry >= on), None)
 
 
 def change_of(price: float | None, prev_close: float | None) -> tuple[float | None, float | None]:
@@ -37,11 +53,11 @@ def prev_close_of(inst: Instrument | None, st: dict | None) -> float | None:
 
 
 def options_of(master, symbol: str, expiry: date) -> list[Instrument]:
-    return [i for i in master.items.values() if i.kind == "option" and i.underlying == symbol and i.expiry == expiry]
+    return _by_symbol(master).get(symbol, ([], {}))[1].get(expiry, [])
 
 
 def expiries_of(master, symbol: str) -> list[date]:
-    return sorted({i.expiry for i in master.items.values() if i.kind == "option" and i.underlying == symbol})
+    return sorted(_by_symbol(master).get(symbol, ([], {}))[1])
 
 
 def _leg(inst: Instrument, st: dict | None) -> dict | None:

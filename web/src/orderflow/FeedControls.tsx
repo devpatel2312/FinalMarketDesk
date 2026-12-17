@@ -68,7 +68,7 @@ export function FeedSettings() {
         <ExpirySelect value={cur.expiry} expiries={[]} disabled={busy} onChange={(expiry) => save({ expiry })} />
         <StrikesSelect value={cur.strikes} disabled={busy} onChange={(strikes) => save({ strikes })} />
       </div>
-      <span className="text-[12px] text-muted">Applies to every instrument in the session. To use one specific date, choose it on the order-flow chart.</span>
+      <span className="text-[12px] text-muted">Applies to every instrument. To use one specific date, choose it on the order-flow chart.</span>
       {cur.strikes === "all" && <span className="text-[12px] text-[#f59e0b]">All strikes uses many more 20-level depth subscriptions.</span>}
       {Object.keys(own).length > 0 && (
         <div className="flex flex-wrap items-center gap-1.5 text-[12px]">

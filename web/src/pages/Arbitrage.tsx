@@ -17,17 +17,17 @@ export default function ArbitragePage() {
   const [ascending, setAscending] = useState(false);
   const [search, setSearch] = useState("");
   // This page may be opened while Nubra is still logging in/loading the instrument master.
-  // Wait for that one-time startup before fetching the table, then leave refresh manual.
+  // Wait for that one-time startup. The prices are streamed only while this page keeps asking.
   const ready = useQuery({
     queryKey: ["arbitrage-ready"],
     queryFn: async () => {
       const s = await api<any>("/api/status");
-      return !!s.login?.logged_in && (s.universe?.instruments ?? 0) > 0 && s.feeds?.nubra?.state === "streaming";
+      return !!s.login?.logged_in && !!s.ready;
     },
     refetchInterval: (q) => q.state.data ? false : 3_000,
   });
   const query = useQuery({ queryKey: ["arbitrage"], queryFn: () => api<Result>("/api/arbitrage"),
-    enabled: ready.data === true, refetchInterval: false });
+    enabled: ready.data === true, refetchInterval: 5_000 });
   const rows = useMemo(() => (query.data?.rows ?? [])
     .filter((r) => r.symbol.includes(search.trim().toUpperCase()))
     .sort((a, b) => {

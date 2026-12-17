@@ -67,6 +67,14 @@ export function OrderFlowChart({ st, cfg, toggles, symbol, mode, expiries, tf, s
       rightPriceScale: { borderColor: c0.line, scaleMargins: { top: 0.06, bottom: 0.14 } },
       timeScale: { borderColor: c0.line, timeVisible: true, secondsVisible: false, rightOffset: 18, barSpacing: 9, minBarSpacing: 1 },
     });
+    // Touch: a vertical swipe zooms on the price scale and scrolls the page anywhere else. The library has one switch for
+    // both, so it is set when the finger goes down (capture: before the library sees the touch).
+    const box = el.current;
+    const onTouch = (e: TouchEvent) => {
+      const onScale = e.touches[0].clientX > box.getBoundingClientRect().right - chart.priceScale("right").width();
+      chart.applyOptions({ handleScroll: { vertTouchDrag: onScale } });
+    };
+    box.addEventListener("touchstart", onTouch, { passive: true, capture: true });
     const candleColors = { upColor: c0.bullish, downColor: c0.bearish, wickUpColor: c0.bullish, wickDownColor: c0.bearish, borderVisible: false };
     const hidden = { upColor: "rgba(0,0,0,0)", downColor: "rgba(0,0,0,0)", wickUpColor: "rgba(0,0,0,0)", wickDownColor: "rgba(0,0,0,0)" };
     const series: ISeriesApi<"Candlestick"> = chart.addSeries(CandlestickSeries, { ...candleColors, priceLineVisible: true, lastValueVisible: true });
@@ -270,7 +278,7 @@ export function OrderFlowChart({ st, cfg, toggles, symbol, mode, expiries, tf, s
       raf = requestAnimationFrame(frame);
     };
     raf = requestAnimationFrame(frame);
-    return () => { cancelAnimationFrame(raf); if (tipTimer) clearTimeout(tipTimer); if (hoverTimer) clearTimeout(hoverTimer); chart.remove(); prims.current = null; };
+    return () => { box.removeEventListener("touchstart", onTouch, true); cancelAnimationFrame(raf); if (tipTimer) clearTimeout(tipTimer); if (hoverTimer) clearTimeout(hoverTimer); chart.remove(); prims.current = null; };
   }, [st, tz, theme]);
 
   useEffect(() => {

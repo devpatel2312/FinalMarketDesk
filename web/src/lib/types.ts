@@ -24,4 +24,4 @@ export interface Instrument {
   update_style: string;
 }
 
-export interface Quote { name: string; id: string | null; ltp: number | null; prev_close: number | null; chg: number | null; chg_pct: number | null }
+

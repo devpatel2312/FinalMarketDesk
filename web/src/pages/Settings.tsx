@@ -1,7 +1,6 @@
 import { useState } from "react";
 import { ColumnsPanel } from "../components/chain/ColumnsPanel";
 import { COLUMNS, colDef } from "../components/chain/columns";
-import { SessionSchedule } from "../components/SessionSchedule";
 import { PageTitle, Segmented } from "../components/ui";
 import { api, useConfig } from "../lib/api";
 import { FeedSettings } from "../orderflow/FeedControls";
@@ -31,7 +30,6 @@ export default function SettingsPage() {
           <Segmented label="Theme" value={p.theme} onChange={(t) => { p.set({ theme: t }); applyTheme(t); }}
             options={[{ value: "system", label: "System" }, { value: "dark", label: "Dark" }, { value: "light", label: "Light" }]} />
         </Row>
-        <SessionSchedule />
         <Row label="Order-flow expiry and strikes" hint="What the order-flow chart subscribes to. Current expiry loads one expiry only. Smart select checks every expiry and uses the highest-scoring ones. Strikes are counted around ATM, per expiry.">
           <FeedSettings />
         </Row>
