@@ -24,15 +24,12 @@ export function srLines(d: SRCurrent | null | undefined, base = WEAKNESS_BASE): 
   for (const [side, name, letter, tone] of [[d.resistance, "Resistance", "R", "resistance"], [d.support, "Support", "S", "support"]] as const) {
     if (!side) continue;
     const b = levelPct(side);                             // same choice and % as the option chain's level card
-    const strong = b.kind !== "above" && b.kind !== "below";
-    const expected = tone === "resistance" ? "Expected top" : "Expected bottom";
-    out.push({ price: side.strike, tone, label: `${name} ${fmt(side.strike)} · ${side.label} 100%${strong ? ` · ${expected}` : ""}` });
+    out.push({ price: side.strike, tone, label: `${name} ${fmt(side.strike)} · ${side.label} 100%` });
+    const moved = b.strike !== null && (b.kind === "above" || b.kind === "below");        // a strong level is used as it is
+    const price = moved ? expectedPrice(side.strike, b.strike!, b.pct, base) : side.strike;
+    out.push(tone === "resistance" ? { price, tone: "top", label: `EXPECTED TOP ${fmt(price)}` } : { price, tone: "bottom", label: `EXPECTED BOTTOM ${fmt(price)}` });
     if (b.strike === null || b.pct <= 0) continue;
     const weak = b.kind === "above" ? "WTT" : b.kind === "below" ? "WTB" : null;
-    if (weak) {
-      const price = expectedPrice(side.strike, b.strike, b.pct, base);
-      out.push({ price, tone: tone === "resistance" ? "top" : "bottom", label: `${expected} ${fmt(price)}` });
-    }
     out.push({ price: b.strike, tone: weak ? "weak" : "second",
       label: `${letter} ${weak ?? "2nd"} ${fmt(b.strike)} · ${b.pct.toFixed(1)}%` });
   }

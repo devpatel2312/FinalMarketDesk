@@ -64,7 +64,7 @@ function Prices() {
   );
 }
 
-const NOTE: Record<string, string> = { "/chain": "Opens with NIFTY", "/orderflow": "Opens with NIFTY", "/settings": "Theme, highlights, columns" };
+const NOTE: Record<string, string> = { "/chain": "Opens with NIFTY", "/orderflow": "Opens with NIFTY", "/algo": "Test ideas on past days", "/settings": "Theme, highlights, columns" };
 
 export default function DesktopPage() {
   const market = useMarket();
@@ -96,7 +96,7 @@ export default function DesktopPage() {
         </button>
       </header>
 
-      <nav aria-label="Apps" className="mb-8 grid grid-cols-2 gap-3 sm:grid-cols-3 xl:grid-cols-6">
+      <nav aria-label="Apps" className="mb-8 grid grid-cols-2 gap-3 sm:grid-cols-3 lg:grid-cols-4 xl:grid-cols-7">
         {APPS.slice(0, 2).map((a) => <Link key={a.to} to={a.to} className={card}>{face(a.icon, a.name, NOTE[a.to])}</Link>)}
         <button type="button" className={card} aria-haspopup="dialog" onClick={() => setPicking(true)}>{face(History, "Historical", "Replay a past day")}</button>
         {APPS.slice(2).map((a) => <Link key={a.to} to={a.to} className={card}>{face(a.icon, a.name, NOTE[a.to])}</Link>)}

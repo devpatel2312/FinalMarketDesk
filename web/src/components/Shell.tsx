@@ -1,6 +1,6 @@
 import { useQueryClient } from "@tanstack/react-query";
 import {
-  Activity, ArrowLeftRight, ChevronsLeft, ChevronsRight, GitCompare, House, LayoutGrid,
+  Activity, ArrowLeftRight, ChevronsLeft, ChevronsRight, FlaskConical, GitCompare, House, LayoutGrid,
   Search, Settings, WifiOff,
 } from "lucide-react";
 import { type ReactNode, useEffect, useMemo, useRef, useState } from "react";
@@ -14,6 +14,7 @@ export const APPS = [
   { to: "/orderflow", name: "Order Flow", icon: Activity },
   { to: "/compare", name: "Compare", icon: GitCompare },
   { to: "/arbitrage", name: "Arbitrage Trading", icon: ArrowLeftRight },
+  { to: "/algo", name: "Algo Testing", icon: FlaskConical },
   { to: "/settings", name: "Settings", icon: Settings },
 ] as const;
 

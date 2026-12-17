@@ -9,6 +9,7 @@ import { ErrorState, Segmented, Skeleton } from "../components/ui";
 import { api, qs, useConfig } from "../lib/api";
 import { type Clock, hms, PriceChange, useReplay } from "../replay/replay";
 import { type SRCurrent, useSR } from "../lib/sr";
+import type { AlgoSignals } from "../orderflow/signals";
 import { srLines } from "../orderflow/srLines";
 import { compactIndian } from "../lib/format";
 import { applyTheme, usePrefs, useView } from "../lib/store";
@@ -97,6 +98,7 @@ export function Desk({ symbol, symbols, onPick, pinFromChain, strikeParam, missi
   const [vpMode, setVpMode] = useState<VpMode>("total");
   const [deltaOn, setDeltaOn] = useState(true);
   const [srOn, setSrOn] = useState(true);
+  const [sigOn, setSigOn] = useState(true);
   const [moreOpen, setMoreOpen] = useState(false);
   // full view: only the chart (and the playback bar of the historical view), without menus
   const { full, setFull } = useView();
@@ -234,6 +236,11 @@ export function Desk({ symbol, symbols, onPick, pinFromChain, strikeParam, missi
   const levels = rp ? past.data?.sr : sr.data;
   const lines = useMemo(() => (srOn ? srLines(levels, weaknessBase) : []), [srOn, levels, weaknessBase]);
 
+  // algo signals: the same algo as the testing page, on the session so far (or up to the replayed moment)
+  const sig = useQuery({ queryKey: ["algo-signals", symbol, srExpiry, weaknessBase, rp?.key, rp?.t], enabled: sigOn && !!(rp || srExpiry),
+    refetchInterval: rp ? false : 5_000, placeholderData: (prev, q) => (q?.queryKey[1] === symbol && (rp || q?.queryKey[2] === srExpiry) ? prev : undefined),
+    queryFn: () => api<AlgoSignals>(rp ? `/api/algo/replay?${rp.q({ base: weaknessBase })}` : `/api/algo/live?${qs({ symbol, expiry: srExpiry, base: weaknessBase })}`) });
+
   const bf = sum.status?.backfill ?? null;
   const bfSeq = bf?.seq ?? 0;
   useEffect(() => { if (bfSeq > 0) setReload((x) => x + 1); }, [bfSeq]);      // the session's history has arrived
@@ -282,6 +289,7 @@ export function Desk({ symbol, symbols, onPick, pinFromChain, strikeParam, missi
         {vpOn && <Segmented label="Volume profile bars" value={vpMode} onChange={(m) => setVpMode(m as VpMode)}
           options={[{ value: "total", label: "Total vol" }, { value: "delta", label: "Delta" }]} />}
         <Toggle on={srOn} set={setSrOn} label="S/R" />
+        <Toggle on={sigOn} set={setSigOn} label="Signals" />
         <Toggle on={deltaOn} set={setDeltaOn} label="Δ pane" />
         <button type="button" onClick={toggleFull} aria-label="Full chart view" title="Full view"
           className="raised grid h-[34px] w-[34px] shrink-0 place-items-center text-muted hover:text-ink"><Maximize2 className="h-4 w-4" aria-hidden /></button>
@@ -332,7 +340,7 @@ export function Desk({ symbol, symbols, onPick, pinFromChain, strikeParam, missi
             </span>
           </div>
         )}
-        <OrderFlowChart st={st} cfg={cfg.data} symbol={symbol} mode={mode} expiries={filter} tf={tf} srLines={lines} full={full} onFull={toggleFull}
+        <OrderFlowChart st={st} cfg={cfg.data} symbol={symbol} mode={mode} expiries={filter} tf={tf} srLines={lines} signals={sigOn ? sig.data : null} full={full} onFull={toggleFull}
           toggles={{ ladder: ladderOn, footprint: true, highlightStrike: strikeParam ? Number(strikeParam) : null,
             vp: vpOn, vpMode, zones: false, dpoc: false, delta: deltaOn }} />
         <LiveBadge state={rp ? "REPLAY" : sum.state} conn={rp ? "open" : conn} />

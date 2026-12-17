@@ -9,7 +9,8 @@ const cur = (resistance: SRSide | null, support: SRSide | null) => ({ resistance
 describe("srLines", () => {
   it("draws the level and the second-highest strike, which is only called WTT / WTB when the engine says so", () => {
     expect(srLines(cur(side({}), null))).toEqual([
-      { price: 25800, tone: "resistance", label: "Resistance 25,800 · VOL 100% · Expected top" },
+      { price: 25800, tone: "resistance", label: "Resistance 25,800 · VOL 100%" },
+      { price: 25800, tone: "top", label: "EXPECTED TOP 25,800" },
       { price: 26000, tone: "second", label: "R 2nd 26,000 · 74.5%" }]);
     expect(srLines(cur(null, side({ strike: 25600, lean: "WTB", down_strike: 25500, down_pct: 81, up_pct: 82 })))[2])
       .toEqual({ price: 25500, tone: "weak", label: "S WTB 25,500 · 81.0%" });
@@ -23,14 +24,13 @@ describe("srLines", () => {
     expect(expectedPrice(25000, 24900, 75, 50)).toBe(24960);
     expect(expectedPrice(25000, 24900, 30)).toBe(25000);
   });
-  it("draws them only for WTT / WTB levels", () => {
+  it("always draws them: moved for WTT / WTB, on the level itself when it is strong", () => {
     const l = srLines(cur(side({ lean: "WTT", up_strike: 25900, up_pct: 80 }), side({ strike: 25600, lean: "WTB", down_strike: 25500, down_pct: 75 })));
     expect(l.filter((x) => x.tone === "top" || x.tone === "bottom")).toEqual([
-      { price: 25864, tone: "top", label: "Expected top 25,864" }, { price: 25544, tone: "bottom", label: "Expected bottom 25,544" }]);
-    expect(srLines(cur(side({}), null)).some((x) => x.tone === "top")).toBe(false);
+      { price: 25864, tone: "top", label: "EXPECTED TOP 25,864" }, { price: 25544, tone: "bottom", label: "EXPECTED BOTTOM 25,544" }]);
   });
   it("copes with missing data", () => {
     expect(srLines(null)).toEqual([]);
-    expect(srLines(cur(side({ up_strike: null, down_strike: null }), null))).toHaveLength(1);
+    expect(srLines(cur(side({ up_strike: null, down_strike: null }), null))).toHaveLength(2);
   });
 });

@@ -16,6 +16,7 @@ const Compare = lazy(() => import("./pages/Compare"));
 const OrderFlow = lazy(() => import("./pages/OrderFlow"));
 const HistoryChain = lazy(() => import("./pages/History").then((m) => ({ default: m.HistoryChain })));
 const HistoryFlow = lazy(() => import("./pages/History").then((m) => ({ default: m.HistoryFlow })));
+const AlgoTest = lazy(() => import("./pages/AlgoTest"));
 const Arbitrage = lazy(() => import("./pages/Arbitrage"));
 
 function AuthGate() {
@@ -64,6 +65,7 @@ function App() {
             <Route path="/orderflow" element={<OrderFlow />} />
             <Route path="/history/chain" element={<HistoryChain />} />
             <Route path="/history/orderflow" element={<HistoryFlow />} />
+            <Route path="/algo" element={<AlgoTest />} />
             <Route path="/settings" element={<Settings />} />
             <Route path="/compare" element={<Compare />} />
             <Route path="/arbitrage" element={<Arbitrage />} />

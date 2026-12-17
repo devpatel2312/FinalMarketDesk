@@ -1,7 +1,7 @@
 // Candle chart + footprint + liquidity ladder. React only mounts it; all updates flow through a
 // requestAnimationFrame loop that reads OrderFlowState version counters (no React render per tick).
 import {
-  CandlestickSeries, ColorType, createChart, CrosshairMode, HistogramSeries, LineSeries, type IChartApi, type ISeriesApi, type UTCTimestamp,
+  CandlestickSeries, ColorType, createChart, createSeriesMarkers, CrosshairMode, HistogramSeries, LineSeries, type IChartApi, type ISeriesApi, type SeriesMarker, type Time, type UTCTimestamp,
 } from "lightweight-charts";
 import { Crosshair, Maximize, Maximize2, Minimize2, Minus, Plus } from "lucide-react";
 import { useEffect, useRef, useState } from "react";
@@ -11,6 +11,7 @@ import { usePrefs } from "../lib/store";
 import { compactIndian } from "../lib/format";
 import { cumulativeDelta, type VpMode, type VpRow } from "./analytics";
 import { FootprintPrimitive, LadderPrimitive, ladderWidth, ProfilePrimitive, SrLinesPrimitive, type Colors } from "./primitives";
+import { type AlgoSignals, signalMarkers, signalStatus } from "./signals";
 import type { SrLine } from "./srLines";
 import { compact, pendingCandles, type OrderFlowState } from "./state";
 import type { BreakdownRow, OfConfig } from "./types";
@@ -28,15 +29,18 @@ export interface ChartToggles { ladder: boolean; footprint: boolean; highlightSt
 const TERMINAL = { bg: "#070b14", grid: "#141b2b", line: "#1e2738" };
 
 const ANIM_FRAME_MS = 50;
+const TF_STEP: Record<string, number> = { "1m": 60_000, "3m": 180_000, "5m": 300_000, "15m": 900_000, "30m": 1_800_000, "1h": 3_600_000 };
 
 declare global { interface Window { __of?: { fps: number; frames: number; draws: number; candles: number; cellsMode: boolean } } }
 
-export function OrderFlowChart({ st, cfg, toggles, symbol, mode, expiries, tf, srLines, full, onFull, onPickCandle, onHoverCandle }:
-  { st: OrderFlowState; cfg: OfConfig; toggles: ChartToggles; symbol: string; mode: "live" | "replay"; expiries: string[] | null; tf: string; srLines: SrLine[]; full: boolean; onFull: () => void;
+export function OrderFlowChart({ st, cfg, toggles, symbol, mode, expiries, tf, srLines, signals, full, onFull, onPickCandle, onHoverCandle }:
+  { st: OrderFlowState; cfg: OfConfig; toggles: ChartToggles; symbol: string; mode: "live" | "replay"; expiries: string[] | null; tf: string; srLines: SrLine[];
+    /** null = switched off, undefined = loading */
+    signals: AlgoSignals | null | undefined; full: boolean; onFull: () => void;
     onPickCandle?: (t: number | null) => void; onHoverCandle?: (t: number | null) => void }) {
   const el = useRef<HTMLDivElement>(null);
   const tip = useRef<HTMLDivElement>(null);
-  const prims = useRef<{ fp: FootprintPrimitive; lad: LadderPrimitive; prof: ProfilePrimitive; sr: SrLinesPrimitive; chart: IChartApi; setDelta: (on: boolean) => void } | null>(null);
+  const prims = useRef<{ fp: FootprintPrimitive; lad: LadderPrimitive; prof: ProfilePrimitive; sr: SrLinesPrimitive; markers: { setMarkers: (m: SeriesMarker<Time>[]) => void }; time: (ms: number) => Time; chart: IChartApi; setDelta: (on: boolean) => void } | null>(null);
   const tz = usePrefs((p) => p.tz);
   // candle card: follows the bar hovered in the delta pane (mouse) or stays on the tapped one (touch) until closed
   const [card, setCard] = useState<{ t: number; x: number; pinned: boolean } | null>(null);
@@ -114,7 +118,7 @@ export function OrderFlowChart({ st, cfg, toggles, symbol, mode, expiries, tf, s
     const sr = new SrLinesPrimitive(st, colors, ui);
     series.attachPrimitive(sr);
     series.attachPrimitive(lad);
-    prims.current = { fp, lad, prof, sr, chart, setDelta };
+    prims.current = { fp, lad, prof, sr, markers: createSeriesMarkers(series, []), time: T, chart, setDelta };
     (window as unknown as { __ofState?: OrderFlowState }).__ofState = st;    // debugging / browser tests
 
     // ---- tooltip (one DOM node, positioned directly)
@@ -309,6 +313,13 @@ export function OrderFlowChart({ st, cfg, toggles, symbol, mode, expiries, tf, s
     p.sr.requestUpdate();
   }, [srLines, toggles.ladder, st, tz, theme]);
 
+  useEffect(() => {
+    const p = prims.current, step = TF_STEP[tf];
+    if (!p) return;
+    p.markers.setMarkers(step ? signalMarkers(signals, (ms) => p.time(ms - (ms % step)), document.documentElement.classList.contains("dark")) : []);        // not on daily candles
+  }, [signals, tf, st, tz, theme]);
+  const algo = signals === null ? null : signalStatus(signals);
+
   const zoom = (f: number) => {
     const ts = prims.current?.chart.timeScale();
     if (ts) ts.applyOptions({ barSpacing: Math.max(1, Math.min(240, ts.options().barSpacing * f)) });
@@ -327,6 +338,10 @@ export function OrderFlowChart({ st, cfg, toggles, symbol, mode, expiries, tf, s
             style={(el.current?.clientWidth ?? 0) - card.x > 470 ? { left: card.x + 24 } : { left: Math.max(4, card.x - 24 - 440) }}>
             <CandleCard st={st} t={card.t} cfg={cfg} tz={tz} tf={tf} pinned={false} onClose={() => setCard(null)} style={{ width: 440 }} />
           </div>)}
+      {algo && (
+        <div role="status" className={`pointer-events-none absolute bottom-[82px] left-2 z-10 max-w-[calc(100%-90px)] rounded-md px-2.5 py-1 text-[12.5px] font-bold text-white ${
+          algo.tone === "flat" ? "bg-[#334155]/90" : ""}`} style={algo.tone === "flat" ? undefined : { background: algo.tone === "buy" ? "#15803d" : "#dc2626" }}>{algo.text}</div>
+      )}
       <div className="absolute bottom-9 left-2 z-10 flex gap-0.5 rounded-lg border border-white/10 bg-[#0b1220]/85 p-0.5 backdrop-blur" role="toolbar" aria-label="Chart controls">
         <button className={tool} aria-label="Zoom in" title="Zoom in (footprint cells from ~44 px per candle)" onClick={() => zoom(1.4)}><Plus className="h-4 w-4" /></button>
         <button className={tool} aria-label="Zoom out" title="Zoom out" onClick={() => zoom(1 / 1.4)}><Minus className="h-4 w-4" /></button>

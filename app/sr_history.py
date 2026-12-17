@@ -49,6 +49,7 @@ class _Book:
     price: tuple | None = None
     legs: dict = field(default_factory=dict)           # option key -> {"inst", "oi", "volume", "end"}
     rows: list[dict] = field(default_factory=list)
+    snaps: list[tuple] = field(default_factory=list)   # (ms, levels) per minute of the session, for the algo signals
     n: int = 0                                         # strikes each side the rows were made with (0 = all)
 
 
@@ -176,6 +177,10 @@ class SRHistory:
         pt, pp = b.price
         bars = [int(t) for t in pt[pt < b.prev_close][-1:]] + [int(t) for t in pt[pt >= b.start]]
         rows: list[dict] = []
+        snaps: list[tuple] = []
+        # the algo test starts its levels at the open, without the previous close: do the same for the signals
+        plain = SREngine(u, expiry, "spot", "HISTORY", self.core.sr.cfg)
+        plain.set_step(list(ks))
         hold = int(min(50, self.core.sr.cfg.min_hold_s + 1) * 1000)
         for t in bars:
             price, today = float(pp[np.searchsorted(pt, t)]), t >= b.start
@@ -193,6 +198,11 @@ class SRHistory:
             e.evaluate(calls, puts, price, ts - hold, trade_day)
             e.evaluate(calls, puts, price, ts, trade_day)
             rows += [{**r, "previous_close": not today} for r in e.changes(ts)]
+            if today:
+                plain.evaluate(calls, puts, price, ts - hold, trade_day)
+                plain.evaluate(calls, puts, price, ts, trade_day)
+                snaps.append((ts, {s: plain.sides[c].snapshot or None for s, c in (("support", "S"), ("resistance", "R"))}))
+        b.snaps = snaps
         return rows
 
 
