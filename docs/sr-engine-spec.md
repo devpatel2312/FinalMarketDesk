@@ -82,7 +82,7 @@ For leader `L` on metric `m` (from `lean_metric`):
 |---|---|
 | **WTT**: weak towards top | `up_pct >= lean_threshold` and `up_pct > down_pct + lean_tie_margin` |
 | **WTB**: weak towards bottom | `down_pct >= lean_threshold` and `down_pct > up_pct + lean_tie_margin` |
-| **BOTH**: contested | both are `>= lean_threshold` and within `lean_tie_margin` of each other |
+| Both sides `>= lean_threshold` and within `lean_tie_margin` | a level that already was WTT / WTB keeps it; otherwise the larger side wins. Never Strong |
 | **STRONG** | neither reaches `lean_threshold` |
 
 **Settle rule.** For `settle_seconds` after a shift, the lean is not evaluated, because the old

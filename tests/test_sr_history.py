@@ -136,3 +136,15 @@ def test_series_are_joined_without_duplicates():
     a = (np.array([1, 2, 3]), np.array([10.0, 20.0, 25.0]))
     t, v = sr_history._join(a, (np.array([3, 4]), np.array([30.0, 40.0])))
     assert t.tolist() == [1, 2, 3, 4] and v.tolist() == [10, 20, 30, 40]
+
+
+def test_all_strikes_makes_the_events_again_from_every_strike(rig):
+    h, core, src, clock = rig
+
+    async def go():
+        await ready(h)
+        n = len(h.books[("NIFTY", EXP.isoformat())].legs)
+        core.all_strikes.add("NIFTY")
+        await ready(h)
+        assert n == 42 and len(h.books[("NIFTY", EXP.isoformat())].legs) == 82 and not h.jobs
+    asyncio.run(go())

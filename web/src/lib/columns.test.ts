@@ -1,6 +1,6 @@
 import { describe, expect, it } from "vitest";
 import { visibleColumns } from "../components/chain/ChainTable";
-import { allColumns, COL, COLUMNS, colDef, DEFAULT_COLUMNS, discoverColumns, formatValue, GROUPS, migrateColumns } from "../components/chain/columns";
+import { addCalculated, allColumns, COL, COLUMNS, colDef, DEFAULT_COLUMNS, discoverColumns, formatValue, GROUPS, migrateColumns } from "../components/chain/columns";
 import catalog from "./fields.json";
 import { aggregate } from "./totals";
 import type { Leg, Row } from "./types";
@@ -8,7 +8,7 @@ import type { Leg, Row } from "./types";
 // Field keys a chain leg carries after app/fields.py mapped a Nubra option + order book message
 // (tests/test_fields.py checks the raw -> key side).
 const NUBRA_LEG = ["ltp", "iv", "delta", "gamma", "theta", "vega", "volume", "oi", "prev_oi", "lot_size", "chg_feed", "price_pcp",
-  "ltq", "bid", "ask", "bq", "aq", "bid_orders", "ask_orders", "total_bid_qty", "total_ask_qty", "ts"];
+  "ltq", "bid", "ask", "bq", "aq", "bid_orders", "ask_orders", "total_bid_qty", "total_ask_qty", "ts", "prev_close", "dw_oi", "custom_delta"];
 
 const leg = (o: Record<string, unknown>): Leg => ({ id: "X", ...o } as unknown as Leg);
 const row = (strike: number, ce: Record<string, unknown> | null, pe: Record<string, unknown> | null = null): Row =>
@@ -24,7 +24,7 @@ describe("column registry (TASK 5)", () => {
       expect(typeof formatValue(c, 1234567.891, "indian")).toBe("string");
     }
     expect(new Set(COLUMNS.map((c) => c.group))).toEqual(new Set(GROUPS));
-    expect(COLUMNS.length).toBe(catalog.fields.length);          // only fields Nubra sends
+    expect(COLUMNS.length).toBe(catalog.fields.length);          // Nubra's fields + the two the server calculates
   });
 
   it("covers every field of a Nubra option leg (none falls back to 'unknown')", () => {
@@ -46,9 +46,10 @@ describe("column registry (TASK 5)", () => {
     expect(colDef("nubra_new_metric")!.get(rows[0].ce, { strike: 25000, side: "ce", row: rows[0], basis: null, analytics: null })).toBe(5);
   });
 
-  it("default is CE OI Chg | CE OI | CE Volume | CE LTP | Strike | PE LTP | PE Volume | PE OI | PE OI Chg", () => {
-    expect(DEFAULT_COLUMNS).toEqual(["oi", "volume", "iv", "ltp"]);
-    expect([...DEFAULT_COLUMNS].reverse()).toEqual(["ltp", "iv", "volume", "oi"]);       // put side mirrors
+  it("default is Volume | OI | Delta Wtd OI | Custom Delta | LTP | Strike | mirrored puts", () => {
+    expect(DEFAULT_COLUMNS).toEqual(["volume", "oi", "dw_oi", "custom_delta", "ltp"]);
+    expect(addCalculated(["volume", "oi", "ltp"])).toEqual(DEFAULT_COLUMNS);             // saved columns get the new ones once
+    expect(addCalculated(["iv", "ltp"])).toEqual(["iv", "dw_oi", "custom_delta", "ltp"]);
   });
 
   it("drops saved column ids that no longer exist", () => {

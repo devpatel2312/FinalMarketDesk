@@ -1,13 +1,13 @@
 // Updated by Codex
 import { useWindowVirtualizer } from "@tanstack/react-virtual";
 import { memo, useEffect, useLayoutEffect, useMemo, useRef, useState } from "react";
-import { indian } from "../../lib/format";
+import { compactIndian, indian } from "../../lib/format";
 import { type ColumnStats, columnStats, mark, percentOfMax } from "../../lib/highlight";
 import { usePrefs } from "../../lib/store";
 import { findLevels, type Level, type Levels } from "../../lib/levels";
 import { AGG_LABEL, aggregate } from "../../lib/totals";
 import type { Chain, Row } from "../../lib/types";
-import { type ColDef, colDef, type Ctx, formatValue } from "./columns";
+import { COL, type ColDef, colDef, type Ctx, formatValue } from "./columns";
 
 const CELL_W = 122;
 const STRIKE_W = 128;
@@ -187,7 +187,10 @@ export function ChainTable({ chain, rows, columns, flash, flashSeq, onStrike, gr
       </span>
     );
   };
-  const pcr: number | null = chain.totals?.pcr ?? null;
+  // PE total - CE total of Delta Wtd OI, over the same strikes as the totals beside it: + = puts weigh more
+  const dwTotal = (side: "ce" | "pe") => aggregate(rows.map((r) => COL.dw_oi.get(r[side], ctxOf(r, side))), "sum");
+  const ceDw = dwTotal("ce"), peDw = dwTotal("pe");
+  const dwDiff = ceDw === null || peDw === null ? null : peDw - ceDw;
 
   return (
     <div className="panel" role="table" aria-label="Option chain" aria-rowcount={rows.length}>
@@ -223,8 +226,8 @@ export function ChainTable({ chain, rows, columns, flash, flashSeq, onStrike, gr
         <div className="grid border-t-2 border-line bg-raised text-[14px] font-semibold" style={{ gridTemplateColumns: template, ...fill }} role="row" aria-label="Totals">
           {shownCall.map(([d, i]) => <div key={`fc-${d.id}`} style={gc("ce", i)} className="px-2 py-3 text-right">{footCell("ce", d)}</div>)}
           <div style={strikeCol} className="sticky left-0 right-0 z-10 bg-raised px-1 py-1.5 text-center">
-            <div className="text-[10px] font-bold uppercase tracking-wide text-muted">PCR (OI)</div>
-            <div className="num text-[14px] font-bold">{pcr === null ? "—" : pcr.toFixed(2)}</div>
+            <div className="text-[10px] font-bold uppercase tracking-wide text-muted" title="PE Delta Wtd OI total − CE Delta Wtd OI total">PE − CE Δ OI</div>
+            <div className={`num text-[14px] font-bold ${dwDiff === null ? "" : dwDiff >= 0 ? "text-up" : "text-down"}`} title={dwDiff === null ? undefined : indian(dwDiff)}>{compactIndian(dwDiff)}</div>
           </div>
           {shownPut.map(([d, i]) => <div key={`fp-${d.id}`} style={gc("pe", i)} className="px-2 py-3 text-left">{footCell("pe", d)}</div>)}
         </div>

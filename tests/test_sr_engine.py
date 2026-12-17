@@ -248,5 +248,8 @@ def test_a_level_with_challengers_on_both_sides_is_never_listed_as_strong():
     step(e, clk, {23900: (1000, 1000), 23950: (900, 900), 23850: (910, 910)}, calls)
     rows = [r for r in e.changes(clk.t) if r["side"] == "S"]
     assert [(r["strike"], r["state"], r["challenger"]) for r in rows] == [(23900, "WTB", 23850)]
+    sup = e.current(clk.t)["support"]
+    assert (sup["lean"], sup["state"]["code"], sup["down_pct"]) == ("WTB", "S_WTB", 91.0)       # the card and the chart agree
     step(e, clk, {23900: (1000, 1000), 23950: (915, 915), 23850: (910, 910)}, calls)
+    assert e.current(clk.t)["support"]["lean"] == "WTB"
     assert [r for r in e.changes(clk.t) if r["side"] == "S"] == []          # a tie does not flip back and forth

@@ -119,10 +119,10 @@ def _lean_one(pcts: dict, leader: float, metric: str, cfg: "SRConfig", prev_lean
     dn_pct = p(dn) if dn is not None else 0.0
     t = cfg.threshold
     if up_pct >= t and dn_pct >= t:
-        if abs(up_pct - dn_pct) <= cfg.tie_margin:      # too close to call: keep the previous lean
-            lean = prev_lean if prev_lean in ("WTT", "WTB", "STRONG") else "STRONG"
+        if abs(up_pct - dn_pct) <= cfg.tie_margin and prev_lean in ("WTT", "WTB"):
+            lean = prev_lean                            # about equal: do not flip back and forth
         else:
-            lean = "WTT" if up_pct > dn_pct else "WTB"
+            lean = "WTT" if up_pct >= dn_pct else "WTB"
     elif up_pct >= t:
         lean = "WTT"
     elif dn_pct >= t:
@@ -137,7 +137,7 @@ def lean_of(pcts: dict, leader: float, metric: str, cfg: "SRConfig", prev_lean: 
     """WTT / WTB / STRONG (docs/SR_SPEC.md section 2).
 
     A challenger >= threshold ABOVE the level -> WTT, BELOW -> WTB. Both: the larger % wins; within
-    tie_margin points -> keep the previous lean. None -> STRONG.
+    tie_margin points a level that already was WTT / WTB stays so (never STRONG). None -> STRONG.
     metric "oi+vol" (level picked by both): use whichever metric has the higher challenger %."""
     if metric != "oi+vol":
         return _lean_one(pcts, leader, metric, cfg, prev_lean)
@@ -470,11 +470,6 @@ class SREngine:
                 continue
             up, dn = ((s.snapshot[f"{d}_strike"], s.snapshot[f"{d}_pct"]) for d in ("up", "down"))
             state = s.snapshot["lean_now"]
-            if state == "STRONG" and max(up[1], dn[1]) >= self.cfg.threshold:
-                # strikes on both sides are above the threshold and about equal: the engine keeps its old state, but a
-                # level with a challenger is not strong. Name the larger one and stay with it while the tie lasts.
-                was = s.shown[1] if s.shown and s.shown[0] == s.leader else "STRONG"
-                state = was if was != "STRONG" else "WTT" if up[1] >= dn[1] else "WTB"
             strike, pct = up if state == "WTT" else dn if state == "WTB" else max(up, dn, key=lambda x: x[1])
             key = (s.leader, state, strike if state != "STRONG" else None)
             if key != s.shown:

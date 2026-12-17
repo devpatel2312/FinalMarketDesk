@@ -33,6 +33,11 @@ export default function SettingsPage() {
         <Row label="Order-flow expiry and strikes" hint="What the order-flow chart subscribes to. Current expiry loads one expiry only. Smart select checks every expiry and uses the highest-scoring ones. Strikes are counted around ATM, per expiry.">
           <FeedSettings />
         </Row>
+        <Row label="Expected top / bottom" hint="Order-flow chart. This % is taken off the WTT / WTB percentage before the expected line is calculated. A lower number moves the line closer to the WTT / WTB strike.">
+          <input type="number" min={0} max={75} value={p.weaknessBase} aria-label="Percent taken off the weakness" className="field num w-20"
+            onChange={(e) => p.set({ weaknessBase: Math.min(75, Math.max(0, Number(e.target.value) || 0)) })} />
+          <span className="text-[13px] text-muted">% (default 40)</span>
+        </Row>
         <Row label="Highlight threshold" hint="For selected columns, cells at or above this % of the column maximum are yellow. The maximum itself is blue.">
           <input type="range" min={50} max={99} value={p.threshold} onChange={(e) => p.set({ threshold: clampThreshold(Number(e.target.value)) })}
             aria-label="Highlight threshold slider" className="w-44" />

@@ -377,7 +377,9 @@ export class ProfilePrimitive extends Layer {
 // --------------------------------------------------------------- option-chain support / resistance lines
 export const WEAK_LINE = "#E8A200";             // same amber as the WTT / WTB cell in the option chain
 
-/** Red / green level lines and the WTT / WTB line, each with a label on the left. A level outside the visible prices
+export const TOP_LINE = "#c084fc", BOTTOM_LINE = "#38bdf8";      // expected top (violet) / expected bottom (blue)
+
+/** Red / green level lines, the expected top / bottom and the WTT / WTB line, each with a label on the left. A level outside the visible prices
  *  keeps its label at the top or bottom edge with an arrow, so it is never silently missing. */
 export class SrLinesPrimitive extends Layer {
   lines: SrLine[] = [];
@@ -388,7 +390,7 @@ export class SrLinesPrimitive extends Layer {
     if (!this.lines.length) return;
     const col = this.colors();
     const xr = W - (this.ladderOn ? ladderWidth(W) + 4 : 0);
-    const tone = { resistance: col.resistance, support: col.support, weak: WEAK_LINE, second: WEAK_LINE };
+    const tone = { resistance: col.resistance, support: col.support, weak: WEAK_LINE, second: WEAK_LINE, top: TOP_LINE, bottom: BOTTOM_LINE };
     const placed: { x1: number; y: number }[] = [];
     const top = 44, bottom = H - 34;                                  // clear of the legend and the delta bars
     ctx.save();
@@ -402,7 +404,7 @@ export class SrLinesPrimitive extends Layer {
       if (y >= 0 && y <= H) {
         ctx.strokeStyle = rgba(c, l.tone === "second" ? 0.55 : 0.95);
         ctx.lineWidth = main ? 2 : 1.5;
-        ctx.setLineDash(main ? [] : l.tone === "weak" ? [8, 4] : [2, 4]);
+        ctx.setLineDash(main ? [] : l.tone === "weak" ? [8, 4] : l.tone === "second" ? [2, 4] : [12, 4, 3, 4]);
         ctx.beginPath(); ctx.moveTo(0, y); ctx.lineTo(xr, y); ctx.stroke();
         ctx.setLineDash([]);
       }

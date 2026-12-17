@@ -2,7 +2,7 @@
 // React renders the controls and the top bar (refreshed <= 4x/s from OrderFlowState); the chart itself
 // is driven by OrderFlowChart's requestAnimationFrame loop.
 import { useQuery } from "@tanstack/react-query";
-import { ArrowLeft, History, Moon, Pin, SlidersHorizontal, Sun } from "lucide-react";
+import { ArrowLeft, History, Maximize2, Moon, Pin, SlidersHorizontal, Sun } from "lucide-react";
 import { useEffect, useLayoutEffect, useMemo, useRef, useState } from "react";
 import { Link, useSearchParams } from "react-router-dom";
 import { ErrorState, Segmented, Skeleton } from "../components/ui";
@@ -11,7 +11,7 @@ import { type Clock, hms, PriceChange, useReplay } from "../replay/replay";
 import { type SRCurrent, useSR } from "../lib/sr";
 import { srLines } from "../orderflow/srLines";
 import { compactIndian } from "../lib/format";
-import { applyTheme, usePrefs } from "../lib/store";
+import { applyTheme, usePrefs, useView } from "../lib/store";
 import { OrderFlowChart } from "../orderflow/OrderFlowChart";
 import { OrderFlowSocket, type SockState } from "../orderflow/socket";
 import { compact, OrderFlowState } from "../orderflow/state";
@@ -84,7 +84,7 @@ export function Desk({ symbol, symbols, onPick, pinFromChain, strikeParam, missi
   { symbol: string; symbols: string[]; onPick: (s: string) => void; pinFromChain: string | null; strikeParam: string | null; missing: string | null }) {
   const mode = "live" as const;
   const rp = useReplay();                  // historical view: no feed, everything comes from /api/replay
-  const [tf, setTf] = useState("1m");
+  const [tf, setTf] = useState("5m");
   const [ladderWanted, setLadderOn] = useState(true);
   const ladderOn = ladderWanted && !rp;     // Nubra keeps no past order-book quantities
   const [filter, setFilter] = useState<string[] | null>(null);
@@ -98,6 +98,26 @@ export function Desk({ symbol, symbols, onPick, pinFromChain, strikeParam, missi
   const [deltaOn, setDeltaOn] = useState(true);
   const [srOn, setSrOn] = useState(true);
   const [moreOpen, setMoreOpen] = useState(false);
+  // full view: only the chart (and the playback bar of the historical view), without menus
+  const { full, setFull } = useView();
+  const toggleFull = () => {
+    setFull(!full);
+    try {
+      if (!full) document.documentElement.requestFullscreen?.().catch(() => undefined);
+      else if (document.fullscreenElement) document.exitFullscreen?.().catch(() => undefined);
+    } catch { /* not available on iPhone: hiding everything else is enough */ }
+  };
+  useEffect(() => {
+    const onFs = () => { if (!document.fullscreenElement) useView.getState().setFull(false); };
+    const onKey = (e: KeyboardEvent) => { if (e.key === "Escape") useView.getState().setFull(false); };
+    document.addEventListener("fullscreenchange", onFs);
+    window.addEventListener("keydown", onKey);
+    return () => {
+      document.removeEventListener("fullscreenchange", onFs); window.removeEventListener("keydown", onKey);
+      useView.getState().setFull(false);
+      if (document.fullscreenElement) document.exitFullscreen?.().catch(() => undefined);
+    };
+  }, []);
   const theme = usePrefs((p) => p.theme);
   const setPrefs = usePrefs((p) => p.set);
   const cfg = useQuery({ queryKey: ["of-config"], queryFn: () => api<OfConfig>("/api/orderflow/config"), staleTime: Infinity });
@@ -120,12 +140,16 @@ export function Desk({ symbol, symbols, onPick, pinFromChain, strikeParam, missi
   useEffect(() => {
     if (!cfg.data || rp) return;
     setWsError(null);
+    let failed = false;
     const s = new OrderFlowSocket(symbol, mode, tf, (m: ServerMsg) => {
-      if (m.type === "snapshot") st.applySnapshot(m);
+      if (m.type === "snapshot") {
+        st.applySnapshot(m);
+        if (failed) { failed = false; setWsError(null); setReload((x) => x + 1); }      // e.g. the server was still starting
+      }
       else if (m.type === "diff") st.applyDiff(m);
       else if (m.type === "status") st.applyStatus(m);
       else if (m.type === "selection") st.applySelection(m.selection);
-      else if (m.type === "error") setWsError(m.error);
+      else if (m.type === "error") { failed = true; setWsError(m.error); }
     }, setConn);
     s.connect();
     sock.current = s;
@@ -204,10 +228,11 @@ export function Desk({ symbol, symbols, onPick, pinFromChain, strikeParam, missi
 
   // the option chain's support / resistance for the (first) followed expiry
   const basis = usePrefs((p) => p.basis);
+  const weaknessBase = usePrefs((p) => p.weaknessBase);
   const srExpiry = filter?.[0] ?? sum.selection?.selected[0] ?? "";
   const sr = useSR(symbol, srExpiry, basis, srOn && !!srExpiry && !rp);
   const levels = rp ? past.data?.sr : sr.data;
-  const lines = useMemo(() => (srOn ? srLines(levels) : []), [srOn, levels]);
+  const lines = useMemo(() => (srOn ? srLines(levels, weaknessBase) : []), [srOn, levels, weaknessBase]);
 
   const bf = sum.status?.backfill ?? null;
   const bfSeq = bf?.seq ?? 0;
@@ -230,8 +255,9 @@ export function Desk({ symbol, symbols, onPick, pinFromChain, strikeParam, missi
   };
 
   return (
-    <div className="flex min-h-[calc(100dvh-24px)] flex-col gap-2 pt-2 md:h-[calc(100dvh-16px)] md:min-h-0">
+    <div className={full ? "flex h-[calc(100dvh-8px)] flex-col gap-2 pt-2" : "flex min-h-[calc(100dvh-24px)] flex-col gap-2 pt-2 md:h-[calc(100dvh-16px)] md:min-h-0"}>
       {rp && <div className="-mb-2 shrink-0">{rp.bar}</div>}
+      {!full && <>
       {/* ---- controls */}
       <div className={phone ? "flex shrink-0 flex-col gap-2" : "panel flex shrink-0 flex-nowrap items-center gap-2 overflow-x-auto p-2"}>
       <div className={phone ? "panel flex items-center gap-2 p-2" : "contents"}>
@@ -257,6 +283,8 @@ export function Desk({ symbol, symbols, onPick, pinFromChain, strikeParam, missi
           options={[{ value: "total", label: "Total vol" }, { value: "delta", label: "Delta" }]} />}
         <Toggle on={srOn} set={setSrOn} label="S/R" />
         <Toggle on={deltaOn} set={setDeltaOn} label="Δ pane" />
+        <button type="button" onClick={toggleFull} aria-label="Full chart view" title="Full view"
+          className="raised grid h-[34px] w-[34px] shrink-0 place-items-center text-muted hover:text-ink"><Maximize2 className="h-4 w-4" aria-hidden /></button>
         {!rp && <a href={`/history/orderflow?${qs({ s: symbol })}`} target="_blank" rel="noopener" title="Replay a past session in a new tab"
           className="raised inline-flex h-[34px] shrink-0 items-center gap-1.5 px-2.5 text-[13px] font-semibold text-muted hover:text-ink">
           <History className="h-4 w-4" aria-hidden /> Historical
@@ -290,9 +318,11 @@ export function Desk({ symbol, symbols, onPick, pinFromChain, strikeParam, missi
           onFeed={changeFeed} busy={feedBusy} error={feedErr} subs={sum.status?.subscriptions} backfill={bf} />
       </div>
 
+      </>}
+
       {/* ---- chart + candle profile panel (notices overlay the chart, so they never move the layout) */}
-      <div className={`flex gap-2 ${phone ? "flex-col" : "min-h-[380px] flex-1"}`}>
-      <div className={`panel relative min-w-0 flex-1 overflow-hidden p-1 dark:border-[#1e2738] dark:bg-[#070b14] ${phone ? "h-[64dvh] flex-none" : ""}`}>
+      <div className={`flex gap-2 ${full ? "min-h-0 flex-1" : phone ? "flex-col" : "min-h-[380px] flex-1"}`}>
+      <div className={`panel relative min-w-0 flex-1 overflow-hidden p-1 dark:border-[#1e2738] dark:bg-[#070b14] ${phone && !full ? "h-[64dvh] flex-none" : ""}`}>
         {(wsError || candleErr || (marketInfo && marketInfo.state !== "ready" && mode === "live")) && (
           <div className="absolute left-1/2 top-10 z-10 -translate-x-1/2 rounded-lg border border-line bg-surface px-3 py-1.5 text-[13px] shadow"
             role={wsError || candleErr ? "alert" : "status"}>
@@ -302,7 +332,7 @@ export function Desk({ symbol, symbols, onPick, pinFromChain, strikeParam, missi
             </span>
           </div>
         )}
-        <OrderFlowChart st={st} cfg={cfg.data} symbol={symbol} mode={mode} expiries={filter} tf={tf} srLines={lines}
+        <OrderFlowChart st={st} cfg={cfg.data} symbol={symbol} mode={mode} expiries={filter} tf={tf} srLines={lines} full={full} onFull={toggleFull}
           toggles={{ ladder: ladderOn, footprint: true, highlightStrike: strikeParam ? Number(strikeParam) : null,
             vp: vpOn, vpMode, zones: false, dpoc: false, delta: deltaOn }} />
         <LiveBadge state={rp ? "REPLAY" : sum.state} conn={rp ? "open" : conn} />

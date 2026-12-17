@@ -3,7 +3,7 @@
 import {
   CandlestickSeries, ColorType, createChart, CrosshairMode, HistogramSeries, LineSeries, type IChartApi, type ISeriesApi, type UTCTimestamp,
 } from "lightweight-charts";
-import { Crosshair, Maximize, Minus, Plus } from "lucide-react";
+import { Crosshair, Maximize, Maximize2, Minimize2, Minus, Plus } from "lucide-react";
 import { useEffect, useRef, useState } from "react";
 import { CandleCard } from "./CandleCard";
 import { api, qs } from "../lib/api";
@@ -31,14 +31,14 @@ const ANIM_FRAME_MS = 50;
 
 declare global { interface Window { __of?: { fps: number; frames: number; draws: number; candles: number; cellsMode: boolean } } }
 
-export function OrderFlowChart({ st, cfg, toggles, symbol, mode, expiries, tf, srLines, onPickCandle, onHoverCandle }:
-  { st: OrderFlowState; cfg: OfConfig; toggles: ChartToggles; symbol: string; mode: "live" | "replay"; expiries: string[] | null; tf: string; srLines: SrLine[];
+export function OrderFlowChart({ st, cfg, toggles, symbol, mode, expiries, tf, srLines, full, onFull, onPickCandle, onHoverCandle }:
+  { st: OrderFlowState; cfg: OfConfig; toggles: ChartToggles; symbol: string; mode: "live" | "replay"; expiries: string[] | null; tf: string; srLines: SrLine[]; full: boolean; onFull: () => void;
     onPickCandle?: (t: number | null) => void; onHoverCandle?: (t: number | null) => void }) {
   const el = useRef<HTMLDivElement>(null);
   const tip = useRef<HTMLDivElement>(null);
   const prims = useRef<{ fp: FootprintPrimitive; lad: LadderPrimitive; prof: ProfilePrimitive; sr: SrLinesPrimitive; chart: IChartApi; setDelta: (on: boolean) => void } | null>(null);
   const tz = usePrefs((p) => p.tz);
-  // candle card: follows the hovered candle (mouse) or stays on the tapped one (touch) until closed
+  // candle card: follows the bar hovered in the delta pane (mouse) or stays on the tapped one (touch) until closed
   const [card, setCard] = useState<{ t: number; x: number; pinned: boolean } | null>(null);
   const cardRef = useRef(card);
   cardRef.current = card;
@@ -180,12 +180,14 @@ export function OrderFlowChart({ st, cfg, toggles, symbol, mode, expiries, tf, s
       return true;
     };
     const touch = window.matchMedia("(hover: none)").matches;
-    chart.subscribeClick((p) => {                 // click a candle -> its candle profile (+ the card on touch screens)
-      if (!p.point || lad.hit(p.point.x, p.point.y) !== null) return;
-      if (!p.paneIndex && hoverVp({ x: p.point.x, y: p.point.y })) { if (touch) setCard(null); return; }
+    // The candle card belongs to the delta pane (pane 1): hover a bar there, or tap it on a touch screen.
+    chart.subscribeClick((p) => {
+      if (!p.point) return;
+      const inDelta = p.paneIndex === 1;
+      if (!inDelta && (lad.hit(p.point.x, p.point.y) !== null || hoverVp({ x: p.point.x, y: p.point.y }))) { if (touch) setCard(null); return; }
       const lg = chart.timeScale().coordinateToLogical(p.point.x);
       const c = lg === null ? undefined : st.candles[Math.round(lg)];
-      if (touch) setCard(c ? { t: c.t, x: p.point.x, pinned: true } : null);
+      if (touch) setCard(inDelta && c && c.status !== "no_orderflow" ? { t: c.t, x: p.point.x, pinned: true } : null);
       else props.current.onPickCandle?.(c ? c.t : null);
     });
     let hoverT: number | null = null, hoverAt = 0, hoverTimer: ReturnType<typeof setTimeout> | null = null;
@@ -206,17 +208,23 @@ export function OrderFlowChart({ st, cfg, toggles, symbol, mode, expiries, tf, s
         if (!cardRef.current?.pinned) setCard(null);
         return;
       }
+      if (p.paneIndex === 1) {
+        if (lad.hoverBucket !== null) { lad.hoverBucket = null; lad.requestUpdate(); }
+        hideTip();
+        const lg = chart.timeScale().coordinateToLogical(x);
+        const i = lg === null ? -1 : Math.round(lg), c = st.candles[i];
+        hover(c && st.profiles.has(c.t) ? c.t : null);
+        if (touch) return;
+        if (!c || c.status === "no_orderflow") setCard(null);
+        else if (cardRef.current?.t !== c.t) setCard({ t: c.t, x: chart.timeScale().logicalToCoordinate(i as never) ?? x, pinned: false });
+        return;
+      }
+      if (!touch && cardRef.current) setCard(null);
       if (lad.hit(x, y) === null) {
         const lg = chart.timeScale().coordinateToLogical(x);
         const hc = lg === null ? undefined : st.candles[Math.round(lg)];
         hover(hc && st.profiles.has(hc.t) ? hc.t : null);
-        if (!touch) {
-          const cx = hc ? chart.timeScale().logicalToCoordinate(Math.round(lg!) as never) : null;
-          const cur = cardRef.current;
-          if (!hc || hc.status === "no_orderflow") { if (cur) setCard(null); }
-          else if (!cur || cur.t !== hc.t) setCard({ t: hc.t, x: cx ?? x, pinned: false });
-        }
-      } else if (!touch && cardRef.current) setCard(null);
+      }
       const b = lad.hit(x, y);
       if (b !== lad.hoverBucket) { lad.hoverBucket = b; lad.requestUpdate(); }
       if (b !== null) {
@@ -312,7 +320,7 @@ export function OrderFlowChart({ st, cfg, toggles, symbol, mode, expiries, tf, s
       <div ref={el} className="absolute inset-0" />
       <div ref={tip} className="of-tip" style={{ display: "none" }} role="tooltip" />
       {card && (card.pinned
-        ? <div className="absolute inset-x-2 bottom-2 z-20 flex justify-center">
+        ? <div className="absolute inset-x-2 top-2 z-20 flex justify-center">
             <CandleCard st={st} t={card.t} cfg={cfg} tz={tz} tf={tf} pinned onClose={() => setCard(null)} style={{ width: "min(100%, 440px)" }} />
           </div>
         : <div className="pointer-events-none absolute top-12 z-20"
@@ -324,6 +332,8 @@ export function OrderFlowChart({ st, cfg, toggles, symbol, mode, expiries, tf, s
         <button className={tool} aria-label="Zoom out" title="Zoom out" onClick={() => zoom(1 / 1.4)}><Minus className="h-4 w-4" /></button>
         <button className={tool} aria-label="Fit all" title="Fit all candles" onClick={() => prims.current?.chart.timeScale().fitContent()}><Maximize className="h-4 w-4" /></button>
         <button className={tool} aria-label="Go to live" title="Jump to the latest candle" onClick={() => prims.current?.chart.timeScale().scrollToRealTime()}><Crosshair className="h-4 w-4" /></button>
+        <button className={tool} aria-label={full ? "Close full chart view" : "Full chart view"} title={full ? "Close full view (Esc)" : "Full view"} onClick={onFull}>
+          {full ? <Minimize2 className="h-4 w-4" /> : <Maximize2 className="h-4 w-4" />}</button>
       </div>
     </div>
   );

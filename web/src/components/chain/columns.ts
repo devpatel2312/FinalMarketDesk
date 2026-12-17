@@ -7,8 +7,8 @@
  *
  *  Each column: display label, type (price | quantity | percent | greek | time), formatter (Indian
  *  grouping for the India chain), footer aggregate (sum for quantities, average for prices / ratios,
- *  latest for times - labelled) and highlight participation (every numeric column). Only fields Nubra sends:
- *  nothing is computed in the browser. */
+ *  latest for times - labelled) and highlight participation (every numeric column). Fields Nubra sends, plus
+ *  two the server calculates (app/chain.py with_custom); nothing is computed in the browser. */
 import catalog from "../../lib/fields.json";
 import { indian } from "../../lib/format";
 import type { Agg } from "../../lib/totals";
@@ -121,8 +121,15 @@ export function formatValue(d: ColDef, v: number | null, grouping: "indian" | "i
 }
 
 // ---------------------------------------------------------------- defaults, presets, migration
-/** Call side, outward -> strike; puts mirror: CE Volume | CE OI | CE LTP | Strike | PE LTP | PE OI | PE Volume */
-export const DEFAULT_COLUMNS = ["volume", "oi", "ltp"];
+/** Call side, outward -> strike; puts mirror: CE Volume | OI | Delta Wtd OI | Custom Delta | LTP | Strike | mirrored puts */
+export const DEFAULT_COLUMNS = ["volume", "oi", "dw_oi", "custom_delta", "ltp"];
+
+/** Saved columns from before the two calculated columns existed: they are added once, next to OI and LTP. */
+export function addCalculated(ids: string[]): string[] {
+  const out = ids.filter((c) => c !== "dw_oi" && c !== "custom_delta");
+  const oi = out.indexOf("oi"), at = oi < 0 ? Math.max(0, out.length - 1) : oi + 1;
+  return [...out.slice(0, at), "dw_oi", "custom_delta", ...out.slice(at)];
+}
 
 export const BUILTIN_PRESETS: { id: string; name: string; columns: string[] }[] = [
   { id: "builtin:default", name: "Default", columns: DEFAULT_COLUMNS },

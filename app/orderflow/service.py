@@ -236,6 +236,8 @@ class OrderFlowService:
             rt = self.runtimes.get(m)
             if rt and rt.state == "ready" and u in rt.source.store:
                 return rt
+        if any(r.state == "starting" for r in self.runtimes.values()):
+            raise KeyError("Order flow is still starting. It will load by itself in a moment.")
         states = {m: (r.state, r.error) for m, r in self.runtimes.items()}
         raise KeyError(f"{u}: no live market lists it (markets: {states})")
 

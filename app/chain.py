@@ -1,5 +1,5 @@
 """Live option-chain view: one row per strike with the CE / PE legs exactly as Nubra delivers them
-(no derived columns), plus footer totals and PCR / max pain."""
+(plus two calculated columns, see with_custom), plus footer totals and PCR / max pain."""
 from __future__ import annotations
 
 from datetime import date
@@ -68,6 +68,20 @@ def _leg(inst: Instrument, st: dict | None) -> dict | None:
     return leg
 
 
+def with_custom(leg: dict | None, underlying_change: float | None) -> dict | None:
+    """The two calculated columns:
+    dw_oi        = OI x delta without its sign (put deltas are negative), so never below 0
+    custom_delta = option LTP change / underlying change, both since the previous close"""
+    if leg is None:
+        return None
+    oi, delta, ltp, prev = (leg.get(k) for k in ("oi", "delta", "ltp", "prev_close"))
+    if oi is not None and delta is not None:
+        leg["dw_oi"] = round(oi * abs(delta))
+    if ltp is not None and prev and underlying_change:
+        leg["custom_delta"] = round((ltp - prev) / underlying_change, 4)
+    return leg
+
+
 def build_chain(master, get_state, symbol: str, expiry: date, basis: str = "spot",
                 today: date | None = None, ts: int | None = None) -> dict:
     """get_state(instrument_id) -> merged live state dict or None."""
@@ -84,7 +98,7 @@ def build_chain(master, get_state, symbol: str, expiry: date, basis: str = "spot
     for o in opts:
         lot = o.lot_size or lot
         r = by_k.setdefault(o.strike, {"strike": o.strike, "ce": None, "pe": None})
-        r["ce" if o.option_type == "CE" else "pe"] = _leg(o, get_state(o.instrument_id))
+        r["ce" if o.option_type == "CE" else "pe"] = with_custom(_leg(o, get_state(o.instrument_id)), chg)
     rows = [by_k[k] for k in sorted(by_k)]
     strikes = [r["strike"] for r in rows]
     atm = min(strikes, key=lambda k: abs(k - basis_price)) if strikes and basis_price else None

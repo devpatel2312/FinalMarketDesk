@@ -49,6 +49,7 @@ class _Book:
     price: tuple | None = None
     legs: dict = field(default_factory=dict)           # option key -> {"inst", "oi", "volume", "end"}
     rows: list[dict] = field(default_factory=list)
+    n: int = 0                                         # strikes each side the rows were made with (0 = all)
 
 
 class SRHistory:
@@ -83,11 +84,14 @@ class SRHistory:
         if st.get("state") == "error" and time.time() < st.get("retry", 0):
             return False
         day = rt.source.last_session_date(rt.source.store.info(k[0]).exchange)
-        if b is None or b.day != day or not b.end:
+        if b is None or b.day != day or not b.end or b.n != self._strikes(k[0]):
             return True
         # the live engine only knows what happened since the chain was (re)opened
         opened = self.core.loaded_at.get(k[0], 0) * 1000
         return b.end < min(opened, self._close_ms(rt, k[0], day)) - MIN
+
+    def _strikes(self, symbol: str) -> int:
+        return 0 if symbol in self.core.all_strikes else int(self.core.s.c("chain", "strikes", default=10))
 
     def _hours(self, rt, symbol: str) -> tuple[dtime, dtime]:
         o, c = self.of.s.sessions.get(rt.source.store.info(symbol).exchange, ("09:15", "15:30"))
@@ -129,7 +133,8 @@ class SRHistory:
         ks = sorted({i.strike for i in opts})
         if not ks:
             raise RuntimeError(f"{u} has no options for {expiry}")
-        n = int(self.core.s.c("chain", "strikes", default=10)) or len(ks)
+        b.n = self._strikes(u)
+        n = b.n or len(ks)
         lo, hi = float(b.price[1].min()), float(b.price[1].max())
         near = lambda p: min(range(len(ks)), key=lambda j: abs(ks[j] - p))
         keep = set(ks[max(0, near(lo) - n): near(hi) + n + 1])

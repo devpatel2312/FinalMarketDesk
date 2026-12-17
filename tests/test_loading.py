@@ -142,3 +142,24 @@ def test_closed_market_prices_come_once_from_rest(core, monkeypatch):
     r = TestClient(app).get("/api/quotes?group=NSE", headers={"x-api-key": core.s.admin_key or core.s.api_key or ""}).json()
     assert [x["symbol"] for x in r["rows"]] == core.group_symbols("NSE")
     assert r["rows"][0] == {"symbol": "NIFTY", "segment": "INDEX", "ltp": 110.0, "chg": 10.0, "chg_pct": 10.0}
+
+
+def test_all_strikes_only_for_the_chain_that_asks(core, monkeypatch):
+    now = [time.time()]
+    monkeypatch.setattr(core_mod.time, "time", lambda: now[0])
+    count = lambda u: sum(u in i and i.endswith(("CE", "PE")) for i in core.feed.ids)
+
+    async def go():
+        await core.load_symbol("NIFTY", None, True)
+        await core.load_symbol("BANKNIFTY")
+        assert count("NSE:NIFTY") == 120 and count("BANKNIFTY") == 42
+        assert "NIFTY" not in core.universe.windows                             # nothing to re-centre
+        await core.load_symbol("NIFTY")                                         # S/R polling leaves the choice alone
+        assert count("NSE:NIFTY") == 120
+        await core.load_symbol("NIFTY", None, False)
+        assert count("NSE:NIFTY") == 42
+        await core.load_symbol("NIFTY", None, True)
+        now[0] += core_mod.CHAIN_IDLE_S + 1
+        await core._drop_idle_chains()
+        assert core.all_strikes == set()                                        # back to the default next time
+    asyncio.run(go())

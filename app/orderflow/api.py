@@ -33,7 +33,7 @@ def make_router(svc: OrderFlowService) -> APIRouter:
         try:
             return svc.runtime_for(symbol, mode)
         except KeyError as e:
-            raise HTTPException(404, str(e))
+            raise HTTPException(404, e.args[0])
 
     @r.get("/config")
     async def config():
@@ -200,7 +200,7 @@ def make_router(svc: OrderFlowService) -> APIRouter:
         try:
             rt = svc.runtime_for(symbol, mode)
         except KeyError as e:
-            await ws.send_bytes(orjson.dumps({"type": "error", "error": str(e)}))
+            await ws.send_bytes(orjson.dumps({"type": "error", "error": e.args[0]}))
             await ws.close(code=4404)
             return
         u = symbol.upper()

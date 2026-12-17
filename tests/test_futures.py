@@ -194,3 +194,27 @@ def test_futures_are_fetched_on_click_and_not_streamed(monkeypatch, tmp_path):
     assert sorted(calls) == sorted([f.symbol, IDX.symbol])
     c.get("/api/futures/summary?symbol=NIFTY", headers=key)
     assert len(calls) == 2                                                # a double click is one request
+
+
+def test_calculated_chain_columns():
+    """Delta Wtd OI = OI x |delta|; Custom Delta = option change / index change, both since the previous close."""
+    from types import SimpleNamespace
+    from app.chain import build_chain
+    from app.livestate import LiveState
+    from app.models import Event
+    e = date(2026, 12, 29)
+    legs = {t: Instrument(f"NSE:NIFTY:{t}", "nubra", "NSE", "option", "NIFTY", t, expiry=e, strike=25650.0, option_type=t, lot_size=65) for t in ("CE", "PE")}
+    items = {"NSE:NIFTY": IDX, **{i.instrument_id: i for i in legs.values()}}
+    m = SimpleNamespace(items=items, get=items.get)
+    live = LiveState(m)
+    ev = lambda iid, kind, **f: live.on_event(Event(iid, "PROD", "nubra", 1, 1, kind, f))
+    ev("NSE:NIFTY", "snapshot", ltp=25700.0, prev_close=25600.0)
+    ev("NSE:NIFTY:CE", "greeks", ltp=220.0, chg_feed=10.0, delta=0.55, oi=1000)                 # previous close 200
+    ev("NSE:NIFTY:PE", "greeks", ltp=90.0, chg_feed=-25.0, delta=-0.45, oi=2000)                # previous close 120
+    ev("NSE:NIFTY:CE", "depth", ltp=250.0, bids=[], asks=[])                                    # newer price, older change %
+    row = build_chain(m, live.snapshot, "NIFTY", e, today=TODAY)["rows"][0]
+    assert (row["ce"]["dw_oi"], row["pe"]["dw_oi"]) == (550, 900)
+    assert row["ce"]["prev_close"] == 200 and row["ce"]["custom_delta"] == 0.5                  # (250 - 200) / 100
+    assert row["pe"]["custom_delta"] == -0.3
+    ev("NSE:NIFTY", "snapshot", ltp=25600.0)                                                    # no index change: no value
+    assert "custom_delta" not in build_chain(m, live.snapshot, "NIFTY", e, today=TODAY)["rows"][0]["ce"]

@@ -188,9 +188,9 @@ def create_app(s: settings_mod.Settings | None = None) -> FastAPI:
 
     # ------------------------------------------------------------ option chain + support / resistance
     @app.get("/api/chain/live")
-    async def chain_live(symbol: str, expiry: str | None = None, basis: str = Query("spot", pattern="^(spot|future)$")):
+    async def chain_live(symbol: str, expiry: str | None = None, strikes: str | None = Query(None, pattern="^(all|near)$"), basis: str = Query("spot", pattern="^(spot|future)$")):
         sym = symbol.upper()
-        await core.load_symbol(sym, expiry)
+        await core.load_symbol(sym, expiry, None if strikes is None else strikes == "all")
         if basis == "future":
             await core.load_future_basis(sym)
         return core.chain(sym, expiry_or_first(sym, expiry), basis)

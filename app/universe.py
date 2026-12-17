@@ -99,7 +99,7 @@ def build_india(master: list[Instrument], cfg: dict, now: datetime, spot: dict[s
         if current_only:
             exps = [e for k, e in enumerate(exps) if k == 0 or e.isoformat() in extra.get(u, ())]
         out = [o for o in lst if o.expiry in set(exps)]
-        if near_n and out:
+        if near_n and out and u not in (cfg.get("all_strikes") or ()):
             px = spot.get(u) or next((o.meta.get("underlying_prev_close") for o in out if o.meta.get("underlying_prev_close")), None)
             ks = [o.strike for o in out]
             if px and not min(ks) <= px <= max(ks):      # a previous close in another unit (MCX SILVER): not usable

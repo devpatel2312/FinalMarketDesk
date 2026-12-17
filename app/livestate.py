@@ -55,6 +55,9 @@ class LiveState:
         for k, v in f.items():          # ltp / volume / oi / greeks and any other numeric field
             if k not in ("bids", "asks", "ts") and _is_num(v):
                 st[k] = v
+        if ev.kind == "greeks" and f.get("ltp") and _is_num(f.get("chg_feed")) and f["chg_feed"] > -100:
+            # an option's change comes in % together with its LTP: that pair gives the previous close exactly
+            st["prev_close"] = round(f["ltp"] / (1 + f["chg_feed"] / 100), 2)
         st["ts"] = ev.ts_exchange
         if iid in self.book:
             self.book[iid]["ltp"] = st.get("ltp")

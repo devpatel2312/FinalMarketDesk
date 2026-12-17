@@ -1,4 +1,4 @@
-// "What happened inside this candle?" card: hover a candle (desktop) or tap it (phone).
+// "What happened inside this candle?" card: hover its bar in the delta pane (desktop) or tap it (phone).
 // Price ladder of the candle's footprint - BID · SELL | ASK · BUY - with a mini candle, the buy / sell totals and
 // the verdict. Only prices that actually traded are listed.
 import { X } from "lucide-react";

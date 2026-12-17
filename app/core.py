@@ -46,6 +46,7 @@ class LiveCore:
         self.hub = Hub(self.live, self.chain, sr_payload=self.sr.ws_payload)
         self.universe: Universe | None = None
         self.loaded_symbols: set[str] = set()            # option chains in use (opened by a page)
+        self.all_strikes: set[str] = set()               # chains shown with every strike instead of ATM +/- N
         self.loaded_at: dict[str, float] = {}            # symbol -> since when its chain (or a further expiry) streams
         self.touched: dict[str, float] = {}              # symbol -> last time a page asked for its chain
         self.price_watch: dict[str, float] = {}          # price list -> watched until
@@ -92,16 +93,22 @@ class LiveCore:
         cfg["option_strikes"] = int(self.s.c("chain", "strikes", default=10))
         cfg["current_expiry_only"] = bool(self.s.c("chain", "current_expiry_only", default=True))
         cfg["extra_expiries"] = self.extra_expiries
+        cfg["all_strikes"] = self.all_strikes
         cfg["mcx_option_expiries"] = self.s.c("mcx", "option_expiries", default=2)
         return cfg
 
-    async def load_symbol(self, symbol: str, expiry: str | None = None) -> bool:
-        """Subscribe one configured underlying (and an expiry other than the current one) when its chain is opened."""
+    async def load_symbol(self, symbol: str, expiry: str | None = None, all_strikes: bool | None = None) -> bool:
+        """Subscribe one configured underlying (and an expiry other than the current one) when its chain is opened.
+        all_strikes: every strike or only ATM +/- N; None = leave it as the page last chose."""
         sym = symbol.upper().strip()
         if sym not in self.chain_symbols() or not self.nubra_ready:
             return False
         self.touched[sym] = time.time()
         async with self._universe_lock:
+            if all_strikes is not None and all_strikes != (sym in self.all_strikes):
+                (self.all_strikes.add if all_strikes else self.all_strikes.discard)(sym)
+                if sym in self.loaded_symbols:
+                    await self.rebuild_universe(f"{sym} {'all' if all_strikes else 'near'} strikes")
             if sym not in self.loaded_symbols:
                 self.loaded_symbols.add(sym)
                 self.loaded_at[sym] = time.time()
@@ -122,6 +129,7 @@ class LiveCore:
             async with self._universe_lock:
                 self.loaded_symbols -= idle
                 self.future_basis_symbols -= idle
+                self.all_strikes -= idle
                 for u in idle:
                     self.touched.pop(u, None)
                     self.extra_expiries.pop(u, None)

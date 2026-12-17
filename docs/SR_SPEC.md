@@ -100,7 +100,7 @@ then tracked to now. Nothing is stored: every change is kept in memory for the d
   - A challenger **above** the level at **75% or more** → **WTT**.
   - A challenger **below** the level at 75% or more → **WTB**.
   - Challengers on **both** sides: the larger % wins. If they are within **5 points** of each
-    other, the **previous** lean is kept (STRONG stays STRONG).
+    other, a level that already was WTT / WTB keeps it; otherwise the larger side is used. Never Strong.
   - No challenger → **STRONG**.
 - **"OI+VOL" levels** run the lean on both metrics and use the metric whose top challenger % is
   higher.

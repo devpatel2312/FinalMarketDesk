@@ -79,8 +79,8 @@ def test_both_within_5_points_keeps_previous_lean():
     r.step({23900: 1000, 23850: 800, 23950: 860})                       # 86 vs 80: WTT wins
     assert r.S == "S_WTT"
     r3 = Run()
-    r3.step({23900: 1000, 23850: 800, 23950: 820})                      # from STRONG: keep STRONG
-    assert r3.S == "S_STRONG"
+    r3.step({23900: 1000, 23850: 800, 23950: 820})                      # nothing to keep: the larger side, never Strong
+    assert r3.S == "S_WTT"
 
 
 def test_oi_plus_vol_level_uses_metric_with_higher_challenger():

@@ -65,15 +65,19 @@ export default function OptionChainPage() {
   const [futFor, setFutFor] = useState<string | null>(null);      // symbol whose futures were asked for
   const futOpen = futFor === symbol;
   const basis = p.basis;
+  const strikesChoice = rp ? rp.info.strikes : params.get("n") === "all" ? "all" : "10";
+  const allStrikes = strikesChoice === "all";
 
   const q = useQuery({
-    queryKey: ["chain", symbol, params.get("e"), basis],
-    queryFn: () => api<Chain>(`/api/chain/live?${qs({ symbol, expiry: params.get("e") ?? exps.data?.[0], basis })}`),
+    queryKey: ["chain", symbol, params.get("e"), basis, allStrikes],
+    queryFn: () => api<Chain>(`/api/chain/live?${qs({ symbol, expiry: params.get("e") ?? exps.data?.[0], basis, strikes: allStrikes ? "all" : "near" })}`),
     enabled: !rp && !!exps.data,
     refetchInterval: usePollingInterval(),
   });
-  const past = useQuery({ queryKey: ["replay-chain", rp?.key, rp?.t], enabled: !!rp, placeholderData: (prev) => prev,
-    queryFn: () => api<Clock & { chain: Chain; sr: SRCurrent | null }>(`/api/replay/chain?${rp!.q()}`) });
+  const needPrev = p.columns.includes("custom_delta");        // historical view: closing prices of the day before
+  const past = useQuery({ queryKey: ["replay-chain", rp?.key, rp?.t, needPrev], enabled: !!rp,
+    refetchInterval: (x) => (x.state.data?.prev?.state === "running" ? 1_000 : false), placeholderData: (prev) => prev,
+    queryFn: () => api<Clock & { chain: Chain; sr: SRCurrent | null; prev: { state: string } | null }>(`/api/replay/chain?${rp!.q({ prev: needPrev })}`) });
   const expiry = rp?.info.expiry ?? params.get("e") ?? q.data?.expiry ?? exps.data?.[0] ?? "";
   const expiryList: string[] = rp?.info.expiries ?? exps.data ?? [];
 
@@ -111,7 +115,7 @@ export default function OptionChainPage() {
     });
   }, []));
 
-  const rows = useMemo(() => (chain ? window_(chain.rows, chain.atm, p.strikesAround) : []), [chain, p.strikesAround]);
+  const rows = useMemo(() => (chain ? window_(chain.rows, chain.atm, allStrikes ? 0 : p.strikesAround) : []), [chain, p.strikesAround, allStrikes]);
   const pull = usePullToRefresh(() => q.refetch());
   const grouping = "indian";
   const dataTs = chain?.data_ts ?? null;
@@ -179,7 +183,13 @@ export default function OptionChainPage() {
   }, [phone, futOpen]);
 
   const setSymbol = (s: string) => (rp ? rp.set({ s }) : setParams({ s }));
-  const setExpiry = (e: string) => (rp ? rp.set({ e }) : setParams({ s: symbol, e }));
+  const setExpiry = (e: string) => (rp ? rp.set({ e }) : setParams({ s: symbol, e, ...(allStrikes ? { n: "all" } : {}) }));
+  const setStrikes = (n: string) => {
+    if (rp) return rp.set({ n });
+    const q = new URLSearchParams(params);
+    if (n === "all") q.set("n", "all"); else q.delete("n");
+    setParams(q);
+  };
 
   return (
     <div {...pull}>
@@ -196,6 +206,9 @@ export default function OptionChainPage() {
       <div className="panel mb-3 flex flex-wrap items-center gap-2 p-2.5">
         <Select label="Symbol" value={symbol} onChange={setSymbol} options={symbols.map((s) => ({ value: s, label: s }))} />
         <Select label="Expiry" value={expiry} onChange={setExpiry} options={expiryList.map((e) => ({ value: e, label: e }))} />
+        <Select label="Strikes" value={strikesChoice} onChange={setStrikes}
+          options={[...new Set(["10", ...(allStrikes ? [] : [strikesChoice]), "all"])].map((n) => ({ value: n, label: n === "all" ? "All strikes" : `${Number(n) * 2} strikes (${n} + ${n})` }))} />
+        {!rp && q.isFetching && <span role="status" className="text-[13px] text-muted">loading strikes…</span>}
         <button type="button" onClick={toggleFull} className="raised grid h-[38px] w-[38px] place-items-center text-muted hover:text-ink"
           aria-label={full ? "Close full option chain view" : "Full option chain view"} title={full ? "Close full view (Esc)" : "Full view"}>
           {full ? <Minimize2 className="h-4 w-4" aria-hidden /> : <Maximize2 className="h-4 w-4" aria-hidden />}

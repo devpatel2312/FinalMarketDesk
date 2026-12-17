@@ -13,7 +13,7 @@ import logging
 import pickle
 import time
 from collections import OrderedDict
-from dataclasses import dataclass, field
+from dataclasses import dataclass, field, replace
 from datetime import date, datetime, time as dtime, timedelta
 from types import SimpleNamespace
 
@@ -73,7 +73,8 @@ class DaySet:
     prev_close: float | None
     opts: list[Opt]
     lot: int = 1
-    # previous session's close: {"ts", "price", "legs": [(strike, is call, OI, volume)]}; loaded with the events drawer
+    # previous session's close: {"ts", "price", "legs": [(strike, is call, OI, volume, LTP)]};
+    # loaded with the events drawer or the Custom Delta column
     before: dict | None = None
     derived: dict = field(default_factory=dict)      # rebuilt after loading, not saved
 
@@ -180,6 +181,8 @@ class ReplayService:
         try:
             with gzip.open(p, "rb") as f:                # written only by this app, into its own data folder
                 version, ds = pickle.load(f)
+            if version == VERSION and ds.before and len(ds.before["legs"][0]) < 5:
+                ds.before = None                         # saved before closing prices were kept
             return ds if version == VERSION else None
         except Exception as e:
             log.warning("saved day %s is not readable (%s): loading it again", p.name, e)
@@ -188,15 +191,13 @@ class ReplayService:
     def _write(self, key: tuple, ds: DaySet) -> None:
         self.dir.mkdir(parents=True, exist_ok=True)
         tmp = self._path(key).with_suffix(".tmp")
-        derived, ds.derived = ds.derived, {}
+        saved = replace(ds, derived={})                  # a copy: pages keep reading `ds` while this is written
         try:
             with gzip.open(tmp, "wb", compresslevel=1) as f:
-                pickle.dump((VERSION, ds), f, protocol=pickle.HIGHEST_PROTOCOL)
+                pickle.dump((VERSION, saved), f, protocol=pickle.HIGHEST_PROTOCOL)
             tmp.replace(self._path(key))
         except OSError as e:
             log.warning("could not save %s: %s", tmp.name, e)
-        finally:
-            ds.derived = derived
 
     async def _contracts(self, rt, u: str, info, day: date) -> tuple[list, list]:
         """Options and futures as they were listed on that day (expired contracts are gone from today's list)."""
@@ -376,7 +377,7 @@ class ReplayService:
         if before:
             near = self._near(np.array(sorted({k for k, *_ in before["legs"]})), before["price"], ds.n)
             calls, puts = {}, {}
-            for k, ce, oi, vol in before["legs"]:
+            for k, ce, oi, vol, _ in before["legs"]:
                 if near[0] <= k <= near[1]:
                     (calls if ce else puts)[k] = (oi, vol)
             e.evaluate(calls, puts, before["price"], before["ts"], "")
@@ -450,6 +451,7 @@ class ReplayService:
             greeks = {"iv": iv * 100, "delta": black76_delta(F, K, T, iv, ce), "gamma": df * _npdf(d1) / (F * v),
                       "vega": black76_vega(F, K, T, iv, df) / 100,
                       "theta": (r * np.nan_to_num(g["ltp"]) - df * F * _npdf(d1) * iv / (2 * np.sqrt(T))) / 365}
+        closes = {(k, ce): px for k, ce, _, _, px in ds.before["legs"]} if ds.before else {}
         for j, o in enumerate(shown):
             i = o.inst
             iid = option_id(ex, u, i.expiry, i.strike, i.opt.value)
@@ -458,6 +460,8 @@ class ReplayService:
             first = o.trades.oi[0] if o.trades.oi.size else np.nan
             raw = {**{k: x[j] for k, x in g.items() if k != "iv"}, **{k: x[j] for k, x in greeks.items()}, "prev_oi": first}
             st = {k: round(float(x), 6) for k, x in raw.items() if np.isfinite(x)}
+            if st and (pc := closes.get((i.strike, i.opt is OptType.CE))):
+                st["prev_close"] = round(pc, 2)
             if st:
                 states[iid] = {**st, "lot_size": int(i.lot_size or 1), "ts": t}
         out = build_chain(SimpleNamespace(items=items, get=items.get), states.get, u, ds.expiry, "spot", today=ds.day, ts=t)
@@ -476,7 +480,7 @@ class ReplayService:
                 "bid": num(o.grid["bid"][s[-1]]), "ask": num(o.grid["ask"][s[-1]])}
 
     async def _load_before(self, key: tuple, ds: DaySet) -> None:
-        """Closing OI and volume of the session before (a few 1-minute requests), kept with the saved day."""
+        """Closing OI, volume and price of the session before (a few 1-minute requests), kept with the saved day."""
         st = ds.derived["before"]
         try:
             if not ds.context:
@@ -488,13 +492,16 @@ class ReplayService:
             options = [i for i in options if i.expiry == ds.expiry] or [o.inst for o in ds.opts]
             lo, hi = self._near(np.array(sorted({i.strike for i in options})), price, ds.n)
             want = sorted((i for i in options if lo <= i.strike <= hi), key=lambda i: abs(i.strike - price))[:MAX_OPTIONS]
+            # also the strikes shown during the day, for their price change
+            have = {(i.strike, i.opt) for i in want}
+            want += [o.inst for o in ds.opts if (o.inst.strike, o.inst.opt) not in have]
             legs = []
-            async for part, got in rt.backfill._options(ds.exchange, want, end - BEFORE_CLOSE_MS, end, SR_FIELDS, "1m", PER_REQUEST):
+            async for part, got in rt.backfill._options(ds.exchange, want, end - BEFORE_CLOSE_MS, end, [*SR_FIELDS, "close"], "1m", PER_REQUEST):
                 for i in part:
                     ser = got.get(i.symbol) or {}
                     if ser:
-                        oi, vol = (_last(ser.get(f), end, 0) for f in SR_FIELDS)
-                        legs.append((i.strike, i.opt is OptType.CE, oi, vol))
+                        oi, vol, px = (_last(ser.get(f), end, 0) for f in (*SR_FIELDS, "close"))
+                        legs.append((i.strike, i.opt is OptType.CE, oi, vol, px / nb.PAISE or None))
             if not legs:
                 raise RuntimeError("Nubra has no option history for the session before")
             ds.before = {"ts": end, "price": price, "legs": legs}
@@ -506,13 +513,17 @@ class ReplayService:
             log.warning("replay %s: previous close: %s", key, e)
             st.update(state="error", error=str(e)[:160], retry=time.time() + 60)
 
-    def events(self, key: tuple, ds: DaySet, t: int) -> dict:
-        """Changes of the levels from the previous session's close up to t; that close is loaded on the first call."""
+    def need_before(self, key: tuple, ds: DaySet) -> dict:
+        """Starts loading the previous session's close when it is not there yet; returns {state, error}."""
         st = ds.derived.setdefault("before", {"state": "done" if ds.before else "new", "error": None})
         if st["state"] == "new" or (st["state"] == "error" and time.time() >= st["retry"]):
             st.update(state="running", error=None)
             ds.derived["before_task"] = asyncio.create_task(self._load_before(key, ds), name=f"replay-before-{ds.symbol}")
-        return {"history": {"state": st["state"], "error": st["error"]},
+        return {"state": st["state"], "error": st["error"]}
+
+    def events(self, key: tuple, ds: DaySet, t: int) -> dict:
+        """Changes of the levels from the previous session's close up to t; that close is loaded on the first call."""
+        return {"history": self.need_before(key, ds),
                 "symbol": ds.symbol, "expiry": ds.expiry.isoformat(), "date": ds.day.isoformat(),
                 "events": [e for e in ds.derived["sr_events"] if e["ts"] <= t]}
 
@@ -609,9 +620,11 @@ def make_router(svc: ReplayService) -> APIRouter:
         return svc.load(key, True) if refresh else svc.status(key)
 
     @r.get("/chain")
-    async def chain(t: int, symbol: str = S, day: str | None = D, expiry: str = E, strikes: str = N):
-        ds, t = at(svc.key(symbol, day, expiry, strikes), t)
-        return {**svc.clock(ds, t), "chain": svc.chain(ds, t), "sr": svc.levels(ds, t)}
+    async def chain(t: int, symbol: str = S, day: str | None = D, expiry: str = E, strikes: str = N, prev: bool = False):
+        """prev: the Custom Delta column is shown and needs the options' previous close."""
+        key = svc.key(symbol, day, expiry, strikes)
+        ds, t = at(key, t)
+        return {**svc.clock(ds, t), "prev": svc.need_before(key, ds) if prev else None, "chain": svc.chain(ds, t), "sr": svc.levels(ds, t)}
 
     @r.get("/events")
     async def events(t: int, symbol: str = S, day: str | None = D, expiry: str = E, strikes: str = N):

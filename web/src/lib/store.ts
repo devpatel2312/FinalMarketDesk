@@ -1,7 +1,7 @@
 /** Preferences (localStorage only - never market data) and connection status. */
 import { create } from "zustand";
 import { persist } from "zustand/middleware";
-import { DEFAULT_COLUMNS, migrateColumns } from "../components/chain/columns";
+import { addCalculated, DEFAULT_COLUMNS, migrateColumns } from "../components/chain/columns";
 
 export type Theme = "system" | "dark" | "light";
 
@@ -28,6 +28,7 @@ export interface Prefs {
   basis: "spot" | "future";
   tz: string;
   strikesAround: number;           // 0 = all strikes
+  weaknessBase: number;            // % taken off the WTT / WTB % for the expected top / bottom lines
   dockCollapsed: boolean;
   chartPalette: "classic" | "mono";
   set: (p: Partial<Prefs>) => void;
@@ -38,18 +39,19 @@ export const usePrefs = create<Prefs>()(
     (set) => ({
       theme: "system", threshold: 75, highlightOn: true, maxOn: true, nearOn: true, highlightColumns: ["volume", "oi"],
       colorMax: "#3B7BFF", colorNear: "#FFD23F", columns: DEFAULT_CALL_COLUMNS, columnPresets: [],
-      basis: "spot", tz: "Asia/Kolkata", strikesAround: 0, dockCollapsed: false, chartPalette: "classic",
+      basis: "spot", tz: "Asia/Kolkata", strikesAround: 0, weaknessBase: 40, dockCollapsed: false, chartPalette: "classic",
       set: (p) => set(p),
     }),
     {
-      name: "prefs", version: 5,
+      name: "prefs", version: 6,
       // v5: reduce the built-in Default preset to Volume, OI and LTP. Preserve custom selections.
+      // v6: Delta Wtd OI and Custom Delta are added once to saved columns (they can be removed again).
       migrate: (state: any) => {
         const cols: string[] = state?.columns ?? DEFAULT_CALL_COLUMNS;
         const same = OLD_DEFAULTS.some((old) => cols.length === old.length && cols.every((c, i) => c === old[i]));
         const { baseline: _b, ...rest } = state ?? {};
         return { ...rest, columnPresets: state?.columnPresets ?? [],
-          columns: same ? DEFAULT_CALL_COLUMNS : migrateColumns(cols) };
+          columns: same ? DEFAULT_CALL_COLUMNS : addCalculated(migrateColumns(cols)) };
       },
     },
   ),
