@@ -2,10 +2,12 @@
  *  strike + ONE metric label + ONE value (other metric only in the hover tooltip), and the state chip
  *  (colour + label + arrow + x2/x3 badge - colour is never the only signal). */
 import { ArrowDown, ArrowUp } from "lucide-react";
-import type { SRSide } from "../../lib/sr";
-import { levelView } from "../../lib/srLevel";
+import type { SREvent, SRSide } from "../../lib/sr";
+import { describe } from "../../lib/srEvents";
+import { levelView, withEvent } from "../../lib/srLevel";
 import { isDark } from "../../lib/srTokens";
-import { STATES, stateStyle, stateTitle } from "../../lib/states";
+import { COLOURS, lighten, STATES, stateStyle, stateTitle } from "../../lib/states";
+import { usePrefs } from "../../lib/store";
 
 export function StateChip({ code }: { code: string }) {
   const d = STATES[code];
@@ -21,20 +23,35 @@ export function StateChip({ code }: { code: string }) {
   );
 }
 
+/** An event by name: "Sup (WTT) Shifted from Bottom". */
+export function EventChip({ e }: { e: Pick<SREvent, "side" | "state" | "origin"> }) {
+  const d = describe(e), c = COLOURS[d.colour], Arrow = d.up ? ArrowUp : ArrowDown;
+  return (
+    <span className="inline-flex min-w-[9.5rem] items-center gap-1 rounded-lg px-2 py-0.5 text-[11.5px] font-bold md:min-w-0 md:whitespace-nowrap" data-testid="sr-event-name"
+      style={{ background: c.fill, color: c.text, border: `1px solid ${isDark() ? lighten(c.fill, 0.45) : c.text}` }}>
+      <Arrow className="h-3.5 w-3.5 shrink-0" aria-hidden />{d.name}
+    </span>
+  );
+}
+
 export function LevelCard({ title, side, fmt, align = "start", status, onOpen }:
   { title: "Resistance" | "Support"; side: SRSide | null | undefined; fmt: (n: number) => string;
     tone?: "up" | "down"; align?: "start" | "end"; status?: string; onOpen?: () => void }) {
-  const v = levelView(side, fmt);
-  const code = side?.state?.code;
-  const edge = code && STATES[code] ? stateStyle(code, isDark()).background : "var(--line)";
+  const rise = usePrefs((p) => p.srRise);
+  const { level, now } = side ? withEvent(side, rise) : { level: null, now: null };
+  const v = levelView(level, fmt);
+  const ev = now && side ? { ...now, side: side.side } : null, d = ev && describe(ev);
+  const code = ev ? undefined : side?.state?.code;               // a server without `events`: its own state
+  const text = d ? `${d.name}: ${d.signal}` : code ? stateTitle(code) : "";
+  const edge = d ? COLOURS[d.colour].fill : code && STATES[code] ? stateStyle(code, isDark()).background : "var(--line)";
   return (
     <div className={`panel flex flex-col justify-center gap-1.5 px-4 py-3 ${align === "end" ? "md:items-end" : ""} ${onOpen ? "cursor-pointer transition-colors hover:border-accent focus-visible:border-accent" : ""}`}
       style={{ borderLeft: `5px solid ${edge}` }}
       role={onOpen ? "button" : undefined} tabIndex={onOpen ? 0 : undefined} data-testid={`sr-card-${title.toLowerCase()}`}
       onClick={onOpen}
       onKeyDown={onOpen ? (e) => { if (e.key === "Enter" || e.key === " ") { e.preventDefault(); onOpen(); } } : undefined}
-      title={v ? `${v.tooltip}${code ? `\n${stateTitle(code)}` : ""}` : undefined}
-      aria-label={v ? `${onOpen ? "Open history: " : ""}${title} ${v.strike}, ${v.label}, ${v.pctKind ?? ""} ${v.pct}${v.pctStrike ? ` at ${v.pctStrike}` : ""}${code ? `, ${stateTitle(code)}` : ""}` : `${title}: ${status ?? "waiting for data"}`}>
+      title={v ? `${v.tooltip}${text ? `\n${text}` : ""}` : undefined}
+      aria-label={v ? `${onOpen ? "Open history: " : ""}${title} ${v.strike}, ${v.label}, ${v.pctKind ?? ""} ${v.pct}${v.pctStrike ? ` at ${v.pctStrike}` : ""}${text ? `, ${text}` : ""}` : `${title}: ${status ?? "waiting for data"}`}>
       <span className="text-[13px] font-semibold text-muted">{title}</span>
       {v ? (
         <>
@@ -44,6 +61,9 @@ export function LevelCard({ title, side, fmt, align = "start", status, onOpen }:
             <span className="num text-[16px] font-bold" data-testid="sr-pct">{v.pct}</span>
             {v.pctStrike && <span className="num text-[12.5px] text-muted" title={`${v.pctKind} strike`}>@ {v.pctStrike}</span>}
           </span>
+          {ev && d && <span className="flex flex-wrap items-center gap-2"><EventChip e={ev} />
+            <span className={`text-[12.5px] font-semibold ${d.up ? "text-up" : "text-down"}`}>{d.signal}</span>
+            {ev.moving && <span className="text-[11.5px] text-muted">settling…</span>}</span>}
           {code && <span className="flex items-center gap-2"><StateChip code={code} />
             {side?.settling && <span className="text-[11.5px] text-muted">settling…</span>}</span>}
         </>

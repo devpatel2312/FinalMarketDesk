@@ -4,6 +4,8 @@
  *    WTB (incl. shift down + WTB) -> the challenger BELOW the level
  *    STRONG / plain shift         -> the closest any other strike gets (how far from the 75% line)
  *  The raw OI / volume numbers only appear in the hover tooltip. */
+import type { SRNow } from "./sr";
+
 export interface LevelInput {
   strike: number | null;
   label: "OI" | "VOL" | "OI+VOL";
@@ -14,6 +16,15 @@ export interface LevelInput {
   state?: { code: string };
   up_strike?: number | null; up_pct?: number;
   down_strike?: number | null; down_pct?: number;
+}
+
+/** The level with the state the events list has for the chosen rise: the card and the drawer say the same. */
+export function withEvent<T extends LevelInput & { events?: SRNow[] }>(l: T, rise: number): { level: LevelInput; now: SRNow | null } {
+  const now = l.events?.find((e) => !e.rises || e.rises.includes(rise)) ?? null;
+  if (!now) return { level: l, now };
+  const at = { strike: now.challenger, pct: now.pct ?? 0 }, none = { strike: null, pct: 0 };
+  const [up, dn] = now.state === "WTB" ? [none, at] : [at, none];
+  return { now, level: { ...l, state: undefined, lean: now.state, up_strike: up.strike, up_pct: up.pct, down_strike: dn.strike, down_pct: dn.pct } };
 }
 
 export interface LevelView {

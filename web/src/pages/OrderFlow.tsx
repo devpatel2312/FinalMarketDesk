@@ -231,10 +231,11 @@ export function Desk({ symbol, symbols, onPick, pinFromChain, strikeParam, missi
   // the option chain's support / resistance for the (first) followed expiry
   const basis = usePrefs((p) => p.basis);
   const weaknessBase = usePrefs((p) => p.weaknessBase);
+  const srRise = usePrefs((p) => p.srRise);
   const srExpiry = filter?.[0] ?? sum.selection?.selected[0] ?? "";
   const sr = useSR(symbol, srExpiry, basis, srOn && !!srExpiry && !rp);
   const levels = rp ? past.data?.sr : sr.data;
-  const lines = useMemo(() => (srOn ? srLines(levels, weaknessBase) : []), [srOn, levels, weaknessBase]);
+  const lines = useMemo(() => (srOn ? srLines(levels, weaknessBase, srRise) : []), [srOn, levels, weaknessBase, srRise]);
 
   // algo signals: the same algo as the testing page, on the session so far (or up to the replayed moment)
   const sig = useQuery({ queryKey: ["algo-signals", symbol, srExpiry, weaknessBase, rp?.key, rp?.t], enabled: sigOn && !!(rp || srExpiry),

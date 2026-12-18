@@ -4,7 +4,8 @@ import { memo, useEffect, useLayoutEffect, useMemo, useRef, useState } from "rea
 import { compactIndian, indian } from "../../lib/format";
 import { type ColumnStats, columnStats, mark, percentOfMax } from "../../lib/highlight";
 import { usePrefs } from "../../lib/store";
-import { findLevels, type Level, type Levels } from "../../lib/levels";
+import { findLevels, type Level, type Levels, withTags } from "../../lib/levels";
+import type { SRCurrent } from "../../lib/sr";
 import { AGG_LABEL, aggregate } from "../../lib/totals";
 import type { Chain, Row } from "../../lib/types";
 import { COL, type ColDef, colDef, type Ctx, formatValue } from "./columns";
@@ -39,6 +40,7 @@ interface Props {
   grouping?: "indian" | "intl";
   showDivider?: boolean;
   stickyTop?: number;            // px from the top where the column header sticks (height of the page's sticky block)
+  sr?: SRCurrent | null;         // the level cards' data: the RES / SUP / WTT / WTB tags follow it
   onSR?: (side: "S" | "R") => void;   // the S/R chips in OI/Volume cells open the S/R history drawer
   centerKey?: string;            // change it to re-centre the spot line (e.g. entering / leaving full view)
 }
@@ -51,7 +53,7 @@ export function fmtNum(v: number | null, decimals: number, grouping: "indian" | 
     : v.toLocaleString("en-US", { minimumFractionDigits: decimals, maximumFractionDigits: decimals });
 }
 
-export function ChainTable({ chain, rows, columns, flash, flashSeq, onStrike, grouping = "indian", showDivider = true, stickyTop = 0, centerKey = "", onSR }: Props) {
+export function ChainTable({ chain, rows, columns, flash, flashSeq, onStrike, grouping = "indian", showDivider = true, stickyTop = 0, centerKey = "", sr, onSR }: Props) {
   const p = usePrefs();
   const defs = columns.map(colDef).filter(Boolean) as ColDef[];
   const callDefs = defs;                       // left -> strike
@@ -60,7 +62,8 @@ export function ChainTable({ chain, rows, columns, flash, flashSeq, onStrike, gr
   const hl = { enabled: p.highlightOn, maxOn: p.maxOn, nearOn: p.nearOn, threshold: p.threshold, columns: p.highlightColumns };
 
   // support / resistance (+ WTT / WTB) for the OI and Volume columns, over the whole chain
-  const levels = useMemo(() => findLevels(chain.rows, chain.atm, p.threshold), [chain.rows, chain.atm, p.threshold]);
+  const columnLevels = useMemo(() => findLevels(chain.rows, chain.atm, p.threshold), [chain.rows, chain.atm, p.threshold]);
+  const levels = useMemo(() => withTags(columnLevels, sr, p.srRise), [columnLevels, sr, p.srRise]);
 
   // per-column stats over the visible strikes
   const stats = useMemo(() => {
@@ -250,10 +253,12 @@ function levelMark(l: Level | null, strike: number, v: number, hl: RowProps["hl"
   if (!l || !l.max) return { m: null, pom: null, tag: "" };
   const pom = (Math.abs(v) / l.max) * 100;
   if (!hl.enabled) return { m: null, pom, tag: "" };
-  if (hl.maxOn && strike === l.strike) return { m: "max", pom: 100, tag: l.side === "ce" ? "RES" : "SUP" };
-  if (hl.nearOn && strike === l.weakStrike) return { m: "weak", pom, tag: l.type === "wtt" ? "WTT" : "WTB" };
-  if (hl.nearOn && l.range.has(strike) && pom >= hl.threshold) return { m: "near", pom, tag: "" };
-  return { m: null, pom, tag: "" };
+  const own = strike === l.strike ? (l.side === "ce" ? "RES" : "SUP") : strike === l.weakStrike ? (l.type === "wtt" ? "WTT" : "WTB") : "";
+  const tag = l.tags ? l.tags.get(strike) ?? "" : own, weak = tag === "WTT" || tag === "WTB";
+  if (hl.maxOn && strike === l.strike) return { m: "max", pom: 100, tag };
+  if (hl.nearOn && weak) return { m: "weak", pom, tag };
+  if (hl.nearOn && l.range.has(strike) && pom >= hl.threshold) return { m: "near", pom, tag };
+  return { m: null, pom, tag: weak || !hl.maxOn ? "" : tag };
 }
 
 const ChainRow = memo(function ChainRow({ style, template, row, rowIndex, chain, callDefs, putDefs, range, stats, levels, onSR, hl, flash, flashSeq,

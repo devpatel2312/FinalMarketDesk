@@ -9,7 +9,11 @@
  *    - its strike is above the level  -> WTT (weak towards top) on that strike
  *    - its strike is below the level  -> WTB (weak towards bottom) on that strike
  *    That 2nd-highest cell is shown in the darkest yellow. Otherwise the level is Strong.
+ *
+ *  This is per column. Once the server's level is known, withTags() replaces the tags by those of the level card.
  */
+import type { SRCurrent } from "./sr";
+import { withEvent } from "./srLevel";
 import type { Row } from "./types";
 
 export type Side = "ce" | "pe";
@@ -25,6 +29,7 @@ export interface Level {
   type: LevelType;
   weakStrike: number | null; // WTT / WTB strike (darkest yellow)
   weakPct: number | null;
+  tags?: Map<number, string>; // RES / SUP / WTT / WTB as on the level card; missing = use the column's own
   range: Set<number>;        // strikes considered (calls: ATM-1 and above, puts: ATM+1 and below)
 }
 
@@ -75,6 +80,23 @@ export function findLevels(rows: Row[], atm: number | null, threshold = 75): Lev
     resistance: { oi: findLevel(rows, "ce", "oi", atm, threshold), volume: findLevel(rows, "ce", "volume", atm, threshold) },
     support: { oi: findLevel(rows, "pe", "oi", atm, threshold), volume: findLevel(rows, "pe", "volume", atm, threshold) },
   };
+}
+
+/** Tags as on the level cards: the level in the column(s) it was picked by, and its WTT / WTB strike in the column that decided it. */
+export function withTags(l: Levels, sr: Pick<SRCurrent, "support" | "resistance"> | null | undefined, rise: number): Levels {
+  const one = (cols: Record<Field, Level | null>, side: SRCurrent["support"], name: string) => {
+    if (!side) return cols;
+    const { now } = withEvent(side, rise);
+    if (!now) return cols;
+    const put = (f: Field): Level | null => {
+      const c = cols[f], tags = new Map<number, string>();
+      if (side.leader_metric === f || side.leader_metric === "oi+vol") tags.set(side.strike, name);
+      if ((now.state === "WTT" || now.state === "WTB") && now.challenger !== null && (now.metric === f || now.metric === "either")) tags.set(now.challenger, now.state);
+      return c && { ...c, tags };
+    };
+    return { oi: put("oi"), volume: put("volume") };
+  };
+  return { resistance: one(l.resistance, sr?.resistance ?? null, "RES"), support: one(l.support, sr?.support ?? null, "SUP") };
 }
 
 export function levelLabel(l: Level | null, fmt: (n: number) => string): string {

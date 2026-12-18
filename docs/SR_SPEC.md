@@ -195,8 +195,27 @@ Clicking a level shows how its state changed over time, from the previous close 
 ### Contents, top to bottom
 
 1. **Now**: the state, level strike and metric label (OI / VOL / OI+VOL).
-2. **Events**, newest first: Time (HH:MM:SS), Support / Resistance strike, State (Strong / WTT / WTB), Challenger (strike and % of the level).
-   One row is added when the level strike, its state or the WTT / WTB strike changes. On a Strong row the challenger is the closest strike, below the threshold.
+2. **Previous strike counts again after a rise of N %** (1-20, default 5, saved in the browser).
+3. **Events**, newest first: Time, Event, Support / Resistance strike, Other strike (WTT / WTB strike with its %, or where a shift came from), Signal.
+
+| Event (Sup or Res) | Signal |
+|---|---|
+| Strong | Sup: Slightly Bullish, Res: Slightly Bearish |
+| WTT / WTB | Bullish / Bearish |
+| Shifted from Top | 2x Bearish |
+| (Strong) / (WTT) / (WTB) Shifted from Top | Blood Bath / Bullish / 2x Blood Bath |
+| Shifted from Bottom | 2x Bullish |
+| (Strong) / (WTT) / (WTB) Shifted from Bottom | Bull Run / 2x Bull Run / Bearish |
+
+Rules (`app/sr_events.py`):
+
+- WTT / WTB begins when a strike above / below reaches the threshold (75 %). It ends 2 points lower; another strike takes its place when it leads by 2 points.
+- After a shift the previous strike is ignored while it fades. It counts again once its % has risen N points from its lowest value since the shift.
+- "(Strong)" follows a shift when no strike, the previous one included, is at the threshold any more.
+- "Shifted from" stays until the next shift.
+- A state must last `min_hold_seconds` (10 s), a shift 30 s; a shift is listed at the time it began.
+
+The cards, the RES / SUP / WTT / WTB tags in the chain (`withTags()` in `web/src/lib/levels.ts`) and the order-flow chart's lines (`srLines()`) show the same event and signal (`snapshot["events"]`, `EventSide.now()`), with the current %. A level that moved less than 30 s ago is shown as a shift with "settling…" before it is listed. The states of section 2 remain for the alerts and the overall bias.
 
 It shows the time from the previous close until now. Loading shows skeletons, an empty day shows an empty state, and an error shows a message with a **Retry** button.
 
@@ -205,14 +224,14 @@ Selection logic (section 1) and state colours (section 2) are unchanged. Every c
 ### Live data (nothing is stored)
 
 - Changes are kept in memory for the current day (reset at midnight and on restart): `SREngine.changes()`.
-- `GET /api/sr/events?symbol&expiry` returns `{events: [{ts, side, strike, state, challenger, pct, previous_close?}], history: {state, error}}` from the previous close until now. The part before the chain was opened comes from Nubra 1-minute history (`app/sr_history.py`), loaded when the drawer is first opened; `/api/replay/events` for a past day, also from its previous close.
+- `GET /api/sr/events?symbol&expiry` returns `{events: [{ts, side, strike, state, origin, prev, challenger, pct, metric, rises, previous_close?}], history: {state, error}}` from the previous close until now. The part before the chain was opened comes from Nubra 1-minute history (`app/sr_history.py`), loaded when the drawer is first opened; `/api/replay/events` for a past day, also from its previous close.
 - WebSocket channel `sr` pushes the current levels to the cards. While the drawer is open, the events refresh every 5 s.
 
 ### Implementation
 
 | Part | Where |
 |---|---|
-| Drawer | `web/src/components/sr/SRDrawer.tsx` (`tableRows`) |
+| Drawer | `web/src/components/sr/SRDrawer.tsx`; names, signals and `tableRows` in `web/src/lib/srEvents.ts` |
 | Data hooks | `web/src/lib/sr.ts` (`useSREvents`) |
 | Clickable card / chain chips | `web/src/components/sr/LevelCard.tsx`, `web/src/components/chain/ChainTable.tsx` (`onSR`) |
-| Tests | `web/src/lib/srDrawer.test.ts` (ordering) |
+| Tests | `tests/test_sr_events.py` (rules), `web/src/lib/srDrawer.test.ts` (names, ordering) |

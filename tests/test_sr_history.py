@@ -16,6 +16,7 @@ from app.orderflow.config import load_settings
 from app.orderflow.instruments import InstrumentStore
 from app.orderflow.models import Instrument, OptType, Venue
 from app.settings import IST
+from app.sr_engine import SREngine
 
 S = load_settings()
 DAY, PREV, EXP = date(2026, 12, 14), date(2026, 12, 11), date(2026, 12, 15)          # Monday after a Friday
@@ -111,23 +112,26 @@ def test_from_the_previous_close_to_now(rig):
     asyncio.run(go())
 
 
-def test_live_changes_follow_and_a_gap_is_fetched(rig):
+def test_live_changes_follow_and_a_gap_is_fetched(rig, monkeypatch):
     h, core, src, clock = rig
 
     async def go():
         await ready(h)
         row = lambda ts, state, strike=24000.0: {"ts": ts, "side": "S", "strike": strike, "state": state, "challenger": 23900.0, "pct": 81.0}
+        live = SREngine("NIFTY", EXP.isoformat(), "spot", "T")
+        monkeypatch.setattr(core.sr, "engine", lambda *a: live)
         key = core.sr.key("NIFTY", EXP.isoformat(), core.sr.default_basis)
-        core.sr.events[key] = [row(at(DAY, 10, 5), "STRONG"), row(at(DAY, 10, 17), "WTB"), row(at(DAY, 10, 20), "STRONG")]
+        core.sr.events[key] = [row(at(DAY, 10, 20), "STRONG")]
         got = rows(h.events("NIFTY", EXP.isoformat()))
-        assert [r[2] for r in got] == ["STRONG", "WTB", "STRONG"] and got[-1][0] == "14 10:20"    # no overlap, no repeat
+        assert [r[2] for r in got] == ["STRONG", "WTB", "STRONG"] and got[-1][0] == "14 10:20"
         # the chain was closed and is opened again later: only the missing minutes are asked for
-        core.sr.events.clear()
         n = len(src.asked)
         clock["ms"] = at(DAY, 11, 0)
         core.loaded_at["NIFTY"] = clock["ms"] / 1000
         got = rows(await ready(h))
-        assert [(r[0], r[1], r[2]) for r in got[1:]] == [("14 10:01", 24000.0, "WTB"), ("14 10:31", 23900.0, "STRONG")]
+        assert [(r[0], r[1], r[2]) for r in got[1:]] == [("14 10:01", 24000.0, "WTB"), ("14 10:31", 23900.0, "SHIFT"), ("14 10:33", 23900.0, "STRONG")]
+        assert key not in core.sr.events                                               # those minutes are in the history now
+        assert (live.event_sides["S"].level, live.event_sides["S"].origin) == (23900.0, "TOP")    # the live engine goes on from there
         assert all(a[2] >= at(DAY, 10, 10) for a in src.asked[n:])
     asyncio.run(go())
 

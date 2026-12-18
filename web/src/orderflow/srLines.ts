@@ -1,7 +1,7 @@
-// Support / resistance lines of the order-flow chart: the option chain's own levels (S/R engine), plus the
-// second-highest strike of each side, which is the WTT / WTB strike once it reaches the threshold.
+// Support / resistance lines of the order-flow chart: the same levels and WTT / WTB strikes as the
+// option chain's level cards, plus the closest other strike ("2nd") while a level is strong or has just shifted.
 import type { SRCurrent } from "../lib/sr";
-import { levelPct } from "../lib/srLevel";
+import { levelPct, withEvent } from "../lib/srLevel";
 
 export interface SrLine {
   price: number; tone: "resistance" | "support" | "weak" | "second" | "top" | "bottom"; label: string;
@@ -17,13 +17,13 @@ export function expectedPrice(level: number, challenger: number, pct: number, ba
   return Math.round((level + Math.max(0, pct - base) * gap * PER_POINT) * 100) / 100;
 }
 
-export function srLines(d: SRCurrent | null | undefined, base = WEAKNESS_BASE): SrLine[] {
+export function srLines(d: SRCurrent | null | undefined, base = WEAKNESS_BASE, rise = 5): SrLine[] {
   if (!d) return [];
   const out: SrLine[] = [];
   const fmt = (k: number) => k.toLocaleString("en-IN", { maximumFractionDigits: 2 });
   for (const [side, name, letter, tone] of [[d.resistance, "Resistance", "R", "resistance"], [d.support, "Support", "S", "support"]] as const) {
     if (!side) continue;
-    const b = levelPct(side);                             // same choice and % as the option chain's level card
+    const b = levelPct(withEvent(side, rise).level);                             // same choice and % as the option chain's level card
     out.push({ price: side.strike, tone, label: `${name} ${fmt(side.strike)} · ${side.label} 100%` });
     const moved = b.strike !== null && (b.kind === "above" || b.kind === "below");        // a strong level is used as it is
     const price = moved ? expectedPrice(side.strike, b.strike!, b.pct, base) : side.strike;

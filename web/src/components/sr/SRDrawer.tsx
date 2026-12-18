@@ -1,15 +1,30 @@
-/** Support / resistance events (docs/SR_SPEC.md section 3): when the level strike, its state (Strong / WTT / WTB) or the
- *  challenging strike changed, from the previous close until now (or the replayed moment). Right-side drawer on desktop, bottom sheet on mobile. */
+/** Support / resistance events (docs/SR_SPEC.md section 3): when a level shifted, or became Strong / WTT / WTB, from the previous close until now (or the replayed moment). Right-side drawer on desktop, bottom sheet on mobile. */
 import { useMemo } from "react";
 import { type SRCurrent, type SREvent, useSREvents } from "../../lib/sr";
+import { describe, tableRows } from "../../lib/srEvents";
+import { usePrefs } from "../../lib/store";
 import { hms, useReplay } from "../../replay/replay";
 import { EmptyState, ErrorState, Segmented, Sheet, Skeleton } from "../ui";
-import { StateChip } from "./LevelCard";
+import { EventChip } from "./LevelCard";
 
 const day = (ms: number) => new Date(ms).toLocaleDateString("en-IN", { day: "2-digit", month: "short", timeZone: "Asia/Kolkata" });
 
-/** One side's changes, newest first. */
-export const tableRows = (events: SREvent[], side: "S" | "R"): SREvent[] => events.filter((e) => e.side === side).sort((a, b) => b.ts - a.ts);
+const METRIC = { oi: "OI", volume: "VOL", either: "" };
+
+/** "5": typed freely, used once it is a whole number from 1 to 20. */
+function RiseInput() {
+  const { srRise, set } = usePrefs();
+  return (
+    <label className="raised flex items-center gap-2 px-3 py-1.5 text-[12.5px] text-muted"
+      title="After a shift the previous strike is still near 99% but fading, so it is ignored. It counts as WTT / WTB again only after its % has risen by this many points from its lowest value since the shift.">
+      Previous strike counts again after a rise of
+      <input type="number" min={1} max={20} step={1} defaultValue={srRise} aria-label="Rise of the previous strike, in % points" data-testid="sr-rise"
+        onChange={(e) => { const n = Number(e.target.value); if (Number.isInteger(n) && n >= 1 && n <= 20) set({ srRise: n }); }}
+        onBlur={(e) => { e.target.value = String(usePrefs.getState().srRise); }}
+        className="num w-12 rounded-md border border-line bg-transparent px-1.5 py-0.5 text-right text-[13.5px] font-bold text-ink" />%
+    </label>
+  );
+}
 
 export function SRDrawer({ open, onClose, side, onSide, symbol, expiry, current, fmt }: {
   open: boolean; onClose: () => void; side: "S" | "R"; onSide: (s: "S" | "R") => void; symbol: string; expiry: string;
@@ -17,12 +32,13 @@ export function SRDrawer({ open, onClose, side, onSide, symbol, expiry, current,
 }) {
   const rp = useReplay();
   const q = useSREvents(symbol, expiry, open);
-  const rows = useMemo(() => tableRows(q.data?.events ?? [], side), [q.data, side]);
+  const rise = usePrefs((p) => p.srRise);
+  const rows = useMemo(() => tableRows(q.data?.events ?? [], side, rise), [q.data, side, rise]);
   const name = side === "S" ? "Support" : "Resistance";
   const now = rows[0];
   const h = q.data?.history;
   const metric = (side === "S" ? current?.support : current?.resistance)?.label;
-  const chip = (e: SREvent) => <StateChip code={`${e.side}_${e.state}`} />;
+  const weak = (e: SREvent) => e.state === "WTT" || e.state === "WTB";
 
   return (
     <Sheet open={open} onClose={onClose} title={`${name} events ${rp ? rp.info.date : "today"} · ${symbol} ${expiry}`} wide>
@@ -30,6 +46,7 @@ export function SRDrawer({ open, onClose, side, onSide, symbol, expiry, current,
         <div className="flex flex-wrap items-center gap-3">
           <Segmented label="Side" value={side} onChange={onSide} options={[{ value: "R", label: "Resistance" }, { value: "S", label: "Support" }]} />
           <span className="text-[12px] text-muted">{rp ? `From the previous close to ${hms(rp.t)}` : "From the previous close until now"}</span>
+          <RiseInput />
           {h?.state === "running" && <span role="status" className="text-[12px] font-semibold text-accent">Loading changes since the previous close…</span>}
           {h?.state === "error" && <span role="alert" className="text-[12px] text-down" title={h.error ?? ""}>Earlier changes could not be loaded; {rp ? "showing those since the session start." : "showing those since this chain was opened."}</span>}
         </div>
@@ -37,8 +54,9 @@ export function SRDrawer({ open, onClose, side, onSide, symbol, expiry, current,
         {now && (
           <section aria-label="Current state" className="raised flex flex-wrap items-center gap-3 px-4 py-3">
             <span className="text-[13px] text-muted">Now</span>
-            {chip(now)}
+            <EventChip e={now} />
             <b className="num text-[18px]">{fmt(now.strike)}</b>
+            <span className="text-[13px] font-semibold">{describe(now).signal}</span>
             {metric && <span className="rounded-full border border-line px-2 py-0.5 text-[11.5px] font-bold">{metric}</span>}
           </section>
         )}
@@ -47,19 +65,24 @@ export function SRDrawer({ open, onClose, side, onSide, symbol, expiry, current,
           <EmptyState title={`No ${name.toLowerCase()} recorded yet`} hint="It appears with the first option chain update of the session." />
         ) : (
           <div className="overflow-x-auto rounded-xl border border-line">
-            <table className="num w-full text-[13.5px]" data-testid="sr-events">
+            <table className="num w-full text-[12.5px]" data-testid="sr-events">
               <caption className="sr-only">{name} changes, newest first</caption>
               <thead className="bg-raised text-left font-sans text-[12.5px] text-muted">
-                <tr><th className="px-3 py-2">Time</th><th className="px-3 text-right">{name}</th><th className="px-3">State</th><th className="px-3 text-right">Challenger</th><th className="px-3 text-right">%</th></tr>
+                <tr><th className="px-2 py-2">Time</th><th className="px-2">Event</th><th className="px-2 text-right">{name}</th><th className="px-2 text-right">Other strike</th><th className="px-2">Signal</th></tr>
               </thead>
               <tbody>
                 {rows.map((e) => (
-                  <tr key={`${e.ts}${e.strike}${e.state}`} className="border-t border-line" data-testid="sr-event-row">
-                    <td className="whitespace-nowrap px-3 py-2">{e.previous_close ? <>{day(e.ts)} {hms(e.ts).slice(0, 5)}<span className="block font-sans text-[11.5px] text-muted">Previous close</span></> : hms(e.ts)}</td>
-                    <td className="px-3 text-right font-bold">{fmt(e.strike)}</td>
-                    <td className="px-3 font-sans">{chip(e)}</td>
-                    <td className={`px-3 text-right ${e.state === "STRONG" ? "text-muted" : ""}`}>{e.challenger === null ? "—" : fmt(e.challenger)}</td>
-                    <td className={`px-3 text-right ${e.state === "STRONG" ? "text-muted" : "font-bold"}`}>{e.pct === null ? "—" : `${e.pct.toFixed(1)}%`}</td>
+                  <tr key={`${e.ts}${e.strike}${e.state}${e.challenger}`} className="border-t border-line" data-testid="sr-event-row">
+                    <td className="whitespace-nowrap px-2 py-2">{e.previous_close ? <>{day(e.ts)} {hms(e.ts).slice(0, 5)}<span className="block font-sans text-[11.5px] text-muted">Previous close</span></> : hms(e.ts)}</td>
+                    <td className="px-2 py-1.5 font-sans"><EventChip e={e} /></td>
+                    <td className="px-2 text-right font-bold">{fmt(e.strike)}</td>
+                    <td className="whitespace-nowrap px-2 text-right">
+                      {e.state === "SHIFT" && e.prev !== null ? <span className="text-muted">from {fmt(e.prev)}</span>
+                        : weak(e) && e.challenger !== null ? <><b>{fmt(e.challenger)}</b> {e.pct?.toFixed(1)}% <span className="font-sans text-[11.5px] text-muted">{METRIC[e.metric]}</span>
+                          {e.challenger === e.prev && <span className="block font-sans text-[11.5px] text-muted">previous, rising again</span>}</>
+                        : "—"}
+                    </td>
+                    <td className={`whitespace-nowrap px-2 font-sans font-semibold ${describe(e).up ? "text-up" : "text-down"}`}>{describe(e).signal}</td>
                   </tr>
                 ))}
               </tbody>

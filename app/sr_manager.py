@@ -111,7 +111,7 @@ class SRManager:
                 continue
             k = self.key(symbol, expiry, basis)
             events = e.evaluate(calls, puts, price, now, today)
-            self.events.setdefault(k, deque(maxlen=MAX_EVENTS)).extend(e.changes(now))
+            self.events.setdefault(k, deque(maxlen=MAX_EVENTS)).extend(e.changes())
             tr = self.track.setdefault(k, {"t": [], "p": [], "levels": []})
             tr["t"].append(now - now % 1000)
             tr["p"].append(price)

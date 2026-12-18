@@ -12,6 +12,7 @@ from __future__ import annotations
 from collections import deque
 from dataclasses import dataclass, field
 
+from .sr_events import EventSide
 from .sr_states import ROLES, bias, state_info
 
 SIDES = ("S", "R")          # S = support (puts), R = resistance (calls)
@@ -174,7 +175,6 @@ class SideState:
     challengers: dict = field(default_factory=dict)
     history: dict = field(default_factory=dict)      # strike -> deque[(ts, pct)] for trends
     snapshot: dict = field(default_factory=dict)
-    shown: tuple | None = None                       # last row given out by changes()
 
 
 class SREngine:
@@ -182,6 +182,9 @@ class SREngine:
         self.symbol, self.expiry, self.basis, self.env = symbol, expiry, basis, env
         self.cfg = cfg or SRConfig()
         self.sides = {s: SideState(s) for s in SIDES}
+        lean = lambda pcts, level, metric, prev: _lean_one(pcts, level, metric, self.cfg, prev)
+        self.event_sides = {s: EventSide(s, self.cfg.threshold, self.cfg.min_hold_s * 1000, lean) for s in SIDES}
+        self._rows: deque = deque(maxlen=500)      # rows for changes(); bounded, as not every engine is asked for them
         self.trade_date = ""
         self.confusion_since: int | None = None
         self.confusion_active = False
@@ -319,6 +322,7 @@ class SREngine:
                 s.state = self._role(s, {"WTT": "wtt", "WTB": "wtb", "STRONG": "strong"}[s.lean])
                 events.append(self._row(s, ts, "BASELINE", vals, pcts, "first live update", FLAG_FIRST_LIVE))
                 self._snapshot(s, vals, pcts, ts)
+                self._follow(s, ts, pcts)
                 continue
 
             # ---- shift detection with guard
@@ -382,6 +386,7 @@ class SREngine:
                     s.state = new_state
                     events.append(self._row(s, ts, "LEAN_CHANGE", vals, pcts, f"lean {li['lean']}"))
             self._snapshot(s, vals, pcts, ts, li)
+            self._follow(s, ts, pcts)
 
         events += self._confusion(ts, shifted_any)
         return events
@@ -454,28 +459,22 @@ class SREngine:
         s.snapshot = {"side": s.side, "strike": k, "leader_metric": s.metric, **level_view, "oi": vals.get(k, (0, 0))[0],
                       "volume": vals.get(k, (0, 0))[1], "pct_oi": pcts.get(k, (0, 0))[0], "pct_vol": pcts.get(k, (0, 0))[1],
                       "leader_pct": lead_pct, "state": info, "level": s.level, "lean": s.lean,
-                      "lean_now": li.get("lean") or s.lean,          # without the settle time after a shift
                       "up_strike": li.get("up_strike"), "up_pct": li.get("up_pct") or 0.0,
                       "down_strike": li.get("down_strike"), "down_pct": li.get("down_pct") or 0.0,
                       "challengers": chall, "settling": ts < s.settle_until,
                       "pending": s.pending[0] if s.pending else None,
                       "distance": (k - self.price) if self.price is not None and k is not None else None}
 
-    def changes(self, ts: int) -> list[dict]:
-        """Rows of the events table: one per side whenever the level strike, its state (STRONG / WTT / WTB) or the
-        WTT / WTB strike has changed since the last call. STRONG rows carry the closest strike for information."""
-        out = []
-        for s in self.sides.values():
-            if s.leader is None or not s.snapshot:
-                continue
-            up, dn = ((s.snapshot[f"{d}_strike"], s.snapshot[f"{d}_pct"]) for d in ("up", "down"))
-            state = s.snapshot["lean_now"]
-            strike, pct = up if state == "WTT" else dn if state == "WTB" else max(up, dn, key=lambda x: x[1])
-            key = (s.leader, state, strike if state != "STRONG" else None)
-            if key != s.shown:
-                s.shown = key
-                out.append({"ts": int(ts), "side": s.side, "strike": s.leader, "state": state, "challenger": strike,
-                            "pct": round(pct, 1) if strike is not None else None})
+    def _follow(self, s: SideState, ts: int, pcts: dict) -> None:
+        """Events of this step, and the same state for the cards (snapshot["events"])."""
+        side, metric = self.event_sides[s.side], self._lean_metric(s)
+        self._rows += side.step(ts, s.leader, metric, pcts)
+        s.snapshot["events"] = side.now(s.leader, metric, pcts)
+
+    def changes(self) -> list[dict]:
+        """Rows of the events table since the last call (app/sr_events.py): shifts and changes of Strong / WTT / WTB."""
+        out = list(self._rows)
+        self._rows.clear()
         return out
 
     def overall_bias(self, ts: int) -> dict:
@@ -500,6 +499,8 @@ class SREngine:
     def signature(self) -> tuple:
         """Changes only when something the WS 'sr' channel should push changes."""
         S, R = self.sides["S"], self.sides["R"]
-        return (S.leader, S.state, S.lean, S.level, tuple(sorted(S.challengers)),
+        shown = tuple((e["state"], e["origin"], e["moving"], e["challenger"] if e["state"] in ("WTT", "WTB") else None, str(e["rises"]))
+                      for x in (S, R) for e in x.snapshot.get("events", ()))
+        return (shown, S.leader, S.state, S.lean, S.level, tuple(sorted(S.challengers)),
                 R.leader, R.state, R.lean, R.level, tuple(sorted(R.challengers)),
                 self.overall_bias(0)["label"], self.confusion_active)

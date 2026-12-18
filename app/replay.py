@@ -381,7 +381,7 @@ class ReplayService:
                 if near[0] <= k <= near[1]:
                     (calls if ce else puts)[k] = (oi, vol)
             e.evaluate(calls, puts, before["price"], before["ts"], "")
-            events += [{**r, "previous_close": True} for r in e.changes(before["ts"])]
+            events += [{**r, "previous_close": True} for r in e.changes()]
         price = _at(ds.idx_t, ds.idx_p, np.arange(ds.start, ds.end + 1000, 1000))
         for s in range(0, price.size, SR_STEP_S):
             p = price[s]
@@ -393,10 +393,11 @@ class ReplayService:
                         (calls if ce else puts)[k] = (float(oi[s]), float(vol[s]))
                 ts = ds.start + s * 1000
                 e.evaluate(calls, puts, float(p), ts, today)
-                events += e.changes(ts)
+                events += e.changes()
                 snaps.append({**e.current(ts), "alerts": []})
             else:
                 snaps.append(None)
+        events.sort(key=lambda r: r["ts"])          # a shift is listed at the time it began
         return snaps, events
 
     @staticmethod

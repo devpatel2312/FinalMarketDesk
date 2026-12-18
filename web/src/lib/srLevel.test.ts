@@ -1,6 +1,7 @@
 import { describe, expect, it } from "vitest";
 import { indian } from "./format";
-import { levelView } from "./srLevel";
+import type { SRNow } from "./sr";
+import { levelView, withEvent } from "./srLevel";
 
 const fmt = (n: number) => indian(n);
 const base = { strike: 25800, label: "VOL" as const, value: 308956960, other: { label: "OI", value: 13519415 },
@@ -31,5 +32,14 @@ describe("support/resistance level display (SR_SPEC sections 1-2)", () => {
     expect(levelView({ ...base, pending: 25700 }, fmt)!.pending).toBe("25,700");
     expect(levelView({ ...base, pending: null }, fmt)!.pending).toBeNull();
     expect(levelView(null, fmt)).toBeNull();
+  });
+  it("takes state and % from the events list, for the chosen rise", () => {
+    const ev = (x: Partial<SRNow>): SRNow => ({ state: "SHIFT", origin: "BOTTOM", prev: 25700, challenger: 25900, pct: 51, metric: "volume", rises: null, moving: false, ...x });
+    const side = { ...base, down_pct: 99, state: { code: "S_WTB" },
+      events: [ev({ rises: [6, 7] }), ev({ state: "WTB", challenger: 25700, pct: 93, rises: [4, 5] })] };
+    const show = (rise: number) => { const { level, now } = withEvent(side, rise), v = levelView(level, fmt)!; return [now?.state, v.pct, v.pctStrike, v.pctKind]; };
+    expect(show(5)).toEqual(["WTB", "93%", "25,700", "below"]);
+    expect(show(7)).toEqual(["SHIFT", "51%", "25,900", "top challenger"]);
+    expect(withEvent({ ...base, state: { code: "S_WTT" } }, 5)).toEqual({ level: { ...base, state: { code: "S_WTT" } }, now: null });
   });
 });

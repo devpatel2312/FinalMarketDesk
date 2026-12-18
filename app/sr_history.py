@@ -70,7 +70,7 @@ class SRHistory:
             t = self.jobs[k] = asyncio.create_task(self._job(rt, k), name=f"sr-history-{symbol}")
             t.add_done_callback(lambda _: self.jobs.pop(k, None))
         b = self.books.get(k)
-        rows = merge(b.rows if b else [], [e for e in live["events"] if not b or e["ts"] > b.end])
+        rows = (b.rows if b else []) + live["events"]
         return {**live, "events": rows, "history": self.state.get(k), "day_start": b.start if b else None}
 
     def _runtime(self, symbol: str):
@@ -153,8 +153,15 @@ class SRHistory:
                     leg["end"] = end
         if not any("oi" in x or "volume" in x for x in b.legs.values()):
             raise RuntimeError(f"Nubra has no option history for {u} {expiry}")
-        b.rows = await asyncio.to_thread(self._run, u, expiry, b, n, end)
+        b.rows, ended = await asyncio.to_thread(self._run, u, expiry, b, n, end)
         b.end = min(end, int(b.price[0][-1]) + MIN)
+        # the live engine started when the chain was opened: it learns here where the levels came from
+        live = self.core.sr.engine(u, expiry, self.core.sr.default_basis)
+        if live is not None:
+            for s, side in live.event_sides.items():
+                side.take_over(ended.event_sides[s])
+            live.changes()
+            self.core.sr.events.pop(self.core.sr.key(u, expiry, self.core.sr.default_basis), None)     # in b.rows now
         self.books[k] = b
         while len(self.books) > 8:
             self.books.pop(next(iter(self.books)))
@@ -168,7 +175,7 @@ class SRHistory:
             raise RuntimeError(f"no {u} future for the expiry {exp}")
         return "FUT", fut[1]
 
-    def _run(self, u: str, expiry: str, b: _Book, n: int, now: int) -> list[dict]:
+    def _run(self, u: str, expiry: str, b: _Book, n: int, now: int) -> tuple[list[dict], SREngine]:
         """The live engine over the stored minutes. A minute bar counts from its end."""
         e = SREngine(u, expiry, "spot", "HISTORY", self.core.sr.cfg)
         legs = [x for x in b.legs.values() if "oi" in x or "volume" in x]
@@ -197,13 +204,13 @@ class SRHistory:
             # a shift must hold for min_hold_s: look at the minute twice, or it would only be booked one minute later
             e.evaluate(calls, puts, price, ts - hold, trade_day)
             e.evaluate(calls, puts, price, ts, trade_day)
-            rows += [{**r, "previous_close": not today} for r in e.changes(ts)]
+            rows += [{**r, "ts": min(-(-r["ts"] // MIN) * MIN, now), "previous_close": not today} for r in e.changes()]
             if today:
                 plain.evaluate(calls, puts, price, ts - hold, trade_day)
                 plain.evaluate(calls, puts, price, ts, trade_day)
                 snaps.append((ts, {s: plain.sides[c].snapshot or None for s, c in (("support", "S"), ("resistance", "R"))}))
         b.snaps = snaps
-        return rows
+        return rows, e
 
 
 def _last(ser, t: int, not_before: int) -> float:
@@ -212,13 +219,3 @@ def _last(ser, t: int, not_before: int) -> float:
     i = int(np.searchsorted(ser[0], t, side="right")) - 1
     return float(ser[1][i]) if i >= 0 and ser[0][i] >= not_before else 0.0
 
-
-def merge(history: list[dict], live: list[dict]) -> list[dict]:
-    """History followed by the live rows, without repeating a side's unchanged state at the joint."""
-    key = lambda r: (r["strike"], r["state"], r["challenger"] if r["state"] != "STRONG" else None)
-    out, last = list(history), {r["side"]: key(r) for r in history}
-    for r in live:
-        if last.get(r["side"]) != key(r):
-            last[r["side"]] = key(r)
-            out.append(r)
-    return out

@@ -33,4 +33,10 @@ describe("srLines", () => {
     expect(srLines(null)).toEqual([]);
     expect(srLines(cur(side({ up_strike: null, down_strike: null }), null))).toHaveLength(2);
   });
+  it("ignores a fading previous strike, as the level card does", () => {
+    const ev = (state: string, challenger: number, pct: number, rises: number[]) => ({ state, origin: "BOTTOM", prev: 25700, challenger, pct, metric: "oi", moving: false, rises });
+    const s = side({ lean: "WTB", down_pct: 96, events: [ev("STRONG", 26000, 60, [6, 7]), ev("WTB", 25700, 96, [4, 5])] as SRSide["events"] });
+    expect(srLines(cur(s, null), 40, 7).map((l) => l.label)).toEqual(["Resistance 25,800 · VOL 100%", "EXPECTED TOP 25,800", "R 2nd 26,000 · 60.0%"]);
+    expect(srLines(cur(s, null), 40, 5)[2]).toMatchObject({ price: 25700, tone: "weak", label: "R WTB 25,700 · 96.0%" });
+  });
 });

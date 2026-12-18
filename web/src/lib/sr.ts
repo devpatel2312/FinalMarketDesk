@@ -14,6 +14,8 @@ export interface SRSide {
   oi: number; volume: number; pct_oi: number; pct_vol: number;
   leader_pct: number; state: SRState; level: number; lean: "WTT" | "WTB" | "BOTH" | "STRONG";
   up_strike: number | null; up_pct: number; down_strike: number | null; down_pct: number;
+  /** the state as the events list has it, per "previous strike must rise" value; pct is the current one */
+  events?: SRNow[];
   challengers: Challenger[]; settling: boolean; pending: number | null; distance: number | null;
 }
 export interface SRCurrent {
@@ -63,11 +65,19 @@ export function useSR(symbol: string, expiry: string, basis: string, enabled = t
   return { data, error: q.error, isLoading: q.isLoading && !live };
 }
 
-/** One change of a level: its strike, state and the strike closest to overtaking it (docs/SR_SPEC.md section 3). */
+/** One support / resistance event (app/sr_events.py); names and signals are in srEvents.ts. */
 export interface SREvent {
-  ts: number; side: "S" | "R"; strike: number; state: "STRONG" | "WTT" | "WTB"; challenger: number | null; pct: number | null;
+  ts: number; side: "S" | "R"; strike: number; state: "SHIFT" | "STRONG" | "WTT" | "WTB";
+  /** where the level came from: a higher strike (TOP), a lower one (BOTTOM), or it has not moved */
+  origin: "TOP" | "BOTTOM" | null; prev: number | null;
+  /** WTT / WTB: that strike; SHIFT: the previous strike; STRONG: the closest strike */
+  challenger: number | null; pct: number | null; metric: "oi" | "volume" | "either";
+  /** the "previous strike must rise" values this row belongs to; null = all */
+  rises: number[] | null;
   previous_close?: boolean;
 }
+/** moving: the level is at a new strike but not long enough to be listed. */
+export type SRNow = Pick<SREvent, "state" | "origin" | "prev" | "challenger" | "pct" | "metric" | "rises"> & { moving: boolean };
 export interface SREvents {
   events: SREvent[];
   /** loading of the part that starts at the previous close */

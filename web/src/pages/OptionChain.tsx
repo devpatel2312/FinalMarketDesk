@@ -257,7 +257,7 @@ export default function OptionChainPage() {
       {chain && (
         <div className="mb-2 flex flex-wrap items-center gap-3 text-[12.5px] text-muted">
           {p.highlightOn && p.maxOn && <span className="inline-flex items-center gap-1.5"><i className="h-3 w-3 rounded" style={{ background: p.colorMax }} /> Highest (100%)</span>}
-          {p.highlightOn && p.nearOn && <span className="inline-flex items-center gap-1.5"><i className="h-3 w-3 rounded" style={{ background: WEAK_COLOR }} /> WTT / WTB (2nd highest ≥ {p.threshold}%)</span>}
+          {p.highlightOn && p.nearOn && <span className="inline-flex items-center gap-1.5"><i className="h-3 w-3 rounded" style={{ background: WEAK_COLOR }} /> WTT / WTB strike</span>}
           {p.highlightOn && p.nearOn && <span className="inline-flex items-center gap-1.5"><i className="h-3 w-3 rounded" style={{ background: p.colorNear }} /> ≥ {p.threshold}% of max</span>}
         </div>
       )}
@@ -265,7 +265,7 @@ export default function OptionChainPage() {
 
       {/* c) table */}
       {q.isLoading || (!chain && !q.error && !past.error) ? <Skeleton rows={10} /> : (q.error ?? past.error) && !chain ? <ErrorState error={q.error ?? past.error} onRetry={() => (rp ? past : q).refetch()} /> : chain && (
-        <ChainTable chain={chain} rows={rows} columns={p.columns} flash={flash.m} flashSeq={flash.seq} onStrike={setStrike} grouping={grouping} stickyTop={topH} centerKey={full ? "full" : "normal"} onSR={setSrSide} />
+        <ChainTable chain={chain} rows={rows} columns={p.columns} flash={flash.m} flashSeq={flash.seq} onStrike={setStrike} grouping={grouping} stickyTop={topH} centerKey={full ? "full" : "normal"} sr={srShown} onSR={setSrSide} />
       )}
 
       <ColumnsPanel open={colsOpen} onClose={() => setColsOpen(false)} rows={chain?.rows} />
