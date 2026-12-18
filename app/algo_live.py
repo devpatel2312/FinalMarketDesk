@@ -3,7 +3,7 @@
 The session is put together from what the app already has:
   price    1-second history of the chart's backfill, then the live price recorded every second (SRManager.track)
   levels   support / resistance rebuilt per minute from the open (SRHistory), then the live engine's own levels
-Only finished seconds are used, and a signal needs a closed 1-minute candle, so a shown BUY / SELL does not vanish.
+Only finished seconds are used, so a shown BUY / SELL does not vanish while the page is open.
 """
 from __future__ import annotations
 
@@ -28,18 +28,19 @@ class AlgoLive:
         self.cache: dict[tuple, tuple] = {}
         self.locks: dict[tuple, asyncio.Lock] = {}
 
-    async def signals(self, symbol: str, expiry: str, algo: str, base: float) -> dict:
-        k = (symbol, expiry, algo, base)
+    async def signals(self, symbol: str, expiry: str, algo: str, cfg: dict) -> dict:
+        k = (symbol, expiry, algo, tuple(sorted(cfg.items())))
         async with self.locks.setdefault(k, asyncio.Lock()):
             hit = self.cache.get(k)
             if hit and time.time() - hit[0] < KEEP_S:
                 return hit[1]
             loading = self.history.events(symbol, expiry)["history"]           # starts or extends the rebuilt levels
             day = self.day(symbol, expiry)
-            out = {"trades": [], "notes": []} if day is None else await asyncio.to_thread(ALGOS[algo].run, day, {"weakness_base": base})
-            out = {"trades": out["trades"], "notes": out["notes"], "history": loading, "until": None if day is None else day.until}
+            out = {"trades": [], "notes": [], "now": None} if day is None else await asyncio.to_thread(ALGOS[algo].run, day, cfg)
+            out = {"trades": out["trades"], "notes": out["notes"], "now": out["now"], "history": loading, "until": None if day is None else day.until}
             if len(self.cache) > 50:
                 self.cache.clear()
+                self.locks = {k: v for k, v in self.locks.items() if v.locked()}
             self.cache[k] = (time.time(), out)
             return out
 

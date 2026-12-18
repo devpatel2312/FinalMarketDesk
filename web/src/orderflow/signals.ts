@@ -1,16 +1,32 @@
 // Algo signals for the order-flow chart (app/algo_live.py): markers on the candles and one line of status.
 import type { SeriesMarker, Time } from "lightweight-charts";
+import type { SREvent } from "../lib/sr";
+import { describe } from "../lib/srEvents";
 
-export interface AlgoTrade {
-  side: "TOP" | "BOTTOM"; action: "BUY" | "SELL"; line: number; entry_time: number; entry: number; target: number;
-  exit_time: number; exit: number; result: "TARGET" | "FAILED" | "DAY END" | "OPEN"; points: number;
+type Ev = Pick<SREvent, "state" | "origin">;
+/** A touched line, and the events at that moment. */
+export interface AlgoTouch { action: "BUY" | "SELL"; kind: "LEVEL" | "WEAK" | "EXPECTED"; line: number; support: Ev; resistance: Ev }
+export interface AlgoTrade extends AlgoTouch {
+  entry_time: number; entry: number; target: number; stop: number | null;
+  exit_time: number; exit: number; result: "TARGET" | "STOP" | "EVENT" | "DAY END" | "OPEN"; points: number; best: number; worst: number;
 }
-export interface AlgoNote { side: "TOP" | "BOTTOM"; time: number; line: number; beyond: number; outcome: string }
-export interface AlgoSignals { trades: AlgoTrade[]; notes: AlgoNote[]; history: { state: string; error: string | null } | null; until: number | null }
+export interface AlgoNote extends AlgoTouch { time: number; reason: "EVENTS" | "NO SPACE" }
+export interface AlgoSignals {
+  trades: AlgoTrade[]; notes: AlgoNote[]; now: { buy: boolean; sell: boolean } | null;
+  history: { state: string; error: string | null } | null; until: number | null;
+}
 
 export const BUY = "#15803d", SELL = "#dc2626", NEUTRAL = "#64748b";
 const fmt = (v: number) => v.toLocaleString("en-IN", { maximumFractionDigits: 2 });
 const pts = (v: number) => `${v > 0 ? "+" : v < 0 ? "\u2212" : ""}${fmt(Math.abs(v))}`;
+
+const LINES = { BUY: { LEVEL: "Support", WEAK: "S WTT", EXPECTED: "Expected bottom" }, SELL: { LEVEL: "Resistance", WEAK: "R WTB", EXPECTED: "Expected top" } };
+export const lineName = (x: Pick<AlgoTouch, "action" | "kind">) => LINES[x.action][x.kind];
+export const RESULT = { TARGET: "Target", STOP: "Stop loss", EVENT: "Event turned", "DAY END": "Day end", OPEN: "Open" } as const;
+/** "Sup (Strong) Shifted from Bottom (Bull Run) / Strong Res (Slightly Bearish)" */
+export function eventsText(x: Pick<AlgoTouch, "support" | "resistance">): string {
+  return (["S", "R"] as const).map((side) => { const d = describe({ side, ...(side === "S" ? x.support : x.resistance) }); return `${d.name} (${d.signal})`; }).join(" / ");
+}
 
 /** Markers in time order. `at` gives the chart time of the candle that contains a moment. */
 export function signalMarkers(s: AlgoSignals | null | undefined, at: (ms: number) => Time, dark = false): SeriesMarker<Time>[] {
@@ -20,11 +36,10 @@ export function signalMarkers(s: AlgoSignals | null | undefined, at: (ms: number
   for (const x of s.trades) {
     const buy = x.action === "BUY";
     out.push({ t: x.entry_time, m: { time: at(x.entry_time), position: buy ? "belowBar" : "aboveBar", shape: buy ? "arrowUp" : "arrowDown",
-      color: buy ? up : down, size: 2, text: `${x.action} ${fmt(x.entry)}` } });
+      color: buy ? up : down, size: 2, text: `${x.action} ${fmt(x.entry)} ${lineName(x)}` } });
     if (x.result === "OPEN") continue;
-    const name = x.result === "TARGET" ? "Target" : x.result === "FAILED" ? "Failed" : "Day end";
     out.push({ t: x.exit_time, m: { time: at(x.exit_time), position: buy ? "aboveBar" : "belowBar", shape: "circle",
-      color: x.points > 0 ? up : x.points < 0 ? down : flat, size: 1, text: `${name} ${pts(x.points)}` } });
+      color: x.points > 0 ? up : x.points < 0 ? down : flat, size: 1, text: `${RESULT[x.result]} ${pts(x.points)}` } });
   }
   return out.sort((a, b) => a.t - b.t).map((x) => x.m);
 }
@@ -35,8 +50,10 @@ export function signalStatus(s: AlgoSignals | null | undefined): { text: string;
   if (s.history?.state === "running") return { text: "Algo: loading the day so far\u2026", tone: "flat" };
   if (s.history?.state === "error" && s.until === null) return { text: "Algo: no data for this session", tone: "flat" };
   const t = s.trades[s.trades.length - 1];
-  if (t?.result === "OPEN") return { text: `${t.action} from ${fmt(t.entry)} \u2192 target ${fmt(t.target)} \u00b7 now ${pts(t.points)}`, tone: t.action === "BUY" ? "buy" : "sell" };
-  const n = s.notes[s.notes.length - 1];
-  if (n?.outcome === "WATCHING") return { text: `Touched expected ${n.side.toLowerCase()} ${fmt(n.line)}: waiting for a close back ${n.side === "TOP" ? "below" : "above"}`, tone: "flat" };
-  return { text: "Algo: waiting for an expected line", tone: "flat" };
+  if (t?.result === "OPEN") return { tone: t.action === "BUY" ? "buy" : "sell",
+    text: `${t.action} from ${fmt(t.entry)} \u2192 target ${fmt(t.target)}${t.stop === null ? "" : ` \u00b7 stop ${fmt(t.stop)}`} \u00b7 now ${pts(t.points)}` };
+  if (!s.now) return { text: "Algo: waiting for support and resistance", tone: "flat" };
+  const { buy, sell } = s.now;
+  return { text: buy && sell ? "Algo: can buy at support lines and sell at resistance lines" : buy ? "Algo: bullish, waiting for a support line"
+    : sell ? "Algo: bearish, waiting for a resistance line" : "Algo: no trade, the events do not agree", tone: "flat" };
 }

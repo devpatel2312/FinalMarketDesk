@@ -10,12 +10,18 @@ import numpy as np
 from app import algo_live
 from app.algo_live import AlgoLive
 from app.settings import IST
-from tests.test_algo_reversal import levels
+from tests.test_algo_sr_lines import BEAR, levels as both
 from tests.test_sr_history import DAY, EXP, MIN, Limiter, Source, at, ready, rig  # noqa: F401
+
+CFG = {"skip_minutes": 5, "stop_points": 30}
+
+
+def levels():
+    return both(BEAR, BEAR)
 
 
 def make(monkeypatch, now, hist_until, live):
-    """Minute prices: inside, above the top (25,110), back inside. `live` = [(minute, price)] recorded after the history."""
+    """Minute prices: inside, above the resistance (25,110), back inside. `live` = [(minute, price)] recorded after the history."""
     start = at(DAY, 9, 15)
     path = lambda m: 25000.0 if m < 10 else 25110.0 if m < 12 else 25090.0
     t = np.arange(start, start + hist_until * MIN, 1000)
@@ -32,12 +38,12 @@ def make(monkeypatch, now, hist_until, live):
 
 
 def test_signal_from_history_then_live_and_it_stays(monkeypatch):
-    run = lambda a: asyncio.run(a.signals("NIFTY", "e", "reversal", 40))
+    run = lambda a: asyncio.run(a.signals("NIFTY", "e", "sr_lines", CFG))
     a = run(make(monkeypatch, 12, 12, []))
-    assert a["trades"] == [] and a["notes"][0]["outcome"] == "WATCHING"                         # above the line, not back yet
+    assert (a["trades"][0]["result"], a["now"]) == ("OPEN", {"buy": False, "sell": True})
     b = run(make(monkeypatch, 14, 12, [(12, 25090.0), (13, 25050.0)]))
     t, = b["trades"]
-    assert (t["action"], t["entry"], t["target"], t["result"], t["points"]) == ("SELL", 25090, 24900, "OPEN", 40)
+    assert (t["action"], t["entry"], t["target"], t["result"], t["points"]) == ("SELL", 25110, 24900, "OPEN", 60)
     c = run(make(monkeypatch, 16, 12, [(12, 25090.0), (13, 25050.0), (14, 24890.0), (15, 25000.0)]))
     assert c["trades"][0]["entry_time"] == t["entry_time"] and c["trades"][0]["result"] == "TARGET"
 
@@ -45,7 +51,7 @@ def test_signal_from_history_then_live_and_it_stays(monkeypatch):
 def test_no_signal_without_the_morning(monkeypatch):
     a = make(monkeypatch, 12, 12, [])
     a.history.books.clear()
-    out = asyncio.run(a.signals("NIFTY", "e", "reversal", 40))
+    out = asyncio.run(a.signals("NIFTY", "e", "sr_lines", CFG))
     assert out["trades"] == [] and out["until"] is None
 
 
@@ -55,6 +61,6 @@ def test_rebuilt_levels_start_at_the_open(rig):  # noqa: F811
     async def go():
         await ready(h)
         snaps = h.books[("NIFTY", EXP.isoformat())].snaps
-        assert datetime.fromtimestamp(snaps[0][0] / 1000, IST).strftime("%d %H:%M") == "14 09:16" and len(snaps) >= 60
+        assert datetime.fromtimestamp(snaps[0][0] / 1000, IST).strftime("%d %H:%M") == "14 09:16" and len(snaps) >= 60 and snaps[-1][1]["support"]["events"][0]["state"] == "WTB"
         assert snaps[0][1]["support"]["strike"] == 24000 and snaps[-1][1]["support"]["state"]["code"] == "S_WTB"
     asyncio.run(go())

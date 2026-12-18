@@ -185,9 +185,6 @@ class SRHistory:
         bars = [int(t) for t in pt[pt < b.prev_close][-1:]] + [int(t) for t in pt[pt >= b.start]]
         rows: list[dict] = []
         snaps: list[tuple] = []
-        # the algo test starts its levels at the open, without the previous close: do the same for the signals
-        plain = SREngine(u, expiry, "spot", "HISTORY", self.core.sr.cfg)
-        plain.set_step(list(ks))
         hold = int(min(50, self.core.sr.cfg.min_hold_s + 1) * 1000)
         for t in bars:
             price, today = float(pp[np.searchsorted(pt, t)]), t >= b.start
@@ -206,9 +203,7 @@ class SRHistory:
             e.evaluate(calls, puts, price, ts, trade_day)
             rows += [{**r, "ts": min(-(-r["ts"] // MIN) * MIN, now), "previous_close": not today} for r in e.changes()]
             if today:
-                plain.evaluate(calls, puts, price, ts - hold, trade_day)
-                plain.evaluate(calls, puts, price, ts, trade_day)
-                snaps.append((ts, {s: plain.sides[c].snapshot or None for s, c in (("support", "S"), ("resistance", "R"))}))
+                snaps.append((ts, {s: e.sides[c].snapshot or None for s, c in (("support", "S"), ("resistance", "R"))}))
         b.snaps = snaps
         return rows, e
 

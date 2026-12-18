@@ -361,9 +361,7 @@ class ReplayService:
         ds.derived["day_cum"] = np.cumsum(np.concatenate(cols, axis=1)[:, order], axis=1)
         moved = ds.idx_t[1:][np.diff(ds.idx_p) != 0]
         ds.derived["ticks"] = np.unique(np.concatenate([t, moved, [ds.start, ds.end]]))
-        ds.derived["sr"], ds.derived["sr_events"] = self._levels(ds, None)
-        if ds.before:
-            ds.derived["sr_events"] = self._levels(ds, ds.before)[1]
+        ds.derived["sr"], ds.derived["sr_events"] = self._levels(ds, ds.before)
 
     def _levels(self, ds: DaySet, before: dict | None) -> tuple[list, list]:
         """Runs the live S/R engine over the session (same strike window around the price as the live feed).
@@ -506,7 +504,7 @@ class ReplayService:
             if not legs:
                 raise RuntimeError("Nubra has no option history for the session before")
             ds.before = {"ts": end, "price": price, "legs": legs}
-            ds.derived["sr_events"] = (await asyncio.to_thread(self._levels, ds, ds.before))[1]
+            ds.derived["sr"], ds.derived["sr_events"] = await asyncio.to_thread(self._levels, ds, ds.before)
             st.update(state="done", error=None)
             if ds.complete:
                 await asyncio.to_thread(self._write, key, ds)
@@ -521,6 +519,11 @@ class ReplayService:
             st.update(state="running", error=None)
             ds.derived["before_task"] = asyncio.create_task(self._load_before(key, ds), name=f"replay-before-{ds.symbol}")
         return {"state": st["state"], "error": st["error"]}
+
+    async def with_before(self, key: tuple, ds: DaySet) -> None:
+        """Waits for the previous session's close; without it (an error) the day goes on from its open."""
+        if self.need_before(key, ds)["state"] == "running":
+            await asyncio.wait([ds.derived["before_task"]])
 
     def events(self, key: tuple, ds: DaySet, t: int) -> dict:
         """Changes of the levels from the previous session's close up to t; that close is loaded on the first call."""

@@ -25,6 +25,20 @@ def _value(pct: tuple[float, float], metric: str) -> float:
     return pct[0] if metric == "oi" else pct[1] if metric == "volume" else max(pct)
 
 
+def direction(side: str, state: str, origin: str | None) -> int:
+    """+1 bullish, -1 bearish: the same as the signals in web/src/lib/srEvents.ts."""
+    if state in ("WTT", "WTB"):
+        return 1 if state == "WTT" else -1
+    if origin:
+        return 1 if origin == "BOTTOM" else -1
+    return 1 if side == "S" else -1
+
+
+def state_for(snapshot: dict, rise: int) -> dict | None:
+    """One side's event in a snapshot, for the chosen rise."""
+    return next((e for e in snapshot.get("events") or () if e["rises"] is None or rise in e["rises"]), None)
+
+
 @dataclass
 class _Track:
     """One side, for one value of `rise`."""

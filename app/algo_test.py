@@ -5,6 +5,7 @@ Every day uses its own nearest expiry. A day that was opened before in the histo
 from __future__ import annotations
 
 import asyncio
+import json
 import logging
 import time
 from collections import OrderedDict
@@ -34,7 +35,7 @@ class AlgoTests:
         if not dates or len(dates) > MAX_DAYS or not all(isinstance(d, str) for d in dates):
             raise HTTPException(400, f"choose 1 to {MAX_DAYS} dates")
         keys = [self.replay.key(symbol, d, "current", "10") for d in sorted(set(dates))]        # checks every date
-        cfg = clean(ALGOS[algo].DEFAULTS, settings)
+        cfg = clean(ALGOS[algo], settings)
         for rid, t in list(self.tasks.items()):                  # one run at a time: the newest one counts
             t.cancel()
             self.runs[rid]["state"] = "stopped"
@@ -63,6 +64,7 @@ class AlgoTests:
                 if st["state"] == "error":
                     raise RuntimeError(st["error"])
                 ds = self.replay.get(key)
+                await self.replay.with_before(key, ds)           # the events start at the previous close, as in the list
                 day["state"] = "testing"
                 report = await asyncio.to_thread(algo.run, self.day_of(ds), run["settings"])
                 day.update(report, state="done", expiry=ds.expiry.isoformat(), complete=ds.complete)
@@ -82,20 +84,27 @@ class AlgoTests:
         price = _at(ds.idx_t, ds.idx_p, np.arange(ds.start, end + 1000, 1000))
         return SimpleNamespace(start=ds.start, price=price, levels=ds.derived["sr"], level_step=SR_STEP_S, live=end < ds.end)
 
-    async def replayed(self, key: tuple, algo: str, base: float, t: int) -> dict:
-        out = await asyncio.to_thread(ALGOS[algo].run, self.day_of(self.replay.get(key), t), {"weakness_base": base})
-        return {"trades": out["trades"], "notes": out["notes"], "history": None, "until": t}
+    async def replayed(self, key: tuple, algo: str, cfg: dict, t: int) -> dict:
+        ds = self.replay.get(key)
+        await self.replay.with_before(key, ds)
+        out = await asyncio.to_thread(ALGOS[algo].run, self.day_of(ds, t), cfg)
+        return {"trades": out["trades"], "notes": out["notes"], "now": out["now"], "history": None, "until": t}
 
 
-def clean(defaults: dict, given: dict) -> dict:
+def clean(algo, given: dict) -> dict:
     """The algo's settings: only known names, in a sensible range."""
+    defaults = algo.DEFAULTS
     out = dict(defaults)
     for k, v in (given or {}).items():
         if k not in defaults:
             continue
         if isinstance(defaults[k], bool):
             out[k] = bool(v)
-        elif isinstance(v, (int, float)) and not isinstance(v, bool) and 0 <= v <= 1000:
+        elif k in algo.CHOICES:
+            if v not in algo.CHOICES[k]:
+                raise HTTPException(400, f"{k}: not a valid choice")
+            out[k] = v
+        elif isinstance(v, (int, float)) and not isinstance(v, bool) and 0 <= v <= 100_000:
             out[k] = v
         else:
             raise HTTPException(400, f"{k}: not a valid number")
@@ -104,27 +113,36 @@ def clean(defaults: dict, given: dict) -> dict:
 
 def make_router(svc: AlgoTests, live=None) -> APIRouter:
     r = APIRouter(prefix="/api/algo")
-    A, B = Query("reversal"), Query(40, ge=0, le=100)
+    A, C = Query("sr_lines"), Query("{}", max_length=1000)
 
     def known(algo: str) -> str:
         if algo not in ALGOS:
             raise HTTPException(400, "unknown algo")
         return algo
 
+    def settings_of(algo: str, text: str) -> dict:
+        try:
+            given = json.loads(text)
+        except ValueError:
+            given = None
+        if not isinstance(given, dict):
+            raise HTTPException(400, "settings: not valid")
+        return clean(ALGOS[known(algo)], given)
+
     @r.get("/live")
-    async def signals(symbol: str, expiry: str, algo: str = A, base: float = B):
+    async def signals(symbol: str, expiry: str, algo: str = A, settings: str = C):
         """Signals of the running (or last) session for the live order-flow chart."""
-        return await live.signals(symbol.upper(), expiry, known(algo), base)
+        return await live.signals(symbol.upper(), expiry, algo, settings_of(algo, settings))
 
     @r.get("/replay")
     async def replayed(symbol: str, t: int, day: str | None = Query(None, alias="date"), expiry: str = "current", strikes: str = "10",
-                       algo: str = A, base: float = B):
+                       algo: str = A, settings: str = C):
         """The same for the historical chart, knowing only what had happened at t."""
-        return await svc.replayed(svc.replay.key(symbol, day, expiry, strikes), known(algo), base, t)
+        return await svc.replayed(svc.replay.key(symbol, day, expiry, strikes), algo, settings_of(algo, settings), t)
 
     @r.get("/list")
     async def algos():
-        return [{"id": a.ID, "name": a.NAME, "about": a.ABOUT, "settings": a.DEFAULTS} for a in ALGOS.values()]
+        return [{"id": a.ID, "name": a.NAME, "about": a.ABOUT, "settings": a.DEFAULTS, "choices": a.CHOICES} for a in ALGOS.values()]
 
     @r.post("/run")
     async def run(body: dict = Body(...)):

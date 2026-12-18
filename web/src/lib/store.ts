@@ -30,6 +30,9 @@ export interface Prefs {
   strikesAround: number;           // 0 = all strikes
   weaknessBase: number;            // % taken off the WTT / WTB % for the expected top / bottom lines
   srRise: number;                  // S/R events: points the previous strike must rise again before it counts (1-20)
+  /** algo settings (components/AlgoSettings.tsx): the chart and the testing page use the same */
+  algo: Partial<{ check: "both" | "side"; from_level: boolean; from_weak: boolean; from_expected: boolean; exit_on_opposite: boolean; skip_minutes: number }>;
+  algoPoints: Record<string, { target_points: number; stop_points: number; min_space: number }>;
   dockCollapsed: boolean;
   chartPalette: "classic" | "mono";
   set: (p: Partial<Prefs>) => void;
@@ -40,7 +43,7 @@ export const usePrefs = create<Prefs>()(
     (set) => ({
       theme: "system", threshold: 75, highlightOn: true, maxOn: true, nearOn: true, highlightColumns: ["volume", "oi"],
       colorMax: "#3B7BFF", colorNear: "#FFD23F", columns: DEFAULT_CALL_COLUMNS, columnPresets: [],
-      basis: "spot", tz: "Asia/Kolkata", strikesAround: 0, weaknessBase: 40, srRise: 5, dockCollapsed: false, chartPalette: "classic",
+      basis: "spot", tz: "Asia/Kolkata", strikesAround: 0, weaknessBase: 40, srRise: 5, algo: {}, algoPoints: {}, dockCollapsed: false, chartPalette: "classic",
       set: (p) => set(p),
     }),
     {
