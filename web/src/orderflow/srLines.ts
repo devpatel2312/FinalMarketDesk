@@ -4,7 +4,35 @@ import type { SRCurrent } from "../lib/sr";
 import { levelPct, withEvent } from "../lib/srLevel";
 
 export interface SrLine {
-  price: number; tone: "resistance" | "support" | "weak" | "second" | "top" | "bottom"; label: string;
+  price: number; tone: "resistance" | "support" | "weak" | "second" | "top" | "bottom" | "bookResistance" | "bookSupport";
+  /** the label: what it is, its price and a short extra (% of the level, size in the book) */
+  name: string; value: string; note?: string;
+}
+
+/** The kinds of lines that can be put on or taken off the chart. */
+export const LINE_GROUPS = [
+  { id: "levels", name: "Support / Resistance", tones: ["support", "resistance"] },
+  { id: "expected", name: "Expected top / bottom", tones: ["top", "bottom"] },
+  { id: "weak", name: "WTT / WTB", tones: ["weak"] },
+  { id: "second", name: "2nd highest", tones: ["second"] },
+  { id: "book", name: "Book support / resistance", tones: ["bookSupport", "bookResistance"] },
+  { id: "expiry", name: "Last expiry \u00b1 16 lines", tones: [] },
+] as const satisfies readonly { id: string; name: string; tones: readonly SrLine["tone"][] }[];
+export type LineGroup = (typeof LINE_GROUPS)[number]["id"];
+export type ShownLines = Record<LineGroup, boolean>;
+export const DEFAULT_LINES: ShownLines = { levels: true, expected: true, weak: true, second: true, book: true, expiry: false };
+
+export const shownOnly = (lines: SrLine[], on: ShownLines): SrLine[] =>
+  lines.filter((l) => LINE_GROUPS.some((g) => on[g.id] && (g.tones as readonly string[]).includes(l.tone)));
+
+/** Points above and below the closing price of the last expiry. */
+export const EXPIRY_STEPS = [30, 60, 120, 180, 270, 300, 360, 450];
+export interface ExpiryLine { price: number; label: string }
+export function expiryLines(close: number | null | undefined): ExpiryLine[] {
+  if (!close) return [];
+  return [...[...EXPIRY_STEPS].reverse(), ...EXPIRY_STEPS.map((s) => -s)]
+    .map((s) => ({ s, price: Math.round((close + s) * 100) / 100 })).filter((x) => x.price > 0)
+    .map(({ s, price }) => ({ price, label: `${s > 0 ? "+" : "\u2212"}${Math.abs(s)}  ${price.toLocaleString("en-IN", { maximumFractionDigits: 2 })}` }));
 }
 
 export const WEAKNESS_BASE = 40;                 // % taken off the weakness first (Settings > Expected top / bottom)
@@ -24,14 +52,15 @@ export function srLines(d: SRCurrent | null | undefined, base = WEAKNESS_BASE, r
   for (const [side, name, letter, tone] of [[d.resistance, "Resistance", "R", "resistance"], [d.support, "Support", "S", "support"]] as const) {
     if (!side) continue;
     const b = levelPct(withEvent(side, rise).level);                             // same choice and % as the option chain's level card
-    out.push({ price: side.strike, tone, label: `${name} ${fmt(side.strike)} · ${side.label} 100%` });
     const moved = b.strike !== null && (b.kind === "above" || b.kind === "below");        // a strong level is used as it is
     const price = moved ? expectedPrice(side.strike, b.strike!, b.pct, base) : side.strike;
-    out.push(tone === "resistance" ? { price, tone: "top", label: `EXPECTED TOP ${fmt(price)}` } : { price, tone: "bottom", label: `EXPECTED BOTTOM ${fmt(price)}` });
+    out.push({ price: side.strike, tone, name, value: fmt(side.strike) });
+    // on the level itself it would only repeat the level's line
+    if (price !== side.strike) out.push({ price, tone: tone === "resistance" ? "top" : "bottom", name: tone === "resistance" ? "Expected top" : "Expected bottom", value: fmt(Math.round(price * 10) / 10) });
     if (b.strike === null || b.pct <= 0) continue;
     const weak = b.kind === "above" ? "WTT" : b.kind === "below" ? "WTB" : null;
     out.push({ price: b.strike, tone: weak ? "weak" : "second",
-      label: `${letter} ${weak ?? "2nd"} ${fmt(b.strike)} · ${b.pct.toFixed(1)}%` });
+      name: `${letter} ${weak ?? "2nd"}`, value: fmt(b.strike), note: `${b.pct.toFixed(0)}%` });
   }
   return out;
 }

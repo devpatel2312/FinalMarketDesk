@@ -30,7 +30,7 @@ from zoneinfo import ZoneInfo
 
 import numpy as np
 
-from .backfill import Trades, minute_groups
+from .backfill import Trades, minute_groups, oi_changes
 from .aggressor import Direction, classify, index_direction
 from .candles import TF_MINUTES
 from .config import Settings
@@ -147,6 +147,9 @@ class UnderlyingFlow:
                 a = self.live_from.pop(k)
                 self.spans.setdefault(k, []).append((a, max(a, self._seen_ms)))
             self.idx_prev.pop(k, None)
+            self.last_oi.pop(k, None)
+            if k in self.store.by_key:
+                self.profile.forget(self.store.by_key[k])
             for src in ("depth", "top", "chain"):
                 self.vol.pop((k, src), None)
         self.dirty = True
@@ -190,8 +193,9 @@ class UnderlyingFlow:
             if seg.size:
                 self.fp.add_history_price(int(seg_t[0]), float(seg[0]), float(seg.max()), float(seg.min()), float(seg[-1]))
 
-    def add_history(self, inst: Instrument, tr: Trades) -> None:
-        """Add an option's past trades that are neither live-captured nor added before."""
+    def add_history(self, inst: Instrument, tr: Trades, whole: Trades | None = None, since: int = 0) -> None:
+        """Add an option's past trades and OI changes that are neither live-captured nor added before.
+        `tr` is a piece of the day: `whole` is the day it was cut from, for the OI changes from `since` on."""
         if not self._active(inst) or not self._ensure_bucket():
             return
         end = min(self.live_from.get(inst.key, tr.end + 1), tr.end + 1)
@@ -200,7 +204,15 @@ class UnderlyingFlow:
         for a, b in spans:
             mask &= ~((tr.t >= a) & (tr.t < b))
         g = self.greeks.get(inst.key)
-        rows = minute_groups(tr, mask, self.bucket, abs(g.delta) if g is not None and np.isfinite(g.delta) else None)
+        live_delta = abs(g.delta) if g is not None and np.isfinite(g.delta) else None
+        rows = minute_groups(tr, mask, self.bucket, live_delta)
+        ot, dw = oi_changes(whole or tr, live_delta)
+        new = (ot >= since) & (ot < end)
+        for a, b in spans:
+            new &= ~((ot >= a) & (ot < b))
+        minutes, inv = np.unique(ot[new] - ot[new] % 60_000, return_inverse=True)
+        for minute, v in zip(minutes.tolist(), np.bincount(inv.ravel(), weights=dw[new], minlength=minutes.size).tolist()):
+            self.profile.add_history_oi(minute, inst, v)
         self.spans[inst.key] = [(0, max([end] + [b for a, b in spans if a == 0]))] + [x for x in spans if x[0] > 0 and x[1] > end]
         lot = inst.lot_size or 1.0
         exp, opt = inst.expiry.isoformat(), inst.opt.value

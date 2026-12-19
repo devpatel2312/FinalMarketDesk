@@ -21,6 +21,7 @@ from . import tradingcal
 from .chain import change_of, prev_close_of
 from .compare import COMPARE_TF, LIMITS as COMPARE_LIMITS, CompareService, Unsupported
 from .core import ARBITRAGE, GROUPS, LiveCore
+from .day_lines import ChainLines
 from .futures import MISSING_NOT_RETURNED, active_futures, spot_instrument
 from .futures import basis as futures_basis, missing_reason as futures_missing_reason, summary as futures_summary_of
 from .security import COOKIE, ApiMiddleware, key_ok, supplied_key
@@ -50,6 +51,7 @@ def create_app(s: settings_mod.Settings | None = None) -> FastAPI:
     orderflow = OrderFlowService(of_settings, app_settings=s, rec=core, markets=of_markets)
     compare = CompareService(core)
     sr_history = SRHistory(core, orderflow)
+    chain_lines = ChainLines(orderflow)
 
     @asynccontextmanager
     async def lifespan(app):
@@ -108,6 +110,11 @@ def create_app(s: settings_mod.Settings | None = None) -> FastAPI:
     @app.get("/api/status")
     async def status():
         return core.status()
+
+    @app.post("/api/nubra/relogin")
+    async def nubra_relogin():
+        """Try the failed Nubra login again now (Home page)."""
+        return core.relogin()
 
     @app.get("/api/market")
     async def market():
@@ -206,6 +213,11 @@ def create_app(s: settings_mod.Settings | None = None) -> FastAPI:
             raise HTTPException(503, "support/resistance not available yet (waiting for chain data)")
         return cur
 
+    @app.get("/api/chain/line")
+    async def chain_line(symbol: str, expiry: date, lo: float, hi: float):
+        """PE - CE Delta Wtd OI of the day for the strikes lo..hi (asked for when the total is clicked, see app/day_lines.py)."""
+        return await chain_lines.line(symbol.upper(), expiry, lo, hi)
+
     @app.get("/api/sr/events")
     async def sr_events(symbol: str, expiry: str | None = None):
         sym = symbol.upper()
@@ -276,9 +288,16 @@ def create_app(s: settings_mod.Settings | None = None) -> FastAPI:
     from .replay import ReplayService, make_router as replay_router
     replay = ReplayService(core, orderflow)
     app.include_router(replay_router(replay))
-    from .algo_live import AlgoLive
+    from .last_expiry import LastExpiry
+    last_expiry = LastExpiry(replay)
+
+    @app.get("/api/last-expiry")
+    async def last_expiry_close(symbol: str, day: str | None = Query(None, alias="date")):
+        """Closing price on the last expiry day, for the chart's 16 lines around it (date: a past session)."""
+        return await last_expiry.get(symbol, day)
+
     from .algo_test import AlgoTests, make_router as algo_router
-    app.include_router(algo_router(AlgoTests(replay), AlgoLive(core, orderflow, sr_history)))
+    app.include_router(algo_router(AlgoTests(replay, last_expiry)))
 
     # ------------------------------------------------------------ web app
     @app.get("/{path:path}", include_in_schema=False)

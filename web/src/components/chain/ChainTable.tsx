@@ -6,9 +6,9 @@ import { type ColumnStats, columnStats, mark, percentOfMax } from "../../lib/hig
 import { usePrefs } from "../../lib/store";
 import { findLevels, type Level, type Levels, withTags } from "../../lib/levels";
 import type { SRCurrent } from "../../lib/sr";
-import { AGG_LABEL, aggregate } from "../../lib/totals";
+import { AGG_LABEL, aggregate, dwDiffOf } from "../../lib/totals";
 import type { Chain, Row } from "../../lib/types";
-import { COL, type ColDef, colDef, type Ctx, formatValue } from "./columns";
+import { type ColDef, colDef, type Ctx, formatValue } from "./columns";
 
 const CELL_W = 122;
 const STRIKE_W = 128;
@@ -41,6 +41,7 @@ interface Props {
   showDivider?: boolean;
   stickyTop?: number;            // px from the top where the column header sticks (height of the page's sticky block)
   sr?: SRCurrent | null;         // the level cards' data: the RES / SUP / WTT / WTB tags follow it
+  onDiff?: () => void;           // the PE - CE total was clicked: its line of the day
   onSR?: (side: "S" | "R") => void;   // the S/R chips in OI/Volume cells open the S/R history drawer
   centerKey?: string;            // change it to re-centre the spot line (e.g. entering / leaving full view)
 }
@@ -53,7 +54,7 @@ export function fmtNum(v: number | null, decimals: number, grouping: "indian" | 
     : v.toLocaleString("en-US", { minimumFractionDigits: decimals, maximumFractionDigits: decimals });
 }
 
-export function ChainTable({ chain, rows, columns, flash, flashSeq, onStrike, grouping = "indian", showDivider = true, stickyTop = 0, centerKey = "", sr, onSR }: Props) {
+export function ChainTable({ chain, rows, columns, flash, flashSeq, onStrike, grouping = "indian", showDivider = true, stickyTop = 0, centerKey = "", sr, onDiff, onSR }: Props) {
   const p = usePrefs();
   const defs = columns.map(colDef).filter(Boolean) as ColDef[];
   const callDefs = defs;                       // left -> strike
@@ -62,7 +63,7 @@ export function ChainTable({ chain, rows, columns, flash, flashSeq, onStrike, gr
   const hl = { enabled: p.highlightOn, maxOn: p.maxOn, nearOn: p.nearOn, threshold: p.threshold, columns: p.highlightColumns };
 
   // support / resistance (+ WTT / WTB) for the OI and Volume columns, over the whole chain
-  const columnLevels = useMemo(() => findLevels(chain.rows, chain.atm, p.threshold), [chain.rows, chain.atm, p.threshold]);
+  const columnLevels = useMemo(() => findLevels(chain.rows, spot, p.threshold), [chain.rows, spot, p.threshold]);
   const levels = useMemo(() => withTags(columnLevels, sr, p.srRise), [columnLevels, sr, p.srRise]);
 
   // per-column stats over the visible strikes
@@ -190,10 +191,7 @@ export function ChainTable({ chain, rows, columns, flash, flashSeq, onStrike, gr
       </span>
     );
   };
-  // PE total - CE total of Delta Wtd OI, over the same strikes as the totals beside it: + = puts weigh more
-  const dwTotal = (side: "ce" | "pe") => aggregate(rows.map((r) => COL.dw_oi.get(r[side], ctxOf(r, side))), "sum");
-  const ceDw = dwTotal("ce"), peDw = dwTotal("pe");
-  const dwDiff = ceDw === null || peDw === null ? null : peDw - ceDw;
+  const dwDiff = dwDiffOf(rows);                    // over the same strikes as the totals beside it
 
   return (
     <div className="panel" role="table" aria-label="Option chain" aria-rowcount={rows.length}>
@@ -228,10 +226,11 @@ export function ChainTable({ chain, rows, columns, flash, flashSeq, onStrike, gr
       <div ref={footRef} className="sticky bottom-[var(--tabbar,60px)] z-20 overflow-hidden rounded-b-[14px] md:bottom-0">
         <div className="grid border-t-2 border-line bg-raised text-[14px] font-semibold" style={{ gridTemplateColumns: template, ...fill }} role="row" aria-label="Totals">
           {shownCall.map(([d, i]) => <div key={`fc-${d.id}`} style={gc("ce", i)} className="px-2 py-3 text-right">{footCell("ce", d)}</div>)}
-          <div style={strikeCol} className="sticky left-0 right-0 z-10 bg-raised px-1 py-1.5 text-center">
-            <div className="text-[10px] font-bold uppercase tracking-wide text-muted" title="PE Delta Wtd OI total − CE Delta Wtd OI total">PE − CE Δ OI</div>
+          <button type="button" style={strikeCol} onClick={onDiff} disabled={!onDiff || dwDiff === null} data-testid="dw-diff"
+            className="sticky left-0 right-0 z-10 bg-raised px-1 py-1.5 text-center enabled:cursor-pointer enabled:hover:bg-surface" aria-label="PE minus CE Delta Wtd OI: open the line of the day">
+            <div className="text-[10px] font-bold uppercase tracking-wide text-muted underline decoration-dotted underline-offset-2" title="PE Delta Wtd OI total − CE Delta Wtd OI total. Click for the line of the day">PE − CE Δ OI</div>
             <div className={`num text-[14px] font-bold ${dwDiff === null ? "" : dwDiff >= 0 ? "text-up" : "text-down"}`} title={dwDiff === null ? undefined : indian(dwDiff)}>{compactIndian(dwDiff)}</div>
-          </div>
+          </button>
           {shownPut.map(([d, i]) => <div key={`fp-${d.id}`} style={gc("pe", i)} className="px-2 py-3 text-left">{footCell("pe", d)}</div>)}
         </div>
       </div>

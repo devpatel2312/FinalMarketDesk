@@ -1,7 +1,7 @@
 """Support / resistance events (app/sr_events.py): the two examples the rules were written from, and the noise guards."""
 import pytest
 
-from app.sr_engine import SRConfig, SREngine, _lean_one
+from app.sr_engine import SRConfig, SREngine, _lean_one, join_both
 from app.sr_events import EventSide
 
 CFG = SRConfig()
@@ -12,7 +12,8 @@ class Feed:
     """Support (or resistance) percentages, one step a minute: feed(level, {strike: %}) -> rows for the chosen rise."""
 
     def __init__(self, side="S", rise=5, hold=0):
-        self.ev = EventSide(side, 75.0, hold, lambda *a: _lean_one(*a[:3], CFG, a[3]))
+        self.ev = EventSide(side, 75.0, hold, lambda *a: _lean_one(*a[:3], CFG, a[3]),
+                            lambda a, b, side, prev: join_both(a, b, side, CFG, prev))
         self.rise, self.t = rise, 0
 
     def __call__(self, level, pcts, after=MIN, metric="oi"):
@@ -141,3 +142,35 @@ def test_the_card_says_what_the_list_says():
     assert now({**p, 25000: 93})["pct"] == 93                                                                 # the % of this moment
     moved = now({25100: 98, 25200: 100}, level=25200)
     assert (moved["state"], moved["origin"], moved["prev"], moved["moving"]) == ("SHIFT", "BOTTOM", 25100, True)
+
+
+BOTH = {"metric": "oi+vol"}
+
+
+def states(side, *steps):
+    f = Feed(side)
+    return [[r[0] for r in f(100, {100: (100, 100), 90: (50, 50), 110: (50, 50), **x}, **BOTH)] for x in steps]
+
+
+def test_support_of_oi_and_volume_is_wtb_only_when_both_are_weak_below():
+    assert states("S", {}, {90: (80, 50)}, {90: (50, 80)}, {90: (80, 76)}) == [["STRONG"], [], [], ["WTB"]]
+    assert states("S", {}, {90: (80, 50), 80: (50, 76)}) == [["STRONG"], ["WTB"]]                       # each at its own strike
+    assert states("S", {}, {110: (50, 80)}) == [["STRONG"], ["WTT"]]                                    # to the top one is enough
+    assert states("S", {}, {110: (76, 50), 90: (95, 50)}) == [["STRONG"], ["WTT"]]                      # 95% below does not count
+
+
+def test_resistance_of_oi_and_volume_is_wtt_only_when_both_are_weak_above():
+    assert states("R", {}, {110: (80, 50)}, {110: (80, 76)}) == [["STRONG"], [], ["WTT"]]
+    assert states("R", {}, {90: (50, 80)}) == [["STRONG"], ["WTB"]]
+    assert states("R", {}, {90: (76, 50), 110: (95, 50)}) == [["STRONG"], ["WTB"]]
+
+
+def test_both_weak_ends_when_one_of_them_recovers():
+    assert states("S", {}, {90: (80, 80)}, {90: (80, 74)}, {90: (80, 72)}) == [["STRONG"], ["WTB"], [], ["STRONG"]]
+
+
+def test_a_level_of_one_column_ignores_the_other_column():
+    f = Feed("S")
+    assert [r[0] for r in f(100, {100: (100, 60), 90: (50, 90)}, metric="oi")] == ["STRONG"]
+    f = Feed("S")
+    assert [r[0] for r in f(100, {100: (60, 100), 90: (95, 50)}, metric="volume")] == ["STRONG"]

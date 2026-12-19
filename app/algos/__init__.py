@@ -1,4 +1,4 @@
-"""Algos the testing page can run. Each module has ID, NAME, ABOUT, DEFAULTS, CHOICES, run(day, settings) and summary(trades)."""
-from . import sr_lines
+"""Algos the testing page can run. Each module has ID, NAME, ABOUT, DEFAULTS, clean(settings), Run and summary(trades)."""
+from . import expiry_lines
 
-ALGOS = {a.ID: a for a in (sr_lines,)}
+ALGOS = {a.ID: a for a in (expiry_lines,)}

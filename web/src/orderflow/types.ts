@@ -67,7 +67,7 @@ export interface ProfileSection {
   confirmation: { agree: number; total: number; pct: number | null };
   book: { open: number[] | null; close: number[] | null; change: number[] | null; fields: string[] };
   cancelled: { ask_lots: number; bid_lots: number };
-  oi: { start: number | null; end: number | null; change_lots: number; change_dq: number; opening: number; closing: number;
+  oi: { start: number | null; end: number | null; change_lots: number; change_dq: number; change_dw?: number; opening: number; closing: number;
     transfer: number; unallocated: number; buildup: string | null; buildup_counts: Record<string, number> };
   money: { bull: number; bear: number; net: number; bull_raw: number; bear_raw: number; bull_share_pct: number | null;
     added: number; released: number; passive_bull: number; passive_bear: number; margin_estimated_lots: number;

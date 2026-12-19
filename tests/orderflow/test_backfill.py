@@ -7,7 +7,7 @@ from datetime import date
 import numpy as np
 import pytest
 
-from app.orderflow.backfill import Backfill, classify_seconds, parse
+from app.orderflow.backfill import Backfill, Trades, classify_seconds, parse
 from app.orderflow.config import load_settings
 from app.orderflow.flow import UnderlyingFlow
 from app.orderflow.instruments import InstrumentStore
@@ -155,3 +155,48 @@ def test_oi_change_books_money_flow(setup):
     p = f.profile_candle("1m", f.fp.series("1m")[5].ts_ms)
     assert p["CE"]["oi"]["change_lots"] == pytest.approx(100)               # 6,500 units / lot 65
     assert p["CE"]["money"]["added"] > 0 and p["PE"]["money"]["added"] == 0
+
+
+def oi_trades(t0, end=10**15):
+    a = lambda *x: np.array(x, float)
+    ms = lambda *x: np.array(x, np.int64) + t0
+    # trades at 10 s (delta 0.5) and 70 s (0.4); OI 1000 -> 1300 (20 s) -> 1200 (80 s) -> 1260 (200 s, a minute without trades)
+    return Trades(ms(10_000, 70_000), a(65, 65), a(100, 100), np.array([1, -1]), a(0.5, 0.4), a(25900, 25900),
+                  ms(0, 20_000, 80_000, 200_000), a(1000, 1300, 1200, 1260), end)
+
+
+def gained(f, t, tf="1m"):
+    p = f.profile_candle(tf, t)
+    return None if p is None else (round(p["PE"]["oi"]["change_dw"], 6), round(p["CE"]["oi"]["change_dw"], 6))
+
+
+def test_delta_weighted_oi_counts_every_change_once(setup):
+    src, insts, flow, *_ = setup
+    ce, pe = insts
+    t0 = 1_797_000_000_000 - 1_797_000_000_000 % 300_000
+    f = flow(t0 + 3_600_000)
+    f.add_history(pe, oi_trades(t0))
+    f.add_history(pe, oi_trades(t0))                                       # asked again: nothing twice
+    assert [gained(f, t0 + m * 60_000) for m in range(4)] == [(150, 0), (-40, 0), None, (24, 0)]
+    f.add_history(ce, oi_trades(t0))
+    assert gained(f, t0, "5m") == (134, 134)
+    g = flow(t0 + 100_000)                                                 # live since 100 s: the rest is counted live
+    g.add_history(pe, oi_trades(t0))
+    assert gained(g, t0, "5m") == (110, 0)
+    h = flow(t0 + 3_600_000)                                               # the running candle of the historical view
+    d = oi_trades(t0)
+    h.add_history(pe, Trades(d.t[:0], d.units[:0], d.price[:0], d.side[:0], d.delta[:0], d.spot[:0], d.oi_t, d.oi, t0 + 200_000), d, t0 + 180_000)
+    assert gained(h, t0 + 180_000) == (24, 0) and gained(h, t0) is None
+
+
+def test_live_oi_uses_the_same_units_and_a_returning_option_starts_again(setup):
+    src, insts, flow, *_ = setup
+    pe, t0 = insts[1], 1_797_000_000_000 - 1_797_000_000_000 % 60_000
+    f = flow(t0)
+    f.profile.on_oi(t0, pe, 1000.0, 100.0, 0.5)
+    f.profile.on_oi(t0 + 1000, pe, 1300.0, 100.0, 0.5)
+    assert gained(f, t0) == (150, 0)
+    f.set_keys(frozenset())                                                # out of the strike window ...
+    f.set_keys(frozenset(i.key for i in insts))
+    f.profile.on_oi(t0 + 2000, pe, 9000.0, 100.0, 0.5)                     # ... and back: a baseline, not +7,700
+    assert gained(f, t0) == (150, 0) and f.profile_now()["PE"]["oi_lots"] == pytest.approx(9000 / pe.lot_size)

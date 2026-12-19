@@ -169,6 +169,18 @@ def make_router(svc: OrderFlowService) -> APIRouter:
         return {"symbol": symbol.upper(), "tf": tf, "unit": svc.s.orderflow.quantity_unit,
                 "profiles": f.profile_series(tf, frm or 0, to, exps) if tf in svc.s.orderflow.timeframes else []}
 
+    @r.get("/day-line/{symbol}")
+    async def day_line(symbol: str, expiries: str | None = None, mode: str = "live"):
+        """Delta and revenue of the session per minute, from what the open chart already holds."""
+        rt = rt_or_404(symbol, mode)
+        f = rt.router.flows.get(symbol.upper())
+        if f is None:
+            raise HTTPException(404, "chart not open")
+        points = f.fp.day_line([_d(x) for x in expiries.split(",")] if expiries else None)
+        if points:
+            points[-1][0] = max(points[-1][0] - 60_000, min(points[-1][0], rt.now_ms()))       # the running minute
+        return {"points": points}
+
     @r.get("/breakdown/{symbol}")
     async def breakdown(symbol: str, price: float, expiries: str | None = None, mode: str = "live", limit: int = 50):
         rt = rt_or_404(symbol, mode)

@@ -1,5 +1,6 @@
 // Order-flow chart state, outside React. WS messages are applied into Maps; the render loop
 // reads version counters to see what changed, so nothing re-renders per message.
+import { BookLevels } from "./bookLevels";
 import type { CandleProfile, ChartCandle, Diff, FpCandle, LadderRow, ProfileNow, Selection, Snapshot, Stats, Status } from "./types";
 
 export interface Fading { row: LadderRow; at: number }
@@ -16,6 +17,7 @@ export class OrderFlowState {
   profiles = new Map<number, CandleProfile>(); // candle start -> profile (client tf / expiry filter)
   profileV = 0;
   profileNow: ProfileNow | null = null;     // resting book + OI now (also the market-closed snapshot)
+  readonly book = new BookLevels();         // largest resistance / support of the ladder around the price
   bucket: number | null = null;
   state = "CONNECTING";
   snapshotTs: number | null = null;
@@ -114,7 +116,8 @@ export class OrderFlowState {
     this.applyProfiles(m.profile);
     if (m.profile_now) { this.profileNow = m.profile_now; this.profileV++; }
     this.ladderV++; this.summaryV++;
-    void now;
+    this.book.reset();
+    this.book.update(this.ladder, this.stats?.spot, this.bucket, now);
   }
 
   applyDiff(m: Diff, now = performance.now()): void {
@@ -127,6 +130,7 @@ export class OrderFlowState {
     this.applyProfiles(m.profile);
     if (m.profile_now) { this.profileNow = m.profile_now; this.profileV++; }
     if (m.stats) { this.stats = m.stats; if (m.stats.bucket) this.bucket = m.stats.bucket; this.summaryV++; }
+    if (m.ladder || m.stats) this.book.update(this.ladder, this.stats?.spot, this.bucket, now);
   }
 
   /** Historical view: everything shown at one moment of the past. */

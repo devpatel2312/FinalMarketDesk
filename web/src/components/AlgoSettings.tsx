@@ -1,66 +1,132 @@
-/** Settings of the events + lines algo (app/algos/sr_lines.py). One set, saved in this browser, for the order-flow chart and the
- *  testing page. Points are kept per instrument: 50 points is little for BANKNIFTY and impossible for NATURALGAS. */
-import { type Prefs, usePrefs } from "../lib/store";
+/** Settings of the events + last expiry lines algo (app/algos/expiry_lines.py), saved in this browser.
+ *  AlgoPlanForm: times, target and stop of one instrument. EventBoard: drag the events between bullish, not used and bearish. */
+import { ArrowDown, ArrowUp, GripVertical, Minus, RotateCcw } from "lucide-react";
+import { useState } from "react";
+import { ALGO_EVENTS, type AlgoEvent, type AlgoPlan, type AlgoRules, DEFAULT_EVENTS, DEFAULT_RULES, moveEvent, planOf, type Use, useOf } from "../lib/algo";
+import { describe } from "../lib/srEvents";
+import { usePrefs } from "../lib/store";
+import { EventChip } from "./sr/LevelCard";
 import { Segmented } from "./ui";
 
-const ALGO_DEFAULTS: Required<Prefs["algo"]> = { check: "both", from_level: true, from_weak: true, from_expected: true, exit_on_opposite: true, skip_minutes: 5 };
-const NO_POINTS = { target_points: 0, stop_points: 0, min_space: 0 };
-
-/** What is sent to the server; the two % are those of the chart lines and the events list. */
-export function algoSettings(p: Pick<Prefs, "algo" | "algoPoints" | "weaknessBase" | "srRise">, symbol: string) {
-  return { ...ALGO_DEFAULTS, ...p.algo, ...NO_POINTS, ...p.algoPoints[symbol], weakness_base: p.weaknessBase, rise: p.srRise };
+/** Rules (for all instruments) and plan (of this one), with their setters. */
+export function useAlgoSettings(symbol: string, mcx: boolean) {
+  const p = usePrefs();
+  const rules: AlgoRules = { ...DEFAULT_RULES, ...p.algoRules }, plan = planOf(p.algoPoints[symbol], mcx, symbol);
+  return { rules, plan, settings: { ...rules, ...plan, rise: p.srRise },
+    setRules: (x: Partial<AlgoRules>) => p.set({ algoRules: { ...rules, ...x } }),
+    setPlan: (x: Partial<AlgoPlan>) => p.set({ algoPoints: { ...p.algoPoints, [symbol]: { ...plan, ...x } } }) };
 }
+type Api = ReturnType<typeof useAlgoSettings>;
 
-/** Accepts what is typed while it is a number in range; on leaving the field the used value is shown. */
-function Num({ label, hint, value, max, min = 0, unit, whole = false, onChange }:
-  { label: string; hint: string; value: number; max: number; min?: number; unit: string; whole?: boolean; onChange: (n: number) => void }) {
+/** A typed number counts at once while it is in range; on leaving the field the value in use is shown. */
+function Points({ label, hint, value, unit = "points", min = 0, max = 100000, onChange }:
+  { label: string; hint: string; value: number; unit?: string; min?: number; max?: number; onChange: (n: number) => void }) {
+  const [text, setText] = useState<string | null>(null);              // what is being typed, null = not editing
+  const type = (t: string) => { setText(t); const n = Number(t); if (t !== "" && n >= min && n <= max && n !== value) onChange(n); };
   return (
     <label className="block text-[13px] text-muted">{label}
-      <span className="mt-1 flex items-center gap-2"><input key={value} type="number" min={min} max={max} step={whole ? 1 : "any"} defaultValue={value} aria-label={label} className="field num w-28"
-        onBlur={(e) => { const n = Number(e.target.value); if (e.target.value !== "" && n >= min && n <= max && (!whole || Number.isInteger(n))) { if (n !== value) onChange(n); } else e.target.value = String(value); }}
-        onKeyDown={(e) => { if (e.key === "Enter") e.currentTarget.blur(); }} /> {unit}</span>
-      <span className="mt-1 block max-w-[30ch] text-[12px] leading-snug">{hint}</span></label>
+      <span className="mt-1 flex items-center gap-2"><input type="number" min={min} max={max} step="any" value={text ?? value} aria-label={label} className="field num w-28"
+        onChange={(e) => type(e.target.value)} onBlur={() => setText(null)} onKeyDown={(e) => { if (e.key === "Enter") e.currentTarget.blur(); }} /> {unit}</span>
+      <span className="mt-1 block text-[12px]">{hint}</span></label>
   );
 }
 
-export function AlgoSettings({ symbol }: { symbol: string }) {
-  const p = usePrefs(), s = algoSettings(p, symbol);
-  const set = (x: Partial<Prefs["algo"]>) => p.set({ algo: { ...ALGO_DEFAULTS, ...p.algo, ...x } });
-  const points = (x: Partial<typeof NO_POINTS>) => p.set({ algoPoints: { ...p.algoPoints, [symbol]: { ...NO_POINTS, ...p.algoPoints[symbol], ...x } } });
-  const box = (k: "from_level" | "from_weak" | "from_expected" | "exit_on_opposite", name: string, hint: string) => (
-    <label className="flex items-start gap-2 text-[13.5px]"><input type="checkbox" className="mt-1" checked={s[k]} onChange={(e) => set({ [k]: e.target.checked })} />
-      <span>{name}<span className="block text-[12px] text-muted">{hint}</span></span></label>
+export function AlgoPlanForm({ symbol, api }: { symbol: string; api: Api }) {
+  const { plan, setPlan, rules, setRules } = api;
+  const time = (k: "from_time" | "to_time", label: string) => (
+    <label className="block text-[13px] text-muted">{label}
+      <input type="time" value={plan[k]} aria-label={label} className="field num mt-1 block w-32" onChange={(e) => e.target.value && setPlan({ [k]: e.target.value })} /></label>
   );
   return (
-    <div className="space-y-5" data-testid="algo-settings">
-      <fieldset><legend className="mb-2 text-[13.5px] font-semibold">1. Check events</legend>
-        <Segmented label="Events to check" value={s.check} onChange={(check) => set({ check })} options={[{ value: "both", label: "Both sides" }, { value: "side", label: "Own side only" }]} />
-        <p className="mt-2 max-w-[60ch] text-[12.5px] text-muted">{s.check === "both" ? "Buy when both the support and the resistance event are bullish, sell when both are bearish. If one is opposite: no trade."
-          : "Buy at support lines when the support event is bullish. Sell at resistance lines when the resistance event is bearish. The other side is not checked."}</p>
+    <div className="space-y-4" data-testid="algo-settings">
+      <fieldset><legend className="mb-2 text-[13.5px] font-semibold">Trading time for {symbol}</legend>
+        <div className="flex flex-wrap items-end gap-x-5 gap-y-3">{time("from_time", "From")}{time("to_time", "To")}</div>
+        <p className="mt-1.5 text-[12px] text-muted">New trades start only between these times. An open trade runs on to its target or stop loss.</p>
       </fieldset>
-      <fieldset><legend className="mb-2 text-[13.5px] font-semibold">2. Start a trade from</legend>
-        <div className="grid gap-x-6 gap-y-2 sm:grid-cols-3">
-          {box("from_level", "Support / resistance strike", "Target: the opposite strike")}
-          {box("from_weak", "WTT / WTB strike", "Buy at support's WTT, sell at resistance's WTB")}
-          {box("from_expected", "Expected top / bottom", "Target: the other expected line")}
-        </div>
-        {!s.from_level && !s.from_weak && !s.from_expected && <p role="alert" className="mt-2 text-[12.5px] text-down">Choose at least one line, or there are no trades.</p>}
+      <fieldset><legend className="mb-2 text-[13.5px] font-semibold">Check the strikes of {symbol}</legend>
+        <Points key={`n${symbol}`} label="Near means within" value={plan.near_points} hint="0 = compare the two strikes" onChange={(n) => setPlan({ near_points: n })} />
+        <p className="mt-1.5 text-[12px] text-muted">{plan.near_points ? "Buy: only when the resistance strike is not near the price. Sell: only when the resistance strike is near the price and the support strike is not."
+          : "Buy: only when the price is nearer to the support strike than to the resistance strike. Sell: only when it is nearer to the resistance strike."}</p>
       </fieldset>
-      <fieldset><legend className="mb-2 text-[13.5px] font-semibold">3. Target and stop loss for {symbol}</legend>
+      <fieldset><legend className="mb-2 text-[13.5px] font-semibold">Target and stop loss for {symbol}</legend>
         <div className="flex flex-wrap gap-x-6 gap-y-3">
-          <Num key={`t${symbol}`} label="Target" unit="points" max={100000} value={s.target_points} hint="0 = the target line" onChange={(n) => points({ target_points: n })} />
-          <Num key={`s${symbol}`} label="Stop loss" unit="points" max={100000} value={s.stop_points} hint="0 = no stop loss" onChange={(n) => points({ stop_points: n })} />
-          <Num key={`m${symbol}`} label="Space needed" unit="points" max={100000} value={s.min_space} hint="Skip when the target line is not further away than this" onChange={(n) => points({ min_space: n })} />
+          <Points key={`t${symbol}`} label="Target" value={plan.target_points} hint="0 = the next line" onChange={(n) => setPlan({ target_points: n })} />
+          <Points key={`s${symbol}`} label="Stop loss" value={plan.stop_points} hint="0 = no stop loss" onChange={(n) => setPlan({ stop_points: n })} />
         </div>
-        <div className="mt-3">{box("exit_on_opposite", "Close when the event turns", "A buy closes when support turns bearish, a sell when resistance turns bullish")}</div>
-      </fieldset>
-      <fieldset><legend className="mb-2 text-[13.5px] font-semibold">Other</legend>
-        <div className="flex flex-wrap gap-x-6 gap-y-3">
-          <Num label="Skip first" unit="minutes" whole max={600} value={s.skip_minutes} hint="Volume starts at zero, so the lines jump after the open" onChange={(n) => set({ skip_minutes: n })} />
-          <Num label="Taken off the WTT / WTB %" unit="%" max={75} value={s.weakness_base} hint="For the expected lines, also on the chart" onChange={(n) => p.set({ weaknessBase: n })} />
-          <Num label="Previous strike must rise" unit="%" whole min={1} max={20} value={s.rise} hint="The same setting as in the events list" onChange={(n) => p.set({ srRise: n })} />
-        </div>
+        {!plan.stop_points && <p className="mt-2 text-[12.5px] font-semibold text-ink">No stop loss: a losing trade stays open until its target or the end of the day.</p>}
+        <label className="mt-3 flex items-start gap-2 text-[13.5px]"><input type="checkbox" className="mt-1" checked={rules.exit_on_event} onChange={(e) => setRules({ exit_on_event: e.target.checked })} />
+          <span>Also close when the event turns<span className="block text-[12px] text-muted">A buy closes when the support event is in the bearish list, a sell when the resistance event is in the bullish list</span></span></label>
       </fieldset>
     </div>
+  );
+}
+
+const COLUMNS: { use: Use; title: string; hint: string; tone: string }[] = [
+  { use: "bullish", title: "Bullish signal", hint: "Buy when price comes down to a line", tone: "text-up" },
+  { use: "unused", title: "Not used", hint: "These events start no trade", tone: "text-muted" },
+  { use: "bearish", title: "Bearish signal", hint: "Sell when price comes up to a line", tone: "text-down" },
+];
+const MOVE: Record<Use, { icon: typeof ArrowUp; label: string }> = {
+  bullish: { icon: ArrowUp, label: "Move to bullish" }, unused: { icon: Minus, label: "Do not use" }, bearish: { icon: ArrowDown, label: "Move to bearish" } };
+
+export function EventBoard({ api }: { api: Api }) {
+  const { rules, setRules } = api;
+  const [drag, setDrag] = useState<string | null>(null);
+  const [over, setOver] = useState<Use | null>(null);
+  const put = (id: string, to: Use) => setRules(moveEvent(rules, id, to));
+  const changed = ALGO_EVENTS.some((e) => useOf(rules, e.id) !== useOf(DEFAULT_EVENTS, e.id));
+  const card = (e: AlgoEvent, use: Use) => (
+    <li key={e.id} draggable data-event={e.id}
+      onDragStart={(x) => { x.dataTransfer.setData("text/plain", e.id); x.dataTransfer.effectAllowed = "move"; setDrag(e.id); }}
+      onDragEnd={() => { setDrag(null); setOver(null); }}
+      className={`flex cursor-grab items-center gap-1.5 rounded-lg border border-line bg-surface px-1.5 py-1.5 active:cursor-grabbing ${drag === e.id ? "opacity-40" : ""}`}>
+      <GripVertical className="h-4 w-4 shrink-0 text-muted" aria-hidden />
+      <div className="min-w-0 flex-1"><EventChip e={e} />
+        <div className="flex items-center"><span className="ml-1 mr-auto text-[11.5px] text-muted">{describe(e).signal}</span>
+      {COLUMNS.filter((c) => c.use !== use).map((c) => {
+        const m = MOVE[c.use], Icon = m.icon;
+        return (
+          <button key={c.use} type="button" title={m.label} aria-label={`${describe(e).name}: ${m.label}`} onClick={() => put(e.id, c.use)}
+            className={`grid h-6 w-8 shrink-0 place-items-center rounded-md hover:bg-raised ${c.tone}`}><Icon className="h-4 w-4" aria-hidden /></button>
+        );
+      })}
+        </div>
+      </div>
+    </li>
+  );
+  return (
+    <section aria-label="Events to trade" className="panel space-y-3 p-4" data-testid="event-board">
+      <div className="flex flex-wrap items-center gap-x-4 gap-y-2">
+        <h2 className="text-[15px] font-semibold">Events to trade</h2>
+        <Segmented label="Events to check" value={rules.check} onChange={(check) => setRules({ check })} options={[{ value: "both", label: "Both sides" }, { value: "side", label: "Own side only" }, { value: "guard", label: "Own side, not against a run" }]} />
+        {changed && <button type="button" className="ml-auto inline-flex items-center gap-1 text-[13px] text-accent hover:underline" onClick={() => setRules(DEFAULT_EVENTS)}><RotateCcw className="h-3.5 w-3.5" aria-hidden /> Reset events</button>}
+      </div>
+      <p className="max-w-[90ch] text-[13px] text-muted">{rules.check === "both" ? "Buy when the support and the resistance event are both in the bullish list. Sell when both are in the bearish list."
+        : `Buy when the support event is in the bullish list. Sell when the resistance event is in the bearish list. ${rules.check === "side" ? "The other side is not checked." : "But never buy while either side is Blood Bath or 2× Blood Bath, and never sell while either side is Bull Run or 2× Bull Run."}`} Drag an event to another list, or use its small buttons.</p>
+      <div className="flex flex-wrap items-center gap-x-5 gap-y-2">
+        <label className="flex items-center gap-2 text-[13.5px]"><input type="checkbox" checked={rules.use_new} onChange={(e) => setRules({ use_new: e.target.checked })} /> Use a &ldquo;Not used&rdquo; event when it is new</label>
+        {rules.use_new && <Points label="Created in the last" unit="minutes" min={1} max={600} value={rules.new_minutes} hint="It counts by its own signal, then stops counting" onChange={(n) => setRules({ new_minutes: n })} />}
+      </div>
+      <div className="grid gap-3 lg:grid-cols-3">
+        {COLUMNS.map((c) => {
+          const here = ALGO_EVENTS.filter((e) => useOf(rules, e.id) === c.use);
+          return (
+            <div key={c.use} data-testid={`drop-${c.use}`} onDragOver={(x) => { if (drag) { x.preventDefault(); setOver(c.use); } }}
+              onDragLeave={(x) => { if (!x.currentTarget.contains(x.relatedTarget as Node)) setOver(null); }}
+              onDrop={(x) => { x.preventDefault(); const id = x.dataTransfer.getData("text/plain") || drag; if (id) put(id, c.use); setDrag(null); setOver(null); }}
+              className={`min-h-[120px] rounded-xl border-2 border-dashed p-2.5 transition-colors ${over === c.use ? "border-accent bg-accent/10" : "border-line bg-raised"}`}>
+              <div className={`flex items-baseline gap-2 text-[14px] font-bold ${c.tone}`}>{c.title} <span className="num text-[12px]">{here.length}</span></div>
+              <div className="mb-2 text-[12px] text-muted">{c.use === "unused" && rules.use_new ? `Count only in the first ${rules.new_minutes} min` : c.hint}</div>
+              {(["S", "R"] as const).map((side) => {
+                const l = here.filter((e) => e.side === side);
+                return l.length > 0 && <div key={side} className="mb-2"><div className="mb-1 text-[12px] font-semibold text-muted">{side === "S" ? "Support" : "Resistance"}</div>
+                  <ul className="space-y-1.5">{l.map((e) => card(e, c.use))}</ul></div>;
+              })}
+              {!here.length && <p className="py-6 text-center text-[13px] text-muted">Drop events here</p>}
+            </div>
+          );
+        })}
+      </div>
+    </section>
   );
 }

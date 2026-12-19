@@ -14,7 +14,10 @@ import { ColumnsPanel } from "../components/chain/ColumnsPanel";
 import { FuturesRow } from "../components/FuturesRow";
 import { type Clock, PriceChange, useReplay } from "../replay/replay";
 import { LevelCard } from "../components/sr/LevelCard";
+import { DayLine, type DayPoints } from "../components/chart/DayLine";
 import { SRDrawer } from "../components/sr/SRDrawer";
+import { compactIndian } from "../lib/format";
+import { dwDiffOf } from "../lib/totals";
 import { type SRCurrent, useSR } from "../lib/sr";
 import type { Chain, Row } from "../lib/types";
 import { WEAK_COLOR } from "../components/chain/ChainTable";
@@ -126,6 +129,10 @@ export default function OptionChainPage() {
   const srShown = rp ? past.data?.sr : sr.data;
   // S/R history drawer (SR_SPEC section 3): opened from the cards or the S/R chips in the chain
   const [srSide, setSrSide] = useState<"S" | "R" | null>(null);
+  // line of the day of PE - CE Delta Wtd OI, for the strikes that were on the page when it was clicked
+  const [diff, setDiff] = useState<{ lo: number; hi: number } | null>(null);
+  const diffNow = useMemo(() => (diff && chain ? dwDiffOf(chain.rows.filter((r) => r.strike >= diff.lo && r.strike <= diff.hi)) : null), [diff, chain]);
+  useEffect(() => setDiff(null), [symbol, expiry]);
 
   // full option-chain view (hides app chrome; real browser fullscreen where allowed)
   const { full, setFull } = useView();
@@ -265,13 +272,20 @@ export default function OptionChainPage() {
 
       {/* c) table */}
       {q.isLoading || (!chain && !q.error && !past.error) ? <Skeleton rows={10} /> : (q.error ?? past.error) && !chain ? <ErrorState error={q.error ?? past.error} onRetry={() => (rp ? past : q).refetch()} /> : chain && (
-        <ChainTable chain={chain} rows={rows} columns={p.columns} flash={flash.m} flashSeq={flash.seq} onStrike={setStrike} grouping={grouping} stickyTop={topH} centerKey={full ? "full" : "normal"} sr={srShown} onSR={setSrSide} />
+        <ChainTable chain={chain} rows={rows} columns={p.columns} flash={flash.m} flashSeq={flash.seq} onStrike={setStrike} grouping={grouping} stickyTop={topH} centerKey={full ? "full" : "normal"} sr={srShown} onSR={setSrSide}
+          onDiff={() => setDiff({ lo: rows[0].strike, hi: rows[rows.length - 1].strike })} />
       )}
 
       <ColumnsPanel open={colsOpen} onClose={() => setColsOpen(false)} rows={chain?.rows} />
 
       <SRDrawer open={srSide !== null} onClose={() => setSrSide(null)} side={srSide ?? "S"} onSide={setSrSide}
         symbol={symbol} expiry={expiry} current={srShown} fmt={fk} />
+      {diff && (
+        <DayLine title={`PE − CE Delta Wtd OI · ${symbol} ${expiry}`} onClose={() => setDiff(null)} fmt={(v) => `${v > 0 ? "+" : ""}${compactIndian(v)}`}
+          hint={`Strikes ${fk(diff.lo)} to ${fk(diff.hi)}. Above zero: puts weigh more. Below zero: calls weigh more.`}
+          id={["chain", symbol, expiry, diff.lo, diff.hi, rp?.key, rp?.t]} live={rp || diffNow === null || !dataTs ? null : { t: dataTs, v: diffNow }}
+          load={() => api<DayPoints>(rp ? `/api/replay/chain-line?${rp.q(diff)}` : `/api/chain/line?${qs({ symbol, expiry, ...diff })}`)} />
+      )}
       {chain && strike !== null && (
         <Suspense fallback={null}><StrikePanel chain={chain} strike={strike} onClose={() => setStrike(null)} /></Suspense>
       )}

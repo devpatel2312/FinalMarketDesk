@@ -284,6 +284,20 @@ class FootprintStore:
         return {"date": day, "buy": round(bull, 2), "sell": round(bear, 2), "delta": round(bull - bear, 2),
                 "buy_val": round(bv), "sell_val": round(sv)}
 
+    def day_line(self, expiries=None) -> list[list]:
+        """[end of the minute, buy - sell (lots x |delta|), buy - sell (Rs)], added up since the start of the newest session."""
+        if not self.sessions or "1m" not in self.candles:
+            return []
+        day, out, dq, rs = max(self.sessions), [], 0.0, 0.0
+        for ts in sorted(self.candles["1m"]):
+            if self.session_key(ts) != day:
+                continue
+            cells = list(self.candles["1m"][ts].view(expiries).cells.values())
+            dq += sum(c.bull_dq - c.bear_dq for c in cells)
+            rs += sum(c.bull_val - c.bear_val for c in cells)
+            out.append([ts + 60_000, round(dq, 2), round(rs)])
+        return out
+
     def take_dirty(self) -> set[tuple[str, int]]:
         d, self.dirty = self.dirty, set()
         return d

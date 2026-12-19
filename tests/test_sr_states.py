@@ -83,16 +83,18 @@ def test_both_within_5_points_keeps_previous_lean():
     assert r3.S == "S_WTT"
 
 
-def test_oi_plus_vol_level_uses_metric_with_higher_challenger():
+def test_oi_plus_vol_level_needs_both_to_give_way():
     r = Run()
-    # level 23,900 is top on both OI and volume ("OI+VOL").
-    # above: 23,950 has volume 90% (OI 10%); below: 23,850 has OI 80% (volume 10%) -> volume 90% wins -> WTT
+    # support 23,900 is top on both OI and volume ("OI+VOL"): volume 90% above is enough for WTT
     r.step({23900: (1000, 1000), 23950: (100, 900), 23850: (800, 100)})
     assert r.e.sides["S"].metric == "oi+vol" and r.S == "S_WTT"
     assert r.e.sides["S"].lean_info["metric"] == "volume"
     r2 = Run()
-    r2.step({23900: (1000, 1000), 23950: (100, 760), 23850: (920, 100)})  # OI 92% below beats vol 76% above
-    assert r2.S == "S_WTB" and r2.e.sides["S"].lean_info["metric"] == "oi"
+    r2.step({23900: (1000, 1000), 23850: (920, 100)})                       # only OI is weak below: not WTB
+    assert r2.S == "S_STRONG"
+    r3 = Run()
+    r3.step({23900: (1000, 1000), 23850: (920, 100), 23800: (100, 760)})    # OI and volume, each at its own strike
+    assert r3.S == "S_WTB" and r3.e.sides["S"].lean_info["metric"] == "oi"
 
 
 # ------------------------------------------------------------------ shifts

@@ -1,9 +1,9 @@
 /** Support / resistance and their type (WTT / WTB / Strong), per the desk's definition.
  *
- *  Resistance (call side): among CALL strikes from one strike BELOW the ATM up to the OTM end,
- *    the highest OI (and separately the highest Volume). Ties -> the strike closest to the ATM.
- *  Support (put side): among PUT strikes from one strike ABOVE the ATM down to the OTM end,
- *    the highest OI (and separately Volume). Ties -> closest to the ATM.
+ *  Resistance (call side): among CALL strikes from the first strike BELOW the price up to the OTM end,
+ *    the highest OI (and separately the highest Volume). Ties -> the strike closest to the price.
+ *  Support (put side): among PUT strikes from the first strike ABOVE the price down to the OTM end,
+ *    the highest OI (and separately Volume). Ties -> closest to the price.
  *  The level itself is the 100% (blue) cell.
  *  Type: look at the 2nd-highest value in the same range. If it is >= threshold% (75) of the level:
  *    - its strike is above the level  -> WTT (weak towards top) on that strike
@@ -30,30 +30,30 @@ export interface Level {
   weakStrike: number | null; // WTT / WTB strike (darkest yellow)
   weakPct: number | null;
   tags?: Map<number, string>; // RES / SUP / WTT / WTB as on the level card; missing = use the column's own
-  range: Set<number>;        // strikes considered (calls: ATM-1 and above, puts: ATM+1 and below)
+  range: Set<number>;        // strikes considered (calls: one below the price and up, puts: one above and down)
 }
 
-export function levelRange(strikes: number[], atm: number, side: Side): number[] {
+/** Calls: from the first strike below the price upward. Puts: from the first strike above the price downward. */
+export function levelRange(strikes: number[], price: number, side: Side): number[] {
   const ks = [...strikes].sort((a, b) => a - b);
-  let i = ks.indexOf(atm);
-  if (i < 0) i = ks.reduce((b, k, j) => (Math.abs(k - atm) < Math.abs(ks[b] - atm) ? j : b), 0);
-  return side === "ce" ? ks.slice(Math.max(0, i - 1)) : ks.slice(0, Math.min(ks.length, i + 2));
+  const above = ks.findIndex((k) => k > price), atOrAbove = ks.findIndex((k) => k >= price);
+  return side === "ce" ? ks.slice(Math.max(0, (atOrAbove < 0 ? ks.length : atOrAbove) - 1)) : ks.slice(0, above < 0 ? ks.length : above + 1);
 }
 
-export function findLevel(rows: Row[], side: Side, field: Field, atm: number | null, threshold = 75): Level | null {
-  if (atm === null || !rows.length) return null;
+export function findLevel(rows: Row[], side: Side, field: Field, price: number | null, threshold = 75): Level | null {
+  if (price === null || !rows.length) return null;
   const val = new Map<number, number>();
   for (const r of rows) {
     const v = r[side]?.[field];
     if (typeof v === "number" && Number.isFinite(v)) val.set(r.strike, v);
   }
-  const range = levelRange([...val.keys()], atm, side);
+  const range = levelRange([...val.keys()], price, side);
   let best: number | null = null;
   for (const k of range) {
     const v = val.get(k)!;
     if (v <= 0) continue;
     const b = best === null ? -1 : val.get(best)!;
-    if (v > b || (v === b && Math.abs(k - atm) < Math.abs(best! - atm))) best = k;
+    if (v > b || (v === b && Math.abs(k - price) < Math.abs(best! - price))) best = k;
   }
   if (best === null) return null;
   const max = val.get(best)!;
@@ -62,7 +62,7 @@ export function findLevel(rows: Row[], side: Side, field: Field, atm: number | n
     if (k === best) continue;
     const v = val.get(k)!;
     const s = second === null ? -1 : val.get(second)!;
-    if (v > s || (v === s && Math.abs(k - atm) < Math.abs(second! - atm))) second = k;
+    if (v > s || (v === s && Math.abs(k - price) < Math.abs(second! - price))) second = k;
   }
   const secondPct = second === null ? null : (val.get(second)! / max) * 100;
   const weak = second !== null && secondPct! >= threshold;
@@ -75,10 +75,10 @@ export function findLevel(rows: Row[], side: Side, field: Field, atm: number | n
 
 export interface Levels { resistance: Record<Field, Level | null>; support: Record<Field, Level | null> }
 
-export function findLevels(rows: Row[], atm: number | null, threshold = 75): Levels {
+export function findLevels(rows: Row[], price: number | null, threshold = 75): Levels {
   return {
-    resistance: { oi: findLevel(rows, "ce", "oi", atm, threshold), volume: findLevel(rows, "ce", "volume", atm, threshold) },
-    support: { oi: findLevel(rows, "pe", "oi", atm, threshold), volume: findLevel(rows, "pe", "volume", atm, threshold) },
+    resistance: { oi: findLevel(rows, "ce", "oi", price, threshold), volume: findLevel(rows, "ce", "volume", price, threshold) },
+    support: { oi: findLevel(rows, "pe", "oi", price, threshold), volume: findLevel(rows, "pe", "volume", price, threshold) },
   };
 }
 

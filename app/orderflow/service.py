@@ -189,7 +189,11 @@ class OrderFlowService:
                     pass
             rt.source = rt.router = rt.selector = rt.expiry_svc = rt.backfill = None
             rt.tasks = [asyncio.current_task()]
-            await asyncio.sleep(wait)
+            was_ready = getattr(self.rec, "nubra_ready", False)
+            for _ in range(wait):                          # go on at once when the app's login has worked meanwhile
+                await asyncio.sleep(1)
+                if not was_ready and getattr(self.rec, "nubra_ready", False):
+                    break
             rt.state = "starting"
             await self._start_live(rt)
 

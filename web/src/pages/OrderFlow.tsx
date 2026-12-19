@@ -2,16 +2,15 @@
 // React renders the controls and the top bar (refreshed <= 4x/s from OrderFlowState); the chart itself
 // is driven by OrderFlowChart's requestAnimationFrame loop.
 import { useQuery } from "@tanstack/react-query";
-import { ArrowLeft, History, Maximize2, Moon, Pin, SlidersHorizontal, Sun } from "lucide-react";
+import { ArrowLeft, ChevronDown, History, Maximize2, Moon, Pin, Plus, SlidersHorizontal, Sun, X } from "lucide-react";
 import { useEffect, useLayoutEffect, useMemo, useRef, useState } from "react";
 import { Link, useSearchParams } from "react-router-dom";
-import { ErrorState, Segmented, Sheet, Skeleton } from "../components/ui";
+import { ErrorState, Segmented, Skeleton } from "../components/ui";
 import { api, qs, useConfig } from "../lib/api";
 import { type Clock, hms, PriceChange, useReplay } from "../replay/replay";
 import { type SRCurrent, useSR } from "../lib/sr";
-import { AlgoSettings, algoSettings } from "../components/AlgoSettings";
-import type { AlgoSignals } from "../orderflow/signals";
-import { srLines } from "../orderflow/srLines";
+import { DEFAULT_LINES, EXPIRY_STEPS, expiryLines, LINE_GROUPS, type ShownLines, shownOnly, srLines } from "../orderflow/srLines";
+import { DayLine, type Point } from "../components/chart/DayLine";
 import { compactIndian } from "../lib/format";
 import { applyTheme, usePrefs, useView } from "../lib/store";
 import { OrderFlowChart } from "../orderflow/OrderFlowChart";
@@ -98,9 +97,10 @@ export function Desk({ symbol, symbols, onPick, pinFromChain, strikeParam, missi
   const [vpOn, setVpOn] = useState(true);
   const [vpMode, setVpMode] = useState<VpMode>("total");
   const [deltaOn, setDeltaOn] = useState(true);
-  const [srOn, setSrOn] = useState(true);
-  const [sigOn, setSigOn] = useState(true);
-  const [algoOpen, setAlgoOpen] = useState(false);
+  const savedLines = usePrefs((p) => p.chartLines);
+  const shown: ShownLines = useMemo(() => ({ ...DEFAULT_LINES, ...savedLines }), [savedLines]);
+  const srOn = shown.levels || shown.expected || shown.weak || shown.second;
+  const [linesOpen, setLinesOpen] = useState(false);
   const [moreOpen, setMoreOpen] = useState(false);
   // full view: only the chart (and the playback bar of the historical view), without menus
   const { full, setFull } = useView();
@@ -237,17 +237,14 @@ export function Desk({ symbol, symbols, onPick, pinFromChain, strikeParam, missi
   const srExpiry = filter?.[0] ?? sum.selection?.selected[0] ?? "";
   const sr = useSR(symbol, srExpiry, basis, srOn && !!srExpiry && !rp);
   const levels = rp ? past.data?.sr : sr.data;
-  const lines = useMemo(() => (srOn ? srLines(levels, weaknessBase, srRise) : []), [srOn, levels, weaknessBase, srRise]);
-
-  // algo signals: the same algo as the testing page, on the session so far (or up to the replayed moment)
-  const algoPrefs = usePrefs();
-  const algoCfg = JSON.stringify(algoSettings(algoPrefs, symbol));
-  const sig = useQuery({ queryKey: ["algo-signals", symbol, srExpiry, algoCfg, rp?.key, rp?.t], enabled: sigOn && !!(rp || srExpiry),
-    refetchInterval: rp ? false : 5_000, placeholderData: (prev, q) => (q?.queryKey[1] === symbol && (rp || q?.queryKey[2] === srExpiry) ? prev : undefined),
-    queryFn: () => api<AlgoSignals>(rp ? `/api/algo/replay?${rp.q({ settings: algoCfg })}` : `/api/algo/live?${qs({ symbol, expiry: srExpiry, settings: algoCfg })}`) });
+  const lines = useMemo(() => (srOn ? shownOnly(srLines(levels, weaknessBase, srRise), shown) : []), [srOn, shown, levels, weaknessBase, srRise]);
+  const lastExpiry = useQuery({ queryKey: ["last-expiry", symbol, rp?.info.date], enabled: shown.expiry && !!symbol, staleTime: 600_000, refetchInterval: rp ? false : 900_000, retry: 1,
+    queryFn: () => api<{ expiry: string; close: number }>(`/api/last-expiry?${qs({ symbol, date: rp?.info.date })}`) });
+  const around = useMemo(() => (shown.expiry ? expiryLines(lastExpiry.data?.close) : []), [shown.expiry, lastExpiry.data?.close]);
 
   const bf = sum.status?.backfill ?? null;
   const bfSeq = bf?.seq ?? 0;
+  const [line, setLine] = useState<"delta" | "revenue" | null>(null);      // the day line opened from the day bar
   useEffect(() => { if (bfSeq > 0) setReload((x) => x + 1); }, [bfSeq]);      // the session's history has arrived
 
   const marketInfo = (indices.data as any)?.markets?.[market];
@@ -293,10 +290,9 @@ export function Desk({ symbol, symbols, onPick, pinFromChain, strikeParam, missi
         <Toggle on={vpOn} set={setVpOn} label="VP" />
         {vpOn && <Segmented label="Volume profile bars" value={vpMode} onChange={(m) => setVpMode(m as VpMode)}
           options={[{ value: "total", label: "Total vol" }, { value: "delta", label: "Delta" }]} />}
-        <Toggle on={srOn} set={setSrOn} label="S/R" />
-        <Toggle on={sigOn} set={setSigOn} label="Signals" />
-        {sigOn && <button type="button" className="icon-btn" aria-label="Algo settings" title="Algo settings: events, lines, target and stop loss" onClick={() => setAlgoOpen(true)}><SlidersHorizontal className="h-4 w-4" aria-hidden /></button>}
-        <Sheet open={algoOpen} onClose={() => setAlgoOpen(false)} title={`Algo settings \u00b7 ${symbol}`} wide><AlgoSettings symbol={symbol} /></Sheet>
+        <button type="button" aria-expanded={linesOpen} onClick={() => setLinesOpen(!linesOpen)} title="Choose the lines on the chart" data-testid="lines-button"
+          className={`inline-flex h-[34px] shrink-0 items-center gap-1 whitespace-nowrap rounded-md px-2.5 text-[13px] font-semibold ${linesOpen ? "bg-accent text-white" : "bg-accent/15 text-accent"}`}>
+          Lines <span className="num">{LINE_GROUPS.filter((g) => shown[g.id]).length}/{LINE_GROUPS.length}</span> <ChevronDown className={`h-4 w-4 ${linesOpen ? "rotate-180" : ""}`} aria-hidden /></button>
         <Toggle on={deltaOn} set={setDeltaOn} label="Δ pane" />
         <button type="button" onClick={toggleFull} aria-label="Full chart view" title="Full view"
           className="raised grid h-[34px] w-[34px] shrink-0 place-items-center text-muted hover:text-ink"><Maximize2 className="h-4 w-4" aria-hidden /></button>
@@ -311,6 +307,7 @@ export function Desk({ symbol, symbols, onPick, pinFromChain, strikeParam, missi
       </div>
       )}
       </div>
+      {linesOpen && <LinesBar shown={shown} set={(x) => setPrefs({ chartLines: { ...shown, ...x } })} expiry={lastExpiry.data ?? null} error={lastExpiry.error as Error | null} loading={lastExpiry.isLoading} />}
 
       {missing && (
         <p role="status" className="shrink-0 px-1 text-[12.5px] text-muted">
@@ -325,7 +322,16 @@ export function Desk({ symbol, symbols, onPick, pinFromChain, strikeParam, missi
         {pastError ? <span className="ml-auto text-[12.5px] text-down" role="alert">{pastError.message}</span>
           : <span className="ml-auto text-[12.5px] text-muted">At {hms(rp.t)} · no ladder: Nubra keeps no past order-book quantities</span>}
       </div>}
-      <DayBar day={stats?.day ?? null} loading={bf?.state === "running"} />
+      <DayBar day={stats?.day ?? null} loading={bf?.state === "running"} onOpen={setLine} />
+      {line && (
+        <DayLine key={line} onClose={() => setLine(null)} refreshMs={rp ? false : 30_000} fmt={line === "delta" ? (v) => `${v > 0 ? "+" : ""}${compact(v)}` : rupees}
+          title={`${line === "delta" ? "Delta" : "Revenue"} of the day · ${symbol}`}
+          hint={line === "delta" ? "Buy − sell since the open (lots × |delta|), for the chart's expiry and strikes." : "Premium bought − premium sold since the open, for the chart's expiry and strikes."}
+          id={["flow", line, symbol, filter?.join(",") ?? "", bfSeq, rp?.key, rp?.t]}
+          live={rp || !stats?.day || sum.state !== "LIVE" ? null : { t: Date.now(), v: line === "delta" ? stats.day.delta : stats.day.buy_val - stats.day.sell_val }}
+          load={() => api<{ points: [number, number, number][] }>(rp ? `/api/replay/flow-line?${rp.q()}` : `/api/orderflow/day-line/${encodeURIComponent(symbol)}?${qs({ expiries: filter?.join(",") })}`)
+            .then((x) => ({ points: x.points.map((p): Point => [p[0], line === "delta" ? p[1] : p[2]]) }))} />
+      )}
 
       {/* ---- one fixed-height row (no layout shift): expiry, strikes, filter */}
       <div className="h-[42px] shrink-0">
@@ -347,8 +353,8 @@ export function Desk({ symbol, symbols, onPick, pinFromChain, strikeParam, missi
             </span>
           </div>
         )}
-        <OrderFlowChart st={st} cfg={cfg.data} symbol={symbol} mode={mode} expiries={filter} tf={tf} srLines={lines} signals={sigOn ? sig.data : null} full={full} onFull={toggleFull}
-          toggles={{ ladder: ladderOn, footprint: true, highlightStrike: strikeParam ? Number(strikeParam) : null,
+        <OrderFlowChart st={st} cfg={cfg.data} symbol={symbol} mode={mode} expiries={filter} tf={tf} srLines={lines} expiryLines={around} clock={rp ? rp.t : sum.state === "LIVE" ? "live" : null} full={full} onFull={toggleFull}
+          toggles={{ ladder: ladderOn, book: shown.book, footprint: true, highlightStrike: strikeParam ? Number(strikeParam) : null,
             vp: vpOn, vpMode, zones: false, dpoc: false, delta: deltaOn }} />
         <LiveBadge state={rp ? "REPLAY" : sum.state} conn={rp ? "open" : conn} />
         {!phone && <Legend cfg={cfg.data} vpMode={vpMode} />}
@@ -367,9 +373,35 @@ function TfSelect({ value, onChange, options }: { value: string; onChange: (v: s
   );
 }
 
-function Toggle({ on, set, label }: { on: boolean; set: (v: boolean) => void; label: string }) {
+const GROUP_COLOUR: Record<string, string[]> = { levels: ["#16a34a", "#dc2626"], expected: ["#86efac", "#fca5a5"], weak: ["#fbbf24"], second: ["#94a3b8"], book: ["#0ea5e9", "#8b5cf6"], expiry: ["#e879f9"] };
+
+/** Add or remove each kind of line on the chart. */
+function LinesBar({ shown, set, expiry, error, loading }:
+  { shown: ShownLines; set: (x: Partial<ShownLines>) => void; expiry: { expiry: string; close: number } | null; error: Error | null; loading: boolean }) {
+  const any = LINE_GROUPS.some((g) => shown[g.id]);
   return (
-    <button type="button" aria-pressed={on} onClick={() => set(!on)}
+    <div className="panel flex shrink-0 flex-wrap items-center gap-2 p-2" role="group" aria-label="Lines on the chart" data-testid="lines-bar">
+      {LINE_GROUPS.map((g) => {
+        const on = shown[g.id];
+        return (
+          <button key={g.id} type="button" aria-pressed={on} onClick={() => set({ [g.id]: !on })} data-testid={`line-${g.id}`} title={on ? "Remove from the chart" : "Add to the chart"}
+            className={`inline-flex h-[34px] items-center gap-1.5 whitespace-nowrap rounded-md border px-2.5 text-[13px] font-semibold ${on ? "border-accent bg-accent/15 text-ink" : "border-line text-muted"}`}>
+            <span className="flex gap-0.5" aria-hidden>{GROUP_COLOUR[g.id].map((c) => <i key={c} className="h-3 w-1.5 rounded-sm" style={{ background: c, opacity: on ? 1 : 0.4 }} />)}</span>
+            {g.name}{on ? <X className="h-3.5 w-3.5" aria-hidden /> : <Plus className="h-3.5 w-3.5" aria-hidden />}
+          </button>
+        );
+      })}
+      <button type="button" className="h-[34px] px-2 text-[13px] text-accent hover:underline" onClick={() => set(Object.fromEntries(LINE_GROUPS.map((g) => [g.id, !any])))}>{any ? "Remove all" : "Add all"}</button>
+      {shown.expiry && (error ? <span role="alert" className="text-[12.5px] text-down">Last expiry: {error.message}</span>
+        : <span role="status" className="text-[12.5px] text-muted">{loading || !expiry ? "Loading the last expiry\u2026"
+          : <>Last expiry {shortExp(expiry.expiry)} official close <b className="num text-ink">{expiry.close.toLocaleString("en-IN", { minimumFractionDigits: 2 })}</b> · lines at ±{EXPIRY_STEPS.join(", ")}</>}</span>)}
+    </div>
+  );
+}
+
+function Toggle({ on, set, label, title }: { on: boolean; set: (v: boolean) => void; label: string; title?: string }) {
+  return (
+    <button type="button" aria-pressed={on} title={title} onClick={() => set(!on)}
       className={`h-[34px] shrink-0 whitespace-nowrap rounded-md px-2.5 text-[13px] font-semibold ${on ? "bg-accent/15 text-accent" : "raised text-muted line-through decoration-1"}`}>
       {label}
     </button>
@@ -392,8 +424,11 @@ function SessionTabs({ value, symbols, onPick, phone }: { value: string; symbols
   );
 }
 
+const rupees = (v: number) => `${v > 0 ? "+" : v < 0 ? "−" : ""}₹${compactIndian(Math.abs(v))}`;
+
 /** The whole session's buying and selling for the followed expiries and strikes: history plus live trades. */
-function DayBar({ day, loading }: { day: DayTotals | null; loading: boolean }) {
+function DayBar({ day, loading, onOpen }: { day: DayTotals | null; loading: boolean; onOpen: (line: "delta" | "revenue") => void }) {
+  const revenue = day ? day.buy_val - day.sell_val : 0;
   const today = new Date().toLocaleDateString("en-CA", { timeZone: "Asia/Kolkata" });
   const tot = day ? day.buy + day.sell : 0;
   const share = tot ? (day!.buy / tot) * 100 : 50;
@@ -409,10 +444,16 @@ function DayBar({ day, loading }: { day: DayTotals | null; loading: boolean }) {
     <section aria-label="Delta of the day" className="panel flex shrink-0 flex-wrap items-center gap-x-5 gap-y-1 px-3 py-2">
       <span className="text-[13px] font-semibold">{!day || day.date === today ? "Today" : shortExp(day.date)}
         {loading && <span className="ml-1.5 text-[11.5px] font-normal text-muted" role="status">loading history…</span>}</span>
-      <span className="whitespace-nowrap" title="Delta = buy − sell, lots × |delta|">
-        <span className="mr-1.5 text-[12px] text-muted">Delta</span>
+      <button type="button" disabled={!day} onClick={() => onOpen("delta")} className="whitespace-nowrap rounded-md enabled:cursor-pointer enabled:hover:bg-raised" data-testid="day-delta"
+        title="Delta = buy − sell, lots × |delta|. Click for the line of the day">
+        <span className="mr-1.5 text-[12px] text-muted underline decoration-dotted underline-offset-2">Delta</span>
         <b className={`num text-[20px] ${!day ? "text-muted" : up ? "text-up" : "text-down"}`}>{day ? `${up ? "+" : ""}${compact(day.delta)}` : "—"}</b>
-      </span>
+      </button>
+      <button type="button" disabled={!day} onClick={() => onOpen("revenue")} className="whitespace-nowrap rounded-md enabled:cursor-pointer enabled:hover:bg-raised" data-testid="day-revenue"
+        title="Market revenue = premium bought − premium sold. Click for the line of the day">
+        <span className="mr-1.5 text-[12px] text-muted underline decoration-dotted underline-offset-2">Revenue</span>
+        <b className={`num text-[17px] ${!day ? "text-muted" : revenue >= 0 ? "text-up" : "text-down"}`}>{day ? rupees(revenue) : "—"}</b>
+      </button>
       {side("Buy", day?.buy, day?.buy_val, "text-up")}
       <span className="flex h-2 min-w-[80px] flex-1 overflow-hidden rounded-full bg-raised" role="img"
         aria-label={tot ? `${share.toFixed(0)}% buying` : "No trades yet"}>

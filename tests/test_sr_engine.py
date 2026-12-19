@@ -39,9 +39,9 @@ def step(e, clk, puts=None, calls=None, secs=1, price=PRICE):
 
 # ------------------------------------------------------------------ windows / leader
 def test_window_boundaries():
-    assert window(STRIKES, 24000, "R", 10) == STRIKES[9:21]          # 23950 (ATM-1) .. 24500 (ATM+10)
-    assert window(STRIKES, 24000, "S", 10)[0] == 23500 and window(STRIKES, 24000, "S", 10)[-1] == 24050   # ATM+1
-    assert window(STRIKES, 24000, "S", 3) == [23850, 23900, 23950, 24000, 24050]
+    assert window(STRIKES, PRICE, "R", 10) == STRIKES[10:21]          # 24000 (one below the price) .. 24500 (ATM+10)
+    assert window(STRIKES, PRICE, "S", 10)[0] == 23500 and window(STRIKES, PRICE, "S", 10)[-1] == 24050   # one above the price
+    assert window(STRIKES, PRICE, "S", 3) == [23850, 23900, 23950, 24000, 24050]
 
 
 def test_strikes_outside_window_are_ignored():
@@ -52,7 +52,7 @@ def test_strikes_outside_window_are_ignored():
 
 def test_leader_is_nearer_of_oi_and_volume_leaders():
     c, p = chain(puts={23600: (2000, 100), 23950: (500, 900)})
-    win = window(STRIKES, 24000, "S", 10)
+    win = window(STRIKES, PRICE, "S", 10)
     assert pick_candidate(p, win, PRICE) == (23950, "volume")          # volume leader is nearer to price
     _, p2 = chain(puts={23950: (2000, 100), 24050: (500, 900)})        # equal distance (60 vs 40?) -> nearer
     assert pick_candidate(p2, win, PRICE)[0] == 24050

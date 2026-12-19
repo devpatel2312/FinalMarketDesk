@@ -1,6 +1,6 @@
 import { describe, expect, it } from "vitest";
-import { cardRows } from "./CandleCard";
-import type { ChartCandle, FpCell } from "./types";
+import { cardRows, gainedOi } from "./CandleCard";
+import type { CandleProfile, ChartCandle, FpCell } from "./types";
 
 const cell = (bull: number, bear: number, imb: FpCell["imb"] = null): FpCell => ({ bull, bear, bull_qty: 0, bear_qty: 0, trades: 1,
   unknown: 0, ask_orders: 0, bid_orders: 0, cancel_qty: 0, cancel_dq: 0, imb });
@@ -21,4 +21,11 @@ describe("cardRows", () => {
     expect(rows).toHaveLength(16);
     expect(rows.some((r) => r.poc)).toBe(true);
   });
+});
+
+it("delta weighted OI gained: puts, calls and puts minus calls", () => {
+  const p = (pe?: number, ce?: number) => ({ PE: { oi: { change_dw: pe } }, CE: { oi: { change_dw: ce } } }) as unknown as CandleProfile;
+  expect(gainedOi(p(5000, 2000))).toEqual({ pe: 5000, ce: 2000, net: 3000 });
+  expect(gainedOi(p(-1000, 2000))!.net).toBe(-3000);
+  expect([gainedOi(undefined), gainedOi(p())]).toEqual([null, null]);
 });

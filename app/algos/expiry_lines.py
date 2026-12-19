@@ -1,0 +1,295 @@
+"""
+================================================================================
+ ALGO: EVENTS + LAST EXPIRY LINES
+================================================================================
+ THE ORDER OF CHECKS (every second, between from_time and to_time)
+   1. EVENTS   What do the support and the resistance event say (the same events as in the option
+               chain's list)? You choose which events are bullish and which are bearish; an event
+               in neither list is not used. With use_new such an event still counts, by its own signal,
+               during the first new_minutes after it was created.
+                 check = "both"  a BUY needs both events in the bullish list, a SELL both in the bearish list.
+                 check = "side"  a BUY looks at the support event only, a SELL at the resistance event only.
+                 check = "guard" like "side", but never a BUY while either side is Blood Bath or 2x Blood Bath,
+                                 and never a SELL while either side is Bull Run or 2x Bull Run.
+   2. LINES    The 16 lines around the last expiry's closing price. A line below the price is a
+               support, a line above it a resistance:
+                 Price comes down to a line -> BUY,  target the next line above
+                 Price comes up to a line   -> SELL, target the next line below
+   3. STRIKES  near_points = 0: the support and the resistance strike are compared:
+                 BUY   only when the price is nearer to the support strike than to the resistance strike.
+                 SELL  only when the price is nearer to the resistance strike than to the support strike.
+               With near_points, "near" = not further away than that, above or below:
+                 BUY   only when the resistance strike is NOT near the price.
+                 SELL  only when the resistance strike is near the price and the support strike is not.
+
+ EVERY TRADE
+   - target_points / stop_points: your own distances from the entry. 0 = the next line / no stop.
+     The outermost line has no next line: it is traded only with your own target points.
+   - Ends at the target, at the stop or with the session; with exit_on_event also when the event of
+     its own side (BUY: support, SELL: resistance) is one of the other list. to_time only stops new trades.
+   - One trade at a time. A line can be used again after a 1-minute candle has closed back on the
+     side the price came from.
+
+ GOOD TO KNOW
+   - Only what was known at that second is used.
+   - A line is touched only when the price is still close to it (TOO_FAR). When the price jumps over a line within a second,
+     nobody could have traded there.
+   - A shift counts once it is in the events list (30 s), not while the card says "settling".
+   - Results are points of the index / stock, without brokerage or slippage.
+
+ TO ADD ANOTHER ALGO: new file with the same names (ID, NAME, ABOUT, DEFAULTS, clean, Run, summary), add it
+ in __init__.py.
+================================================================================
+"""
+from __future__ import annotations
+
+import re
+from datetime import datetime
+
+from ..settings import IST
+from ..sr_events import RISES, direction, state_for
+
+ID = "expiry_lines"
+NAME = "Events + last expiry lines"
+ABOUT = ("When the support and resistance events are bullish it waits for price to come down to a last expiry line and buys. "
+         "When they are bearish it waits for price to come up to a line and sells.")
+
+# every event as "S_WTT", "R_TOP_STRONG", ...: side, where the level came from, state
+EVENTS = {f"{side}_{origin + '_' if origin else ''}{state}": direction(side, state, origin)
+          for side in "SR" for origin in (None, "TOP", "BOTTOM") for state in ("SHIFT", "STRONG", "WTT", "WTB") if origin or state != "SHIFT"}
+DEFAULTS = {"check": "both", "bullish": [k for k, d in EVENTS.items() if d > 0], "bearish": [k for k, d in EVENTS.items() if d < 0],
+            "from_time": "09:20", "to_time": "15:15", "use_new": False, "new_minutes": 5, "near_points": 0, "target_points": 0, "stop_points": 0, "exit_on_event": False, "rise": 5}
+
+EXPIRY_STEPS = (30, 60, 120, 180, 270, 300, 360, 450)         # the same as on the chart (web/src/orderflow/srLines.ts)
+BUY, SELL = 1, -1
+TOO_FAR = {True: 0.00025, False: 0.001}       # of the price. Index: 21 points of SENSEX, 6 of NIFTY; others move in bigger steps
+
+
+def clean(given: dict) -> dict:
+    """Checked settings; ValueError says what is wrong. Unknown names are ignored."""
+    cfg = DEFAULTS | {k: v for k, v in (given or {}).items() if k in DEFAULTS}
+    if cfg["check"] not in ("both", "side", "guard"):
+        raise ValueError("check must be both, side or guard")
+    for k in ("bullish", "bearish"):
+        if not isinstance(cfg[k], list) or not all(isinstance(x, str) and x in EVENTS for x in cfg[k]):
+            raise ValueError(f"{k}: unknown event")
+    if set(cfg["bullish"]) & set(cfg["bearish"]):
+        raise ValueError("an event cannot be bullish and bearish")
+    for k in ("from_time", "to_time"):
+        if not isinstance(cfg[k], str) or not re.fullmatch(r"([01]\d|2[0-3]):[0-5]\d", cfg[k]):
+            raise ValueError(f"{k} must be HH:MM")
+    if cfg["from_time"] >= cfg["to_time"]:
+        raise ValueError("the start time must be before the end time")
+    for k, low, high in (("target_points", 0, 100_000), ("stop_points", 0, 100_000), ("near_points", 0, 100_000), ("new_minutes", 1, 600), ("rise", RISES[0], RISES[-1])):
+        if isinstance(cfg[k], bool) or not isinstance(cfg[k], (int, float)) or not low <= cfg[k] <= high:
+            raise ValueError(f"{k}: not a valid number")
+    return cfg | {"rise": int(cfg["rise"]), "exit_on_event": bool(cfg["exit_on_event"]), "use_new": bool(cfg["use_new"])}
+
+
+# ------------------------------------------------------------------------------
+#  THE EVENTS AND THE LINES
+# ------------------------------------------------------------------------------
+class Ages:
+    """When the present event of each side was created: the time of its row in the events list."""
+
+    def __init__(self):
+        self.now: dict[str, tuple] = {}           # side -> (event, second)
+        self.moving: dict[str, tuple] = {}        # side -> the shift that is not listed yet, (event, second it began)
+
+    def since(self, code: str, strike: float, e: dict, s: int) -> int:
+        key = (strike, e["state"], e["origin"], e["challenger"] if e["state"] in ("WTT", "WTB") else None)
+        if e["moving"]:
+            if self.moving.get(code, (None,))[0] != key:
+                self.moving[code] = (key, s)
+            return s
+        began = self.moving.pop(code, (None, s))
+        if self.now.get(code, (None,))[0] != key:
+            self.now[code] = (key, began[1] if began[0] == key else s)
+        return self.now[code][1]
+
+
+def read(levels: dict | None, cfg: dict, ages: Ages, s: int) -> dict | None:
+    """Both sides at second s: strike, event, when it was created and what it counts as (+1 bullish, -1 bearish, 0 not used or
+    not settled). None while a side is missing."""
+    out = {}
+    for name, code in (("support", "S"), ("resistance", "R")):
+        side = (levels or {}).get(name)
+        now = state_for(side, cfg["rise"]) if side else None
+        if now is None:
+            return None
+        key = f"{code}_{now['origin'] + '_' if now['origin'] else ''}{now['state']}"
+        out[code] = {"event": {"state": now["state"], "origin": now["origin"]},
+                     "strike": float(side["strike"]), "since": ages.since(code, side["strike"], now, s), "new": 0,
+                     "dir": 0 if now["moving"] else 1 if key in cfg["bullish"] else -1 if key in cfg["bearish"] else 0}
+        if cfg["use_new"] and not now["moving"] and not out[code]["dir"]:
+            out[code]["new"] = EVENTS[key]                   # counts while it is new, see way_of()
+    return out
+
+
+def expiry_lines(close: float | None) -> list[tuple[int, float, float | None]]:
+    """(BUY / SELL, line, next line). Which of the two roles a line has follows from the side the price comes from."""
+    if not close:
+        return []
+    at = [x for x in (round(close + s, 2) for s in (*(-s for s in reversed(EXPIRY_STEPS)), *EXPIRY_STEPS)) if x > 0]
+    return [(BUY, x, at[i + 1] if i + 1 < len(at) else None) for i, x in enumerate(at)] \
+        + [(SELL, x, at[i - 1] if i else None) for i, x in enumerate(at)]
+
+
+def way_of(side: dict, cfg: dict, s: int) -> int:
+    """+1 bullish, -1 bearish, 0 not used: by the lists, or by its own signal while a not used event is new."""
+    return side["dir"] or (side["new"] if s - side["since"] < cfg["new_minutes"] * 60 else 0)
+
+
+def strong(event: dict) -> int:
+    """+1 Bull Run or 2x Bull Run, -1 Blood Bath or 2x Blood Bath, else 0: by the signal itself, whatever list the event is in."""
+    return {("BOTTOM", "STRONG"): 1, ("BOTTOM", "WTT"): 1, ("TOP", "STRONG"): -1, ("TOP", "WTB"): -1}.get((event["origin"], event["state"]), 0)
+
+
+def refused(now: dict, way: int, price: float, cfg: dict, s: int) -> str | None:
+    """Why a touched line is not traded, or None."""
+    own, other = (now["S"], now["R"]) if way == BUY else (now["R"], now["S"])
+    if way_of(own, cfg, s) != way or (cfg["check"] == "both" and way_of(other, cfg, s) != way):
+        return "EVENTS"
+    if cfg["check"] == "guard" and -way in (strong(own["event"]), strong(other["event"])):
+        return "BLOOD BATH" if way == BUY else "BULL RUN"
+    if cfg["near_points"]:
+        near = {code: abs(now[code]["strike"] - price) <= cfg["near_points"] for code in "SR"}
+        if way == BUY and near["R"]:
+            return "NEAR RESISTANCE"
+        if way == SELL and not near["R"]:
+            return "FAR FROM RESISTANCE"
+        if way == SELL and near["S"]:
+            return "NEAR SUPPORT"
+    elif abs(own["strike"] - price) >= abs(other["strike"] - price):
+        return "NEARER RESISTANCE" if way == BUY else "NEARER SUPPORT"
+    return None
+
+
+def second_of(day_start: int, clock: str) -> int:
+    """Seconds from the start of the session to a time of that day."""
+    at = datetime.fromtimestamp(day_start / 1000, IST).replace(hour=int(clock[:2]), minute=int(clock[3:]), second=0, microsecond=0)
+    return int(at.timestamp() * 1000 - day_start) // 1000
+
+
+# ------------------------------------------------------------------------------
+#  THE ALGO
+# ------------------------------------------------------------------------------
+class Run:
+    """One session. feed() takes the next seconds, view() tells where it stands, finish() closes it at the end of the day.
+    The result does not depend on how the session is cut into pieces."""
+
+    def __init__(self, start: int, cfg: dict, expiry_close: float | None, level_step: int, index: bool = True):
+        self.start, self.cfg, self.level_step = start, cfg, level_step
+        self.lines = expiry_lines(expiry_close)
+        self.too_far = TOO_FAR[index]
+        self.first, self.until = second_of(start, cfg["from_time"]), second_of(start, cfg["to_time"])
+        self.levels: list = []                       # S/R, one per level_step seconds
+        self.trades: list[dict] = []                 # closed ones
+        self.notes: list[dict] = []                  # touches that were not traded, and why
+        self.trade: dict | None = None               # the open trade
+        self.seconds = 0                             # how far it has got
+        self.last: tuple[int, float] | None = None   # (second, price) of the newest price
+        self.used: set = set()                       # lines that wait for a candle to close on the other side again
+        self.now, self.at, self.ages = None, -1, Ages()
+
+    def ms(self, s: int) -> int:
+        return self.start + s * 1000
+
+    def _close(self, s: int, price: float, why: str) -> None:
+        self.trades.append(self._result(self.trade, s, price, why))
+        self.trade = None
+
+    def _result(self, trade: dict, s: int, price: float, why: str) -> dict:
+        t = {k: v for k, v in trade.items() if k != "way"}
+        return t | {"exit_time": self.ms(s), "exit": price, "result": why, "points": round((price - t["entry"]) * trade["way"], 2)}
+
+    def feed(self, prices, levels: list) -> None:
+        """prices: one per second, NaN = none; levels: those of the steps that begin in these seconds."""
+        self.levels += levels
+        cfg = self.cfg
+        for s, price in enumerate(prices, self.seconds):
+            price = round(float(price), 2)
+            if price != price:                                   # no price yet
+                continue
+            was = self.last[1] if self.last else None
+            # ---- a 1-minute candle closed: which lines can be touched again?
+            if self.used and s // 60 != self.last[0] // 60:
+                self.used = {(way, line) for way, line in self.used if not (was - line) * way > 0}
+            self.last = (s, price)
+            i = min(s // self.level_step, len(self.levels) - 1)
+            if i != self.at:
+                self.at, self.now = i, read(self.levels[i], cfg, self.ages, s)
+            now, trade = self.now, self.trade
+
+            # ---- THE OPEN TRADE
+            if trade:
+                way = trade["way"]
+                move = round((price - trade["entry"]) * way, 2)
+                trade["best"], trade["worst"] = max(trade["best"], move), min(trade["worst"], move)
+                if (price - trade["target"]) * way >= 0:
+                    self._close(s, price, "TARGET")
+                elif trade["stop"] is not None and (price - trade["stop"]) * way <= 0:
+                    self._close(s, price, "STOP")
+                elif cfg["exit_on_event"] and now and way_of(now["S" if way == BUY else "R"], cfg, s) == -way:
+                    self._close(s, price, "EVENT")
+
+            # ---- A LINE IS TOUCHED
+            elif was is not None and was != price and now and self.first <= s < self.until:
+                self._touch(s, was, price)
+        self.seconds += len(prices)
+
+    def _touch(self, s: int, was: float, price: float) -> None:
+        cfg, now, why = self.cfg, self.now, None
+        for way, line, goal in self.lines:
+            if not (was - line) * way > 0 >= (price - line) * way or (way, line) in self.used:
+                continue
+            self.used.add((way, line))
+            if self.trade:
+                continue
+            facts = {"action": "BUY" if way == BUY else "SELL", "line": line,
+                     "support": now["S"]["event"], "resistance": now["R"]["event"]}
+            no = refused(now, way, price, cfg, s)
+            if not no and not cfg["target_points"] and (goal is None or (goal - price) * way <= 0):
+                no = "NO TARGET"
+            if not no and abs(price - line) > self.too_far * price:
+                no = "JUMPED"
+            if no:
+                why = why or {**facts, "time": self.ms(s), "reason": no}
+            else:
+                self.trade = {**facts, "way": way, "entry_time": self.ms(s), "entry": price, "best": 0.0, "worst": 0.0,
+                              "target": round(price + way * cfg["target_points"], 2) if cfg["target_points"] else goal,
+                              "stop": round(price - way * cfg["stop_points"], 2) if cfg["stop_points"] else None}
+        if why and not self.trade:
+            self.notes.append(why)
+
+    def finish(self) -> None:
+        if self.trade:
+            self._close(*self.last, "DAY END")
+
+    def view(self) -> dict:
+        """trades: closed; open: the running one with its profit or loss at the newest price; at: how far the session is tested."""
+        return {"trades": list(self.trades), "notes": list(self.notes), "summary": summary(self.trades),
+                "open": self._result(self.trade, *self.last, "OPEN") if self.trade else None,
+                "at": self.ms(self.last[0]) if self.last else None}
+
+
+def run(day, settings: dict | None = None) -> dict:
+    """A whole session at once. day: .start (ms), .price (one per second, NaN = none), .levels (S/R, one per .level_step seconds),
+    .expiry_close (the underlying's close on its last expiry day)."""
+    r = Run(day.start, DEFAULTS | (settings or {}), day.expiry_close, day.level_step)
+    r.feed(day.price, day.levels)
+    r.finish()
+    return r.view()
+
+
+# ------------------------------------------------------------------------------
+#  THE REPORT
+# ------------------------------------------------------------------------------
+def summary(trades: list[dict]) -> dict:
+    points = [t["points"] for t in trades]
+    wins = [p for p in points if p > 0]
+    count = lambda why: sum(t["result"] == why for t in trades)
+    return {"trades": len(trades), "wins": len(wins), "losses": sum(p < 0 for p in points),
+            "win_pct": round(100 * len(wins) / len(trades)) if trades else None,
+            "points": round(sum(points), 2), "average": round(sum(points) / len(points), 2) if points else None,
+            "target": count("TARGET"), "stop": count("STOP"), "event": count("EVENT"), "day_end": count("DAY END")}

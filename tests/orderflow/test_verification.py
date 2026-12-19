@@ -50,4 +50,4 @@ def test_live_market_retries_after_a_start_failure(monkeypatch, tmp_path):
             pass
         return rt
     rt = asyncio.run(go())
-    assert calls["n"] == 2 and 60 in waits and rt.attempts == 1 and "retrying in 60s" in (rt.error or "")
+    assert calls["n"] == 2 and waits.count(1) == 60 and rt.attempts == 1 and "retrying in 60s" in (rt.error or "")

@@ -12,7 +12,7 @@ import type {
 import type { CanvasRenderingTarget2D } from "fancy-canvas";
 import { developingPoc, srZones, volumeProfile, vpSize, type VolumeProfile, type VpMode, type VpRow } from "./analytics";
 import { compact, type OrderFlowState } from "./state";
-import type { SrLine } from "./srLines";
+import type { ExpiryLine, SrLine } from "./srLines";
 import type { ChartCandle, FpCell, OfConfig } from "./types";
 
 export type Colors = OfConfig["ui"]["colors"] & { text: string; muted: string; line: string; bg: string };
@@ -32,6 +32,8 @@ function rowBox(yT: number, yB: number): [number, number] {
   return [mid - h / 2, h];
 }            // bar spacing needed for the cell grid
 /** Ladder band width in px for a pane of width w (the chart keeps this much room right of the last candle). */
+/** Longest volume-profile bar. */
+export const vpBarMax = (w: number) => Math.round(Math.max(48, Math.min(150, w * 0.11)));
 export const ladderWidth = (w: number) => Math.round(w < 560 ? Math.min(110, Math.max(80, w * 0.22)) : Math.min(220, Math.max(120, w * 0.14)));
 
 function rgba(hex: string, a: number): string {
@@ -278,7 +280,7 @@ export class ProfilePrimitive extends Layer {
   constructor(st: OrderFlowState, colors: () => Colors, cfg: () => OfConfig["ui"]) { super(st, colors, cfg, "bottom"); }
 
   private xRight(W: number) { return W - (this.toggles.ladderOn ? ladderWidth(W) + 8 : 4); }
-  private barMax(W: number) { return Math.round(Math.max(48, Math.min(150, W * 0.11))); }
+  private barMax(W: number) { return vpBarMax(W); }
   private maxSize(vp: VolumeProfile) { return vp.rows.reduce((m, r) => Math.max(m, vpSize(r, this.toggles.vpMode)), 0); }
 
   /** Profile row whose bar is under the pointer (short bars get a minimum width to aim at), or null. */
@@ -375,57 +377,101 @@ export class ProfilePrimitive extends Layer {
 }
 
 // --------------------------------------------------------------- option-chain support / resistance lines
-export const WEAK_LINE = "#E8A200";             // same amber as the WTT / WTB cell in the option chain
+/** Colour says what kind of line it is; `text` is readable on `fill`. `line` is for the dark chart, `light` for the light one. */
+const LINE: Record<SrLine["tone"], { fill: string; text: string; line: string; light: string; dash: number[]; width: number }> = {
+  resistance:     { fill: "#dc2626", text: "#ffffff", line: "#f87171", light: "#dc2626", dash: [], width: 2 },
+  support:        { fill: "#15803d", text: "#ffffff", line: "#4ade80", light: "#15803d", dash: [], width: 2 },
+  top:            { fill: "#fecaca", text: "#7f1d1d", line: "#fca5a5", light: "#dc2626", dash: [10, 6], width: 1.5 },
+  bottom:         { fill: "#bbf7d0", text: "#14532d", line: "#86efac", light: "#15803d", dash: [10, 6], width: 1.5 },
+  bookResistance: { fill: "#7c3aed", text: "#ffffff", line: "#a78bfa", light: "#7c3aed", dash: [2, 4], width: 2 },
+  bookSupport:    { fill: "#0369a1", text: "#ffffff", line: "#38bdf8", light: "#0369a1", dash: [2, 4], width: 2 },
+  weak:           { fill: "#fbbf24", text: "#1a1400", line: "#fbbf24", light: "#b45309", dash: [8, 4], width: 1.5 },
+  second:         { fill: "#475569", text: "#ffffff", line: "#94a3b8", light: "#475569", dash: [2, 5], width: 1 },
+};
+const LABEL_H = 22, WIDE = 900;
+/** Width of the label column; on a narrow chart the labels lie over the bars instead of taking room from the candles. */
+export const labelColumn = (w: number) => (w >= WIDE ? 260 : 0);
+const SHORT: Record<string, string> = { Resistance: "Res", Support: "Sup", "Expected top": "Exp top", "Expected bottom": "Exp bot",
+  "Book resistance": "Book R", "Book support": "Book S" };                // narrow charts
 
-export const TOP_LINE = "#dc2626", BOTTOM_LINE = "#15803d";      // expected top / bottom: the reversal points, drawn the strongest
+/** Heights for labels wanted at `ys` (ascending): at least `gap` apart and within lo..hi, as close to their lines as possible. */
+export function placeLabels(ys: number[], gap: number, lo: number, hi: number): number[] {
+  const g = ys.length > 1 ? Math.min(gap, (hi - lo) / (ys.length - 1)) : gap;
+  const out = ys.map((y) => Math.max(lo, Math.min(hi, y)));
+  for (let i = 1; i < out.length; i++) out[i] = Math.max(out[i], out[i - 1] + g);
+  if (out.length) out[out.length - 1] = Math.min(out[out.length - 1], hi);
+  for (let i = out.length - 2; i >= 0; i--) out[i] = Math.min(out[i], out[i + 1] - g);
+  return out;
+}
 
-/** Red / green level lines, the expected top / bottom and the WTT / WTB line, each with a label on the left. A level outside the visible prices
- *  keeps its label at the top or bottom edge with an arrow, so it is never silently missing. */
+/** Support / resistance lines with one column of labels on the right, in price order. A level outside the visible prices keeps its
+ *  label at the top or bottom of the column with an arrow, so it is never silently missing. */
 export class SrLinesPrimitive extends Layer {
   lines: SrLine[] = [];
+  expiry: ExpiryLine[] = [];                                         // around the last expiry's close: thin, named on the left
+  bookOn = true;                                                     // also the ladder's largest levels
   ladderOn = true;
-  constructor(st: OrderFlowState, colors: () => Colors, cfg: () => OfConfig["ui"]) { super(st, colors, cfg, "normal"); }
+  vpOn = true;
+  constructor(st: OrderFlowState, colors: () => Colors, cfg: () => OfConfig["ui"]) { super(st, colors, cfg, "top"); }
+
+  private drawExpiry(ctx: CanvasRenderingContext2D, W: number, H: number): void {
+    if (!this.expiry.length) return;
+    const dark = document.documentElement.classList.contains("dark"), c = dark ? "#f0abfc" : "#a21caf", wide = W >= WIDE;
+    const right = W - (this.ladderOn ? ladderWidth(W) + 4 : 0);
+    ctx.save();
+    ctx.font = `600 ${wide ? 12 : 11}px Inter, system-ui, sans-serif`; ctx.textBaseline = "middle"; ctx.textAlign = "left";
+    let last = -Infinity;
+    for (const l of this.expiry) {                                   // highest price first = top to bottom
+      const y = this.y(l.price);
+      if (y === null || y < 0 || y > H) continue;
+      ctx.strokeStyle = rgba(c, 0.6); ctx.lineWidth = 1;
+      ctx.beginPath(); ctx.moveTo(0, y); ctx.lineTo(right, y); ctx.stroke();
+      if (y - last < 17 || y < 44 || y > H - 12) continue;          // no room for its name (zoom in to see it)
+      last = y;
+      const w = ctx.measureText(l.label).width + 10;
+      ctx.fillStyle = dark ? "#1b1026" : "#fdf4ff"; ctx.fillRect(4, y - 8, w, 16);
+      ctx.fillStyle = c; ctx.fillText(l.label, 9, y + 0.5);
+    }
+    ctx.restore();
+  }
+
+  all(): SrLine[] { return this.bookOn ? [...this.lines, ...this.st.book.lines] : this.lines; }
 
   protected draw(ctx: CanvasRenderingContext2D, W: number, H: number): void {
-    if (!this.lines.length) return;
-    const col = this.colors();
-    const xr = W - (this.ladderOn ? ladderWidth(W) + 4 : 0);
-    const tone = { resistance: col.resistance, support: col.support, weak: WEAK_LINE, second: WEAK_LINE, top: TOP_LINE, bottom: BOTTOM_LINE };
-    const placed: { x1: number; y: number }[] = [];
-    const top = 44, bottom = H - 34;                                  // clear of the legend and the delta bars
+    this.drawExpiry(ctx, W, H);
+    const rows = this.all().map((l) => ({ l, y: this.y(l.price) })).filter((r): r is { l: SrLine; y: number } => r.y !== null).sort((a, b) => a.y - b.y);
+    if (!rows.length) return;
+    const dark = document.documentElement.classList.contains("dark"), wide = W >= WIDE;
+    const right = W - (this.ladderOn ? ladderWidth(W) + 8 : 4) - (wide && this.vpOn ? vpBarMax(W) + 8 : 0);
+    const size = wide ? 13 : 11.5, pad = wide ? 8 : 5, gap = wide ? 10 : 6;
+    const nameFont = `600 ${size}px Inter, system-ui, sans-serif`, valueFont = `700 ${size}px Inter, system-ui, sans-serif`;
     ctx.save();
-    ctx.font = `bold 12px "JetBrains Mono", ui-monospace, monospace`;
-    ctx.textBaseline = "middle"; ctx.textAlign = "left";
-    const reversal = (l: SrLine) => l.tone === "top" || l.tone === "bottom";
-    const ordered = [...this.lines].sort((a, b) => Number(reversal(a)) - Number(reversal(b)));       // expected lines on top of the others
-    for (const l of ordered) {
-      const y = this.y(l.price);
-      if (y === null) continue;
-      const main = l.tone === "resistance" || l.tone === "support";
-      const c = tone[l.tone];
-      if (y >= 0 && y <= H) {
-        ctx.strokeStyle = rgba(c, l.tone === "second" ? 0.55 : 0.95);
-        ctx.lineWidth = reversal(l) ? 4 : 1.5;
-        ctx.setLineDash(main || reversal(l) ? [] : l.tone === "weak" ? [8, 4] : [2, 4]);
-        ctx.beginPath(); ctx.moveTo(0, y); ctx.lineTo(xr, y); ctx.stroke();
-        ctx.setLineDash([]);
+    ctx.textBaseline = "middle";
+    const width = (font: string, s: string) => { ctx.font = font; return ctx.measureText(s).width; };
+    const name = (r: { l: SrLine; y: number }) => `${r.y < 0 ? "\u2191 " : r.y > H ? "\u2193 " : ""}${wide ? r.l.name : SHORT[r.l.name] ?? r.l.name}`;
+    const nameW = Math.max(...rows.map((r) => width(nameFont, name(r)))), valueW = Math.max(...rows.map((r) => width(valueFont, r.l.value)));
+    const noteW = wide ? Math.max(0, ...rows.map((r) => (r.l.note ? width(nameFont, r.l.note) : 0))) : 0;
+    const boxW = pad * 2 + nameW + gap + valueW + (noteW ? gap + noteW : 0), x = right - boxW, stub = wide ? 14 : 8;
+    const at = placeLabels(rows.map((r) => r.y), LABEL_H + 3, (wide ? 14 : 48), H - 34);             // clear of the badge and the delta bars
+    rows.forEach((r, i) => {
+      const s = LINE[r.l.tone];
+      ctx.strokeStyle = dark ? s.line : s.light; ctx.lineWidth = s.width;
+      if (r.y >= 0 && r.y <= H) {
+        ctx.setLineDash(s.dash);
+        ctx.beginPath(); ctx.moveTo(0, r.y); ctx.lineTo(x - stub, r.y); ctx.stroke();
+        ctx.setLineDash([]); ctx.lineWidth = 1.5;                                                    // from the line to its label
+        ctx.beginPath(); ctx.moveTo(x - stub, r.y); ctx.lineTo(x, at[i]); ctx.stroke();
       }
-    }
-    for (const l of ordered.reverse()) {                              // labels: the expected ones get the first place
-      const y = this.y(l.price);
-      if (y === null) continue;
-      const c = tone[l.tone], big = reversal(l), h = big ? 24 : 18;
-      ctx.font = `${big ? "800 14" : "bold 12"}px "JetBrains Mono", ui-monospace, monospace`;
-      const text = `${y < 0 ? "\u2191 " : y > H ? "\u2193 " : ""}${l.label}`;
-      const ly = Math.max(top, Math.min(bottom, y));
-      const w = ctx.measureText(text).width + (big ? 18 : 12);
-      let x = 6;                                                      // labels at the same height sit side by side
-      for (const p of placed) if (Math.abs(p.y - ly) < 23) x = Math.max(x, p.x1 + 6);
-      placed.push({ x1: x + w, y: ly });
-      ctx.fillStyle = big ? c : rgba(col.bg, 0.92); ctx.fillRect(x, ly - h / 2, w, h);
-      if (!big) { ctx.strokeStyle = rgba(c, 0.95); ctx.lineWidth = 1; ctx.strokeRect(x + 0.5, ly - 8.5, w - 1, 17); }
-      ctx.fillStyle = big ? "#ffffff" : c; ctx.fillText(text, x + (big ? 9 : 6), ly + 0.5);
-    }
+    });
+    rows.forEach((r, i) => {
+      const s = LINE[r.l.tone], y = at[i] + 0.5;
+      ctx.fillStyle = s.fill;
+      ctx.beginPath(); ctx.roundRect(x, at[i] - LABEL_H / 2, boxW, LABEL_H, 4); ctx.fill();
+      ctx.fillStyle = s.text;
+      ctx.textAlign = "left"; ctx.font = nameFont; ctx.fillText(name(r), x + pad, y);
+      ctx.textAlign = "right"; ctx.font = valueFont; ctx.fillText(r.l.value, x + pad + nameW + gap + valueW, y);
+      if (noteW && r.l.note) { ctx.font = nameFont; ctx.fillText(r.l.note, right - pad, y); }
+    });
     ctx.restore();
   }
 }

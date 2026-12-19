@@ -51,10 +51,11 @@ class _Track:
 
 
 class EventSide:
-    """Turns the evaluations of one side into rows. `lean` is sr_engine._lean_one bound to the settings."""
+    """Turns the evaluations of one side into rows. `lean` and `join` are sr_engine._lean_one and
+    join_both bound to the settings."""
 
-    def __init__(self, side: str, threshold: float, hold_ms: float, lean, rises=RISES):
-        self.side, self.threshold, self.hold_ms, self.lean = side, threshold, hold_ms, lean
+    def __init__(self, side: str, threshold: float, hold_ms: float, lean, join, rises=RISES):
+        self.side, self.threshold, self.hold_ms, self.lean, self.join = side, threshold, hold_ms, lean, join
         self.level: float | None = None
         self.prev: float | None = None
         self.origin: str | None = None
@@ -67,15 +68,19 @@ class EventSide:
         self.moving = other.moving
         self.tracks = [_Track(t.rise, dict(t.low), set(t.back), t.state, t.shown, t.pending) for t in other.tracks]
 
-    def step(self, ts: int, level: float, metric: str, pcts: dict) -> list[dict]:
-        """pcts: strike -> (OI %, volume %) of the scanned strikes; metric: what the level was picked by."""
+    def step(self, ts: int, level: float, metric: str, pcts: dict, new_day: bool = False) -> list[dict]:
+        """new_day: first values of a session, the level, its state and its WTT / WTB strike are taken at once. pcts: strike -> (OI %, volume %) of the scanned strikes; metric: what the level was picked by."""
         metrics = ("oi", "volume") if metric == "oi+vol" else (metric,)
-        if self.level is not None and level != self.level:
+        listed: list[dict] = []
+        if self.level is not None and level != self.level and new_day:
+            self.moving = (level, ts, metrics, pcts.get(self.level))
+            listed = self._moved(pcts)
+        elif self.level is not None and level != self.level:
             if self.moving is None or self.moving[0] != level:
                 self.moving = (level, ts, metrics, pcts.get(self.level))
             return self._moved(pcts) if ts - self.moving[1] >= min(SHIFT_HOLD_MS, 3 * self.hold_ms) else []
         self.moving = None
-        first, self.level = self.level is None, level
+        first, self.level = self.level is None or new_day, level
         old = pcts.get(self.prev) if self.prev is not None else None
         others = {k: v for k, v in pcts.items() if k != self.prev}
         seen: dict[tuple, dict] = {}                # the 20 tracks need only a few different calculations
@@ -87,7 +92,7 @@ class EventSide:
             k = (use, t.state if t.state in ("WTT", "WTB") else "STRONG")
             if k not in seen:
                 found = [self.lean(pcts if u else others, level, m, k[1]) for m, u in zip(metrics, use)]
-                seen[k] = max(found, key=lambda r: max(r["up_pct"], r["down_pct"]))
+                seen[k] = self.join(*found, self.side, k[1]) if len(found) == 2 else found[0]
             li = seen[k]
             state = li["lean"]
             if state == "STRONG" and t.state == "SHIFT" and old is not None \
@@ -96,7 +101,7 @@ class EventSide:
             up, dn = (li["up_strike"], li["up_pct"]), (li["down_strike"], li["down_pct"])
             strike, pct = up if state == "WTT" else dn if state == "WTB" else max(up, dn, key=lambda x: x[1])
             key = (state, strike if state in ("WTT", "WTB") else None)
-            if state == "SHIFT" or key == t.shown or self._holds(t, state, pct, pcts, metrics, use):
+            if state == "SHIFT" or key == t.shown or (not first and self._holds(t, state, pct, pcts, metrics, use)):
                 t.pending = None
                 continue
             if not first:                           # a change must last, or a % around the threshold fills the list
@@ -106,7 +111,7 @@ class EventSide:
                     continue
             t.state, t.shown, t.pending = state, key, None
             rows.setdefault(key, (self._row(ts, state, li["metric"], strike, pct), []))[1].append(t.rise)
-        return self._out(rows.values())
+        return listed + self._out(rows.values())
 
     def now(self, level: float, metric: str, pcts: dict) -> list[dict]:
         """The state as of the last step() with today's %, for the cards: one entry per different state, like the rows.
@@ -136,6 +141,10 @@ class EventSide:
         if t.state not in ("WTT", "WTB") or strike not in pcts:
             return False
         now = max((_value(pcts[strike], m) for m, u in zip(metrics, use) if u or strike != self.prev), default=0.0)
+        if len(metrics) == 2 and t.state == ("WTB" if self.side == "S" else "WTT"):              # needs OI and volume (join_both)
+            beyond = [k for k in pcts if (k > self.level) == (t.state == "WTT") and k != self.level]
+            if any(max((_value(pcts[k], m) for k in beyond if u or k != self.prev), default=0.0) < self.threshold - MARGIN for m, u in zip(metrics, use)):
+                return False
         return now >= self.threshold - MARGIN and (state == "STRONG" or pct < now + MARGIN)
 
     def _moved(self, pcts: dict) -> list[dict]:

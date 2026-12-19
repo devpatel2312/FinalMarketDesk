@@ -3,8 +3,9 @@
 // the verdict. Only prices that actually traded are listed.
 import { X } from "lucide-react";
 import { useEffect, useState } from "react";
+import { compactIndian } from "../lib/format";
 import { compact, type OrderFlowState } from "./state";
-import type { ChartCandle, OfConfig } from "./types";
+import type { CandleProfile, ChartCandle, OfConfig } from "./types";
 
 const MIN_TRADED = 0.005;
 const MAX_ROWS = 16;
@@ -22,6 +23,13 @@ export function cardRows(c: ChartCandle): CardRow[] {
   const from = Math.max(0, Math.min(all.length - MAX_ROWS, p - Math.floor(MAX_ROWS / 2)));
   return all.slice(from, from + MAX_ROWS);
 }
+
+/** Delta weighted OI gained during the candle: every OI change x |delta|, puts and calls, and puts minus calls. */
+export function gainedOi(p: CandleProfile | undefined): { pe: number; ce: number; net: number } | null {
+  const pe = p?.PE.oi.change_dw, ce = p?.CE.oi.change_dw;
+  return pe === undefined || ce === undefined ? null : { pe, ce, net: pe - ce };
+}
+const signed = (v: number) => `${v > 0 ? "+" : ""}${compactIndian(Math.round(v))}`;
 
 const VERDICT: Record<string, { label: string; tone: "up" | "down" | "warn" | "flat" }> = {
   "BUYERS PUSH": { label: "Buyers push", tone: "up" }, "SELLERS PUSH": { label: "Sellers push", tone: "down" },
@@ -45,6 +53,7 @@ export function CandleCard({ st, t, cfg, tz, tf, pinned, onClose, style }:
   const heavy = buy > sell * 1.1 ? "buy" : sell > buy * 1.1 ? "sell" : null;
   const prof = st.profiles.get(t);
   const v = prof ? VERDICT[prof.verdict.label] ?? { label: prof.verdict.label.replace(/_/g, " ").toLowerCase(), tone: "flat" as const } : null;
+  const oi = gainedOi(prof);
   const up = c.c >= c.o;
   const time = new Date(t).toLocaleTimeString("en-GB", { timeZone: tz, hour: "2-digit", minute: "2-digit" });
   const hi = rows.length ? rows[0].price + (st.bucket ?? 0) : c.h, lo = rows.length ? rows[rows.length - 1].price : c.l;
@@ -120,6 +129,16 @@ export function CandleCard({ st, t, cfg, tz, tf, pinned, onClose, style }:
               Δ <b className={`num ${buy - sell >= 0 ? "text-up" : "text-down"}`}>{buy - sell >= 0 ? "+" : ""}{compact(buy - sell)}</b>
             </div>
             <div className="text-[10px] text-muted">{c.volume !== undefined ? `vol ${compact(c.volume)} · ` : ""}{cfg.imbalance_ratio}× imb.</div>
+          </div>
+        </div>
+      )}
+      {oi && (
+        <div className="mt-3 border-t border-white/10 pt-2" data-testid="card-oi" title="Every change of open interest in this candle x the option's delta, added up over the chart's strikes and expiries">
+          <div className="text-[10px] font-bold uppercase tracking-wider text-muted">Delta Wtd OI gained in this candle</div>
+          <div className="mt-1 grid grid-cols-3 gap-2">
+            {([["PE", oi.pe, "text-up"], ["CE", oi.ce, "text-down"], ["PE \u2212 CE", oi.net, oi.net > 0 ? "text-up" : oi.net < 0 ? "text-down" : "text-muted"]] as const).map(([name, v, tone]) => (
+              <div key={name}><div className={`text-[10.5px] font-bold ${tone}`}>{name}</div><div className={`num whitespace-nowrap text-[16px] font-bold leading-5 ${tone}`}>{signed(v)}</div></div>
+            ))}
           </div>
         </div>
       )}

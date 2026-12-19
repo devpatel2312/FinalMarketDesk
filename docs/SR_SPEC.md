@@ -11,9 +11,9 @@ section. Where it differs from the earlier draft (`docs/sr-engine-spec.md`), thi
 
 - There is **one support** and **one resistance** per symbol and expiry.
 - **Price** is the chosen basis, spot or future. **ATM** is the strike nearest to price.
-- **Resistance** scans **CALL** strikes from **ATM-1** upward through **every** higher strike
+- **Resistance** scans **CALL** strikes from the **first strike below the price** upward through **every** higher strike
   (no ±10 limit).
-- **Support** scans **PUT** strikes from **ATM+1** downward through **every** lower strike (no ±10
+- **Support** scans **PUT** strikes from the **first strike above the price** downward through **every** lower strike (no ±10
   limit).
 - In the window, find the highest-OI strike and the highest-volume strike.
   - The one **nearest to price** (`|strike - price|`) is the level. It is labelled with that
@@ -29,17 +29,17 @@ section. Where it differs from the earlier draft (`docs/sr-engine-spec.md`), thi
     challenger below, and for STRONG or a plain shift the closest any strike gets (how far from the
     75% line). The raw OI/volume numbers appear only in the hover tooltip.*
 - **Noise guard.** A new level replaces the current one only if it beats it by **2%** on the new
-  level's metric **and** stays the winner for **10 seconds**. Both values are config; 0 disables
+  level's metric **and** stays the winner for **10 seconds**. The first values of a session replace the previous session's level at once. Both values are config; 0 disables
   either check.
 
 ### Window example (strikes 24,500-26,500 in steps of 50, price 25,510, so ATM is 25,500)
 
 | Side | Scan from | Scan to | Strikes |
 |---|---|---|---|
-| Resistance (calls) | 25,450 (ATM-1) | 26,500 (highest strike listed) | 22 |
-| Support (puts) | 25,550 (ATM+1) | 24,500 (lowest strike listed) | 22 |
+| Resistance (calls) | 25,500 (first below) | 26,500 (highest strike listed) | 21 |
+| Support (puts) | 25,550 (first above) | 24,500 (lowest strike listed) | 22 |
 
-Only calls below ATM-1 and puts above ATM+1 are excluded, however large. Far out-of-the-money
+Only calls and puts further on the wrong side of the price are excluded, however large. Far out-of-the-money
 strikes count.
 
 *Revision (after Task 1): the original ATM±10 limit was removed at the owner's request. The limit
@@ -102,8 +102,9 @@ then tracked to now. Nothing is stored: every change is kept in memory for the d
   - Challengers on **both** sides: the larger % wins. If they are within **5 points** of each
     other, a level that already was WTT / WTB keeps it; otherwise the larger side is used. Never Strong.
   - No challenger → **STRONG**.
-- **"OI+VOL" levels** run the lean on both metrics and use the metric whose top challenger % is
-  higher.
+- **Only the level's own column counts:** an "OI" level looks at OI, a "VOL" level at volume.
+- **"OI+VOL" levels** look at both. Support is **WTB** only when OI **and** volume each have a strike below at 75%; for **WTT** one
+  of them is enough. Resistance is **WTT** only when both are weak above; for **WTB** one is enough.
 
 ### Shift
 

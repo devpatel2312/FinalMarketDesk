@@ -139,10 +139,14 @@ describe("chain diff", () => {
 describe("support / resistance levels", () => {
   // strikes 25400..26100 step 100, ATM 25700
   const mk = (ce: number[], pe: number[]) => ce.map((v, i) => ({ strike: 25400 + i * 100, ce: { volume: v, oi: v } as any, pe: { volume: pe[i], oi: pe[i] } as any }));
-  it("range: calls from one strike below ATM upward, puts from one strike above ATM downward", () => {
+  it("range: calls from the first strike below the price upward, puts from the first strike above it downward", () => {
     const ks = [25400, 25500, 25600, 25700, 25800, 25900];
-    expect(levelRange(ks, 25700, "ce")).toEqual([25600, 25700, 25800, 25900]);
-    expect(levelRange(ks, 25700, "pe")).toEqual([25400, 25500, 25600, 25700, 25800]);
+    for (const p of [25610, 25694.25]) {
+      expect(levelRange(ks, p, "ce")).toEqual([25600, 25700, 25800, 25900]);
+      expect(levelRange(ks, p, "pe")).toEqual([25400, 25500, 25600, 25700]);
+    }
+    expect([levelRange(ks, 25700, "ce")[0], levelRange(ks, 25700, "pe").at(-1)]).toEqual([25600, 25800]);
+    expect([levelRange(ks, 25000, "pe"), levelRange(ks, 26000, "ce")]).toEqual([[25400], [25900]]);
   });
   it("resistance ignores deep ITM calls below ATM-1", () => {
     //            25400 25500 25600 25700 25800 25900 26000 26100

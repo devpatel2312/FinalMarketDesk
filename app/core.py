@@ -68,6 +68,9 @@ class LiveCore:
         self.session = None
         self.feed = None
         self.nubra_ready = False
+        self.boot = {"state": "running", "retry_at": None}             # running | waiting (for the next try) | ready
+        self._retry_now = asyncio.Event()
+        self._login_job: asyncio.Future | None = None
         self.started_at = int(time.time() * 1000)
         self.errors: dict[str, str] = {}
         self._tasks: list[asyncio.Task] = []
@@ -459,18 +462,39 @@ class LiveCore:
         the web server (Nubra's API can be slow)."""
         delay = 60
         while True:
+            self._retry_now.clear()
+            self.boot = {"state": "running", "retry_at": None}
             try:
-                await asyncio.wait_for(asyncio.to_thread(self.session.login, "startup"), timeout=180)
+                await self._login()
                 self.errors.pop("login", None)
                 await asyncio.wait_for(asyncio.to_thread(self.master.load), timeout=300)
                 self.nubra_ready = True
+                self.boot = {"state": "ready", "retry_at": None}
                 log.info("Nubra ready")
                 return
             except Exception as e:
                 self.errors["login"] = f"Nubra not ready (retrying in {delay}s): {str(e)[:250]}"
                 log.warning("Nubra boot failed, retrying in %ss: %s", delay, str(e)[:200])
-                await asyncio.sleep(delay)
-                delay = min(delay * 2, 600)
+                self.boot = {"state": "waiting", "retry_at": int((time.time() + delay) * 1000)}
+                try:
+                    await asyncio.wait_for(self._retry_now.wait(), delay)
+                    delay = 60                                             # asked for on the Home page
+                except TimeoutError:
+                    delay = min(delay * 2, 600)
+
+    async def _login(self) -> None:
+        """One login at a time: a try that did not answer within 3 minutes still runs, so it is waited for and not started twice."""
+        if self._login_job is None or self._login_job.done():
+            self._login_job = asyncio.ensure_future(asyncio.to_thread(self.session.login, "startup"))
+            self._login_job.add_done_callback(lambda f: f.cancelled() or f.exception())      # seen, also when nobody waits any more
+        await asyncio.wait_for(asyncio.shield(self._login_job), timeout=180)
+
+    def relogin(self) -> dict:
+        """Home page button: when the login failed, try again now and not after the waiting time."""
+        if self.boot["state"] == "waiting":
+            self.boot = {"state": "running", "retry_at": None}
+            self._retry_now.set()
+        return self.boot
 
     async def rebuild_universe(self, reason: str) -> None:
         self.universe = build_india(list(self.master.items.values()), self._universe_config(),
@@ -629,7 +653,7 @@ class LiveCore:
             feeds.setdefault("instruments", {"state": "error"})["error"] = self.master.note
         u = self.universe
         return {"env": self.env, "started_at": self.started_at, "ready": self.nubra_ready,
-                "login": self.session.status() if self.session else {"logged_in": False},
+                "login": self.session.status() if self.session else {"logged_in": False}, "boot": self.boot,
                 "feeds": feeds, "market_open": self.india_open(),
                 "universe": {"instruments": len(u.instruments) if u else 0, "depth_subscriptions": u.depth_count if u else 0,
                              "warnings": u.warnings if u else [], "active_expiries": u.active_expiries if u else {}},

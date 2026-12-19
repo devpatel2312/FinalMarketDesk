@@ -101,6 +101,7 @@ class Acc:
     # open interest
     oi_change_lots: float = 0.0
     oi_change_dq: float = 0.0
+    oi_change_dw: float = 0.0       # OI change x |delta| in the exchange's own OI unit, like the chain's Delta Wtd OI
     opening_lots: float = 0.0
     closing_lots: float = 0.0
     transfer_lots: float = 0.0
@@ -282,6 +283,16 @@ class ProfileEngine:
             if not was:
                 self.dirty.discard(minute)              # clients reload after a backfill, no per-candle pushes
 
+    def add_history_oi(self, minute: int, inst: Instrument, change_dw: float) -> None:
+        """OI change x |delta| of one option in a past minute, whether it traded in that minute or not."""
+        c = self.candles.setdefault(minute, CandleProfile(minute))
+        c.sections.setdefault(_sec(inst), Acc()).oi_change_dw += change_dw
+
+    def forget(self, inst: Instrument) -> None:
+        """No longer followed: when it comes back its OI is a new baseline, not one big change (the backfill has the gap)."""
+        self.oi_tot[_sec(inst)] -= self.oi_last.pop(inst.key, 0.0)
+        self.ltp_at_oi.pop(inst.key, None)
+
     def on_cancel(self, ts_ms: int, inst: Instrument, is_ask: bool, lots: float) -> None:
         sec = _sec(inst)
         c = self._candle(ts_ms)
@@ -343,6 +354,7 @@ class ProfileEngine:
         a = self._touch(c, sec)
         a.oi_change_lots += d_oi
         a.oi_change_dq += d_oi * abs_delta
+        a.oi_change_dw += (d_oi if self.oi_in_lots else d_oi * (inst.lot_size or 1.0)) * abs_delta
         label = buildup((ltp - prev_ltp) if (ltp and prev_ltp) else 0.0, d_oi)
         if label:
             attr = {"LONG BUILD-UP": "bu_long", "SHORT BUILD-UP": "bu_short", "SHORT COVERING": "bu_cover",
@@ -551,6 +563,7 @@ def section_dict(a: Acc) -> dict:
                  "fields": ["bid_lots", "bid_orders", "ask_lots", "ask_orders"]},
         "cancelled": {"ask_lots": a.cancel_ask_lots, "bid_lots": a.cancel_bid_lots},
         "oi": {"start": a.oi_start, "end": a.oi_end, "change_lots": a.oi_change_lots, "change_dq": a.oi_change_dq,
+               "change_dw": a.oi_change_dw,
                "opening": a.opening_lots, "closing": a.closing_lots, "transfer": a.transfer_lots,
                "unallocated": a.unallocated_lots, "buildup": label,
                "buildup_counts": {"LONG BUILD-UP": a.bu_long, "SHORT BUILD-UP": a.bu_short,

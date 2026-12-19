@@ -30,8 +30,6 @@ class SRManager:
                                                              "resistance_shift_up", "resistance_shift_down", "confusion"]))
         self.engines: dict[str, SREngine] = {}
         self.events: dict[str, deque] = {}
-        # price every second and levels every 10 s of the chains in use, for the algo signals (app/algo_live.py)
-        self.track: dict[str, dict] = {}
         self.alerts: dict[str, deque] = {}
         self._opts: dict[str, list] = {}
         self._opts_master = None
@@ -100,7 +98,6 @@ class SRManager:
             self._day = today
             self.engines.clear()
             self.events.clear()
-            self.track.clear()
         for symbol, expiry, basis in self.tracked():
             e = self.engine(symbol, expiry, basis)
             price = self._price(symbol, basis) if e is not None else None
@@ -112,11 +109,6 @@ class SRManager:
             k = self.key(symbol, expiry, basis)
             events = e.evaluate(calls, puts, price, now, today)
             self.events.setdefault(k, deque(maxlen=MAX_EVENTS)).extend(e.changes())
-            tr = self.track.setdefault(k, {"t": [], "p": [], "levels": []})
-            tr["t"].append(now - now % 1000)
-            tr["p"].append(price)
-            if not tr["levels"] or now - tr["levels"][-1][0] >= 10_000:
-                tr["levels"].append((now, {s: e.sides[c].snapshot or None for s, c in (("support", "S"), ("resistance", "R"))}))
             self._alerts(e, events)
 
     def _alerts(self, e: SREngine, events: list[dict]) -> None:

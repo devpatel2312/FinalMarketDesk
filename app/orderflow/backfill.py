@@ -121,6 +121,19 @@ def minute_groups(tr: Trades, mask: np.ndarray, bucket: float, fallback_delta: f
             zip(uniq.tolist(), agg(q), agg(q * d), agg(q * p), n, agg(sp))]
 
 
+def oi_changes(tr: Trades, fallback_delta: float | None) -> tuple[np.ndarray, np.ndarray]:
+    """(time, OI change x |delta|) of every change in the OI series, with the delta of the latest trade by then
+    (before the first trade: of the first one). The first OI value is the baseline."""
+    d = np.diff(tr.oi)
+    at = np.flatnonzero(np.isfinite(d) & (d != 0))
+    t, d = tr.oi_t[at + 1], d[at]
+    ok = np.isfinite(tr.delta)
+    if ok.any():
+        i = np.searchsorted(tr.t[ok], t, side="right") - 1
+        return t, d * np.abs(tr.delta[ok][np.clip(i, 0, None)])
+    return (t, d * abs(fallback_delta)) if fallback_delta is not None else (t[:0], d[:0])
+
+
 @dataclass
 class _History:
     """What was fetched for one underlying and session day."""

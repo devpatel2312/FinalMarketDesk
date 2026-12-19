@@ -24,6 +24,7 @@ from . import tradingcal
 from .chain import build_chain, change_of
 from .futures import summary as futures_summary
 from .models import Instrument as AppInstrument, future_id, option_id
+from .day_lines import minute_marks
 from .orderflow.backfill import Trades, _at, classify_seconds
 from .orderflow.candles import TF_MINUTES, resample
 from .orderflow.flow import UnderlyingFlow
@@ -254,7 +255,8 @@ class ReplayService:
         opts, _ = await self._contracts(rt, u, rt.source.store.info(u), d)
         return [e.isoformat() for e in sorted({i.expiry for i in opts if i.expiry >= d})]
 
-    async def _fetch(self, key: tuple) -> DaySet:
+    async def _open(self, key: tuple) -> SimpleNamespace:
+        """What a day consists of: its contracts, expiry, hours and the instrument behind the price."""
         u, day_s, choice, n_s = key
         rt = self._rt(u)
         info, day, n = rt.source.store.info(u), date.fromisoformat(day_s), None if n_s == "all" else int(n_s)
@@ -275,6 +277,24 @@ class ReplayService:
         if commodity and fut is None:
             raise RuntimeError(f"no {u} future for the expiry {expiry:%d %b}")
         typ, sym = ("FUT", fut[1]) if commodity else ("INDEX" if info.segment is Segment.INDEX else "STOCK", u)
+        return SimpleNamespace(rt=rt, u=u, info=info, day=day, n=n, start=start, close=close, end=end, options=options, futures=futures,
+                               expiries=expiries, expiry=expiry, commodity=commodity, typ=typ, sym=sym)
+
+    @staticmethod
+    def _chosen(options: list, prices: np.ndarray, n: int | None) -> list:
+        """Enough strikes for the whole range of the day, nearest to its middle price first."""
+        ks = sorted({i.strike for i in options})
+        if n is not None:
+            near = lambda p: min(range(len(ks)), key=lambda j: abs(ks[j] - p))
+            keep = set(ks[max(0, near(float(prices.min())) - n): near(float(prices.max())) + n + 1])
+            options = [i for i in options if i.strike in keep]
+        mid = float(np.median(prices))
+        return sorted(options, key=lambda i: abs(i.strike - mid))
+
+    async def _fetch(self, key: tuple) -> DaySet:
+        o = await self._open(key)
+        rt, u, info, day, n, start, close, end = o.rt, o.u, o.info, o.day, o.n, o.start, o.close, o.end
+        now, options, futures, expiries, expiry, commodity, typ, sym = int(time.time() * 1000), o.options, o.futures, o.expiries, o.expiry, o.commodity, o.typ, o.sym
         bf = rt.backfill
         got = await bf._fetch(info.exchange, typ, [sym], ["close"], start, end)
         idx_t, idx_p = next(iter(got.values()), {}).get("close", (np.empty(0, np.int64), np.empty(0)))
@@ -283,14 +303,7 @@ class ReplayService:
         idx_p = idx_p / nb.PAISE
         context = await self._context(rt, info.exchange, typ, sym, start)
 
-        chosen = [i for i in options if i.expiry == expiry]
-        ks = sorted({i.strike for i in chosen})
-        if n is not None:                                # enough strikes for the whole range of the day
-            near = lambda p: min(range(len(ks)), key=lambda j: abs(ks[j] - p))
-            keep = set(ks[max(0, near(float(idx_p.min())) - n): near(float(idx_p.max())) + n + 1])
-            chosen = [i for i in chosen if i.strike in keep]
-        mid = float(np.median(idx_p))
-        chosen = sorted(chosen, key=lambda i: abs(i.strike - mid))[:MAX_OPTIONS]
+        chosen = self._chosen([i for i in options if i.expiry == expiry], idx_p, n)[:MAX_OPTIONS]
         self.state[key] = {"state": "running", "done": 0, "total": len(chosen), "error": None}
         grid_t = np.arange(start, end + 1000, 1000)
         r, opts, done = self.of.s.pricing.r["india"], [], 0
@@ -484,26 +497,11 @@ class ReplayService:
         try:
             if not ds.context:
                 raise RuntimeError("Nubra has no prices before this session")
-            rt, price = self._rt(ds.symbol), float(ds.context[-1].close)
-            close = dtime.fromisoformat(self.of.s.sessions.get(ds.exchange, ("09:15", "15:30"))[1])
-            end = int(datetime.combine(tradingcal.prev_trading_day(ds.day), close, IST).timestamp() * 1000)
+            rt = self._rt(ds.symbol)
             options, _ = await self._contracts(rt, ds.symbol, rt.source.store.info(ds.symbol), ds.day)
-            options = [i for i in options if i.expiry == ds.expiry] or [o.inst for o in ds.opts]
-            lo, hi = self._near(np.array(sorted({i.strike for i in options})), price, ds.n)
-            want = sorted((i for i in options if lo <= i.strike <= hi), key=lambda i: abs(i.strike - price))[:MAX_OPTIONS]
-            # also the strikes shown during the day, for their price change
-            have = {(i.strike, i.opt) for i in want}
-            want += [o.inst for o in ds.opts if (o.inst.strike, o.inst.opt) not in have]
-            legs = []
-            async for part, got in rt.backfill._options(ds.exchange, want, end - BEFORE_CLOSE_MS, end, [*SR_FIELDS, "close"], "1m", PER_REQUEST):
-                for i in part:
-                    ser = got.get(i.symbol) or {}
-                    if ser:
-                        oi, vol, px = (_last(ser.get(f), end, 0) for f in (*SR_FIELDS, "close"))
-                        legs.append((i.strike, i.opt is OptType.CE, oi, vol, px / nb.PAISE or None))
-            if not legs:
-                raise RuntimeError("Nubra has no option history for the session before")
-            ds.before = {"ts": end, "price": price, "legs": legs}
+            shown = [o.inst for o in ds.opts]
+            ds.before = await self._closing(rt, ds.exchange, ds.day, ds.n, float(ds.context[-1].close),
+                                            [i for i in options if i.expiry == ds.expiry] or shown, shown)
             ds.derived["sr"], ds.derived["sr_events"] = await asyncio.to_thread(self._levels, ds, ds.before)
             st.update(state="done", error=None)
             if ds.complete:
@@ -511,6 +509,26 @@ class ReplayService:
         except Exception as e:
             log.warning("replay %s: previous close: %s", key, e)
             st.update(state="error", error=str(e)[:160], retry=time.time() + 60)
+
+    async def _closing(self, rt, exchange: str, day: date, n: int | None, price: float, options: list, shown: list) -> dict:
+        """The previous session's close of the strikes around its price, and of those `shown` during the day."""
+        close = dtime.fromisoformat(self.of.s.sessions.get(exchange, ("09:15", "15:30"))[1])
+        end = int(datetime.combine(tradingcal.prev_trading_day(day), close, IST).timestamp() * 1000)
+        lo, hi = self._near(np.array(sorted({i.strike for i in options})), price, n)
+        want = sorted((i for i in options if lo <= i.strike <= hi), key=lambda i: abs(i.strike - price))[:MAX_OPTIONS]
+        # also the strikes shown during the day, for their price change
+        have = {(i.strike, i.opt) for i in want}
+        want += [i for i in shown if (i.strike, i.opt) not in have]
+        legs = []
+        async for part, got in rt.backfill._options(exchange, want, end - BEFORE_CLOSE_MS, end, [*SR_FIELDS, "close"], "1m", PER_REQUEST):
+            for i in part:
+                ser = got.get(i.symbol) or {}
+                if ser:
+                    oi, vol, px = (_last(ser.get(f), end, 0) for f in (*SR_FIELDS, "close"))
+                    legs.append((i.strike, i.opt is OptType.CE, oi, vol, px / nb.PAISE or None))
+        if not legs:
+            raise RuntimeError("Nubra has no option history for the session before")
+        return {"ts": end, "price": price, "legs": legs}
 
     def need_before(self, key: tuple, ds: DaySet) -> dict:
         """Starts loading the previous session's close when it is not there yet; returns {state, error}."""
@@ -530,6 +548,31 @@ class ReplayService:
         return {"history": self.need_before(key, ds),
                 "symbol": ds.symbol, "expiry": ds.expiry.isoformat(), "date": ds.day.isoformat(),
                 "events": [e for e in ds.derived["sr_events"] if e["ts"] <= t]}
+
+    def flow_line(self, ds: DaySet, t: int) -> dict:
+        """[time, delta, revenue] of the day per minute up to t."""
+        at = minute_marks(ds.start, t)
+        k = np.searchsorted(ds.derived["day_t"], at, side="right") - 1
+        bull, bear, bv, sv = np.where(k >= 0, ds.derived["day_cum"][:, np.clip(k, 0, None)], 0.0)
+        return {"points": [[int(x), round(float(a), 2), round(float(b))] for x, a, b in zip(at, bull - bear, bv - sv)]}
+
+    def chain_line(self, ds: DaySet, t: int, lo: float, hi: float) -> dict:
+        """PE - CE Delta Wtd OI of the strikes lo..hi per minute up to t, with the deltas of the historical chain."""
+        at = minute_marks(ds.start, t)
+        s = (at - ds.start) // 1000
+        price = _at(ds.idx_t, ds.idx_p, at)
+        r = self.of.s.pricing.r["india"]
+        out = np.zeros(at.size)
+        for o in ds.opts:
+            if not lo <= o.inst.strike <= hi:
+                continue
+            T = np.maximum((o.inst.expiry_ts_ms - at) / (365.0 * 86_400_000), 60.0 / (365 * 86_400))
+            iv, ce = o.grid["iv"][s].astype(float), o.inst.opt is OptType.CE
+            with np.errstate(all="ignore"):
+                d = black76_delta(price * (1.0 if ds.commodity else np.exp(r * T)), o.inst.strike, T, np.where(iv > 0, iv, np.nan), ce)
+                v = np.nan_to_num(o.grid["oi"][s] * np.abs(d))
+            out += -v if ce else v
+        return {"points": [[int(x), round(v)] for x, v in zip(at, out.tolist())]}
 
     async def futures(self, ds: DaySet, t: int) -> dict:
         """Asked for on click: one request for the day's futures prices, then local."""
@@ -587,9 +630,9 @@ class ReplayService:
         for o in ds.opts:
             tr = o.trades
             i, j = np.searchsorted(tr.t, a), np.searchsorted(tr.t, t, side="right")
-            if j > i:
+            if j > i or ((tr.oi_t >= a) & (tr.oi_t <= t)).any():
                 part.add_history(o.inst, Trades(tr.t[i:j], tr.units[i:j], tr.price[i:j], tr.side[i:j], tr.delta[i:j],
-                                                tr.spot[i:j], tr.oi_t[tr.oi_t <= t], tr.oi[tr.oi_t <= t], t))
+                                                tr.spot[i:j], tr.oi_t[tr.oi_t <= t], tr.oi[tr.oi_t <= t], t), tr, a)
         k = int(np.searchsorted(ds.derived["day_t"], t, side="right")) - 1
         bull, bear, bv, sv = ds.derived["day_cum"][:, k] if k >= 0 else (0.0, 0.0, 0.0, 0.0)
         price = self.price_at(ds, t)
@@ -641,6 +684,16 @@ def make_router(svc: ReplayService) -> APIRouter:
                      expiry: str = E, strikes: str = N):
         ds, t = at(svc.key(symbol, day, expiry, strikes), t)
         return svc.option_line(ds, strike, side, t)
+
+    @r.get("/chain-line")
+    async def chain_line(t: int, lo: float, hi: float, symbol: str = S, day: str | None = D, expiry: str = E, strikes: str = N):
+        ds, t = at(svc.key(symbol, day, expiry, strikes), t)
+        return await asyncio.to_thread(svc.chain_line, ds, t, lo, hi)
+
+    @r.get("/flow-line")
+    async def flow_line(t: int, symbol: str = S, day: str | None = D, expiry: str = E, strikes: str = N):
+        ds, t = at(svc.key(symbol, day, expiry, strikes), t)
+        return svc.flow_line(ds, t)
 
     @r.get("/futures")
     async def futures(t: int, symbol: str = S, day: str | None = D, expiry: str = E, strikes: str = N):

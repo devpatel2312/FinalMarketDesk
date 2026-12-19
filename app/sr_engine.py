@@ -9,10 +9,11 @@ current snapshot for the API. All times are epoch milliseconds.
 """
 from __future__ import annotations
 
+from bisect import bisect_left, bisect_right
 from collections import deque
 from dataclasses import dataclass, field
 
-from .sr_events import EventSide
+from .sr_events import RISES, EventSide
 from .sr_states import ROLES, bias, state_info
 
 SIDES = ("S", "R")          # S = support (puts), R = resistance (calls)
@@ -54,17 +55,18 @@ def nearest_index(ks: list[float], price: float) -> int:
     return min(range(len(ks)), key=lambda i: (abs(ks[i] - price), ks[i]))
 
 
-def window(strikes, atm: float, side: str, depth: int = 0) -> list[float]:
-    """Resistance (calls): from ATM-1 upward. Support (puts): from ATM+1 downward.
-    depth = 0 (default, docs/SR_SPEC.md) scans ALL strikes in that direction; depth > 0 limits the
-    scan to ATM+depth / ATM-depth."""
+def window(strikes, price: float, side: str, depth: int = 0) -> list[float]:
+    """Resistance (calls): from the first strike BELOW the price upward. Support (puts): from the first strike ABOVE the price
+    downward. depth = 0 (default, docs/SR_SPEC.md) scans ALL strikes in that direction; depth > 0 limits the scan to ATM+depth /
+    ATM-depth."""
     ks = sorted(strikes)
     if not ks:
         return []
-    i = ks.index(atm) if atm in ks else nearest_index(ks, atm)
+    i = nearest_index(ks, price)
     if side == "R":
-        return ks[max(0, i - 1): (i + depth + 1) if depth > 0 else len(ks)]
-    return ks[(max(0, i - depth) if depth > 0 else 0): i + 2]
+        start = max(0, bisect_left(ks, price) - 1)
+        return ks[start: (i + depth + 1) if depth > 0 else len(ks)]
+    return ks[(max(0, i - depth) if depth > 0 else 0): bisect_right(ks, price) + 1]
 
 
 def pct_table(vals: dict[float, tuple[float, float]], win: list[float]) -> dict[float, tuple[float, float]]:
@@ -134,18 +136,36 @@ def _lean_one(pcts: dict, leader: float, metric: str, cfg: "SRConfig", prev_lean
             "down_pct": dn_pct, "challengers": {k: p(k) for k in pcts if k != leader and p(k) >= t}}
 
 
-def lean_of(pcts: dict, leader: float, metric: str, cfg: "SRConfig", prev_lean: str = "STRONG") -> dict:
+def needs_both(side: str, lean: str) -> bool:
+    """A level picked by OI and volume together gives way only when both are weak: support to the bottom, resistance to the top."""
+    return lean == ("WTB" if side == "S" else "WTT")
+
+
+def join_both(a: dict, b: dict, side: str, cfg: "SRConfig", prev_lean: str) -> dict:
+    """The lean of an OI+VOL level from its OI lean `a` and its volume lean `b`. Towards the price side one of them is enough;
+    away from it (needs_both) each must have a strike at the threshold. Both directions at once: the larger %, as for one metric."""
+    t = cfg.threshold
+    top = {d: max((a, b), key=lambda r: r[f"{d}_pct"]) for d in ("up", "down")}
+    weak = {d: (all if needs_both(side, lean) else any)(r[f"{d}_pct"] >= t for r in (a, b)) for d, lean in (("up", "WTT"), ("down", "WTB"))}
+    up, dn = top["up"]["up_pct"], top["down"]["down_pct"]
+    if weak["up"] and weak["down"]:
+        lean = prev_lean if abs(up - dn) <= cfg.tie_margin and prev_lean in ("WTT", "WTB") else "WTT" if up >= dn else "WTB"
+    else:
+        lean = "WTT" if weak["up"] else "WTB" if weak["down"] else "STRONG"
+    of = top["up"] if lean == "WTT" or (lean == "STRONG" and up >= dn) else top["down"]
+    return {"lean": lean, "metric": of["metric"], "up_strike": top["up"]["up_strike"], "up_pct": up,
+            "down_strike": top["down"]["down_strike"], "down_pct": dn, "challengers": of["challengers"]}
+
+
+def lean_of(pcts: dict, leader: float, metric: str, cfg: "SRConfig", side: str, prev_lean: str = "STRONG") -> dict:
     """WTT / WTB / STRONG (docs/SR_SPEC.md section 2).
 
     A challenger >= threshold ABOVE the level -> WTT, BELOW -> WTB. Both: the larger % wins; within
     tie_margin points a level that already was WTT / WTB stays so (never STRONG). None -> STRONG.
-    metric "oi+vol" (level picked by both): use whichever metric has the higher challenger %."""
+    Only the metric the level was picked by is looked at; "oi+vol" looks at both (join_both)."""
     if metric != "oi+vol":
         return _lean_one(pcts, leader, metric, cfg, prev_lean)
-    a = _lean_one(pcts, leader, "oi", cfg, prev_lean)
-    b = _lean_one(pcts, leader, "volume", cfg, prev_lean)
-    top = lambda r: max(r["up_pct"], r["down_pct"])
-    return a if top(a) >= top(b) else b
+    return join_both(*(_lean_one(pcts, leader, m, cfg, prev_lean) for m in ("oi", "volume")), side, cfg, prev_lean)
 
 
 def confusion_tier(minutes: float) -> str | None:
@@ -178,12 +198,14 @@ class SideState:
 
 
 class SREngine:
-    def __init__(self, symbol: str, expiry: str, basis: str, env: str, cfg: SRConfig | None = None):
+    def __init__(self, symbol: str, expiry: str, basis: str, env: str, cfg: SRConfig | None = None,
+                 rises: tuple[int, ...] = RISES):
         self.symbol, self.expiry, self.basis, self.env = symbol, expiry, basis, env
         self.cfg = cfg or SRConfig()
         self.sides = {s: SideState(s) for s in SIDES}
         lean = lambda pcts, level, metric, prev: _lean_one(pcts, level, metric, self.cfg, prev)
-        self.event_sides = {s: EventSide(s, self.cfg.threshold, self.cfg.min_hold_s * 1000, lean) for s in SIDES}
+        join = lambda a, b, side, prev: join_both(a, b, side, self.cfg, prev)
+        self.event_sides = {s: EventSide(s, self.cfg.threshold, self.cfg.min_hold_s * 1000, lean, join, rises) for s in SIDES}
         self._rows: deque = deque(maxlen=500)      # rows for changes(); bounded, as not every engine is asked for them
         self.trade_date = ""
         self.confusion_since: int | None = None
@@ -209,6 +231,12 @@ class SREngine:
                 "score": info["score"], "lean": s.lean, "up_strike": li.get("up_strike"), "up_pct": li.get("up_pct"),
                 "down_strike": li.get("down_strike"), "down_pct": li.get("down_pct"), "level": s.level,
                 "price": self.price, "reason": reason, "flags": flags}
+
+    @staticmethod
+    def _still(s: SideState, vals: dict, win: list[float], price: float) -> str:
+        """What a level that waits to be replaced is still the highest of: the other column must not decide its weakness."""
+        tops = [m for i, m in enumerate(("oi", "volume")) if argmax_nearest(win, lambda k: vals[k][i], price) == s.leader]
+        return "oi+vol" if len(tops) == 2 else tops[0] if tops else s.metric
 
     def _lean_metric(self, s: SideState) -> str:
         m = self.cfg.lean_metric
@@ -252,14 +280,13 @@ class SREngine:
             if not vals:
                 continue
             ks = sorted(vals)
-            atm = ks[nearest_index(ks, price)]
-            win = window(ks, atm, s.side, self.cfg.depth)
+            win = window(ks, price, s.side, self.cfg.depth)
             pcts = pct_table(vals, win)
             cand = pick_candidate(vals, win, price)
             if cand is None:
                 continue
             s.leader, s.metric = cand
-            li = lean_of(pcts, s.leader, self._lean_metric(s), self.cfg)
+            li = lean_of(pcts, s.leader, self._lean_metric(s), self.cfg, s.side)
             s.lean, s.lean_info, s.challengers = li["lean"], li, dict(li["challengers"])
             s.level = 0
             s.state = self._role(s, {"WTT": "wtt", "WTB": "wtb", "STRONG": "strong"}[s.lean])
@@ -295,6 +322,7 @@ class SREngine:
         """calls / puts: {strike: (oi, volume)}. Returns sr_events rows produced by this step."""
         if ts - self.last_eval < 1000 and self.last_eval:
             return []
+        new_day = bool(self.last_eval) and trade_date != self.trade_date       # volume starts again: no waiting for a new level
         self.last_eval = ts
         if trade_date != self.trade_date and self.trade_date:
             for s in self.sides.values():   # level counters reset each trading day (D5)
@@ -309,7 +337,7 @@ class SREngine:
             ks = sorted(vals)
             atm = ks[nearest_index(ks, price)]
             self.atm = atm
-            win = window(ks, atm, s.side, self.cfg.depth)
+            win = window(ks, price, s.side, self.cfg.depth)
             pcts = pct_table(vals, win)
             cand = pick_candidate(vals, win, price)
             if cand is None:
@@ -317,12 +345,12 @@ class SREngine:
             first = s.leader is None
             if first:   # no baseline (e.g. anchors missing): first live evaluation is the baseline
                 s.leader, s.metric = cand
-                li = lean_of(pcts, s.leader, self._lean_metric(s), self.cfg)
+                li = lean_of(pcts, s.leader, self._lean_metric(s), self.cfg, s.side)
                 s.lean, s.lean_info, s.challengers = li["lean"], li, dict(li["challengers"])
                 s.state = self._role(s, {"WTT": "wtt", "WTB": "wtb", "STRONG": "strong"}[s.lean])
                 events.append(self._row(s, ts, "BASELINE", vals, pcts, "first live update", FLAG_FIRST_LIVE))
                 self._snapshot(s, vals, pcts, ts)
-                self._follow(s, ts, pcts)
+                self._follow(s, ts, pcts, new_day)
                 continue
 
             # ---- shift detection with guard
@@ -330,6 +358,8 @@ class SREngine:
             if s.leader not in win:
                 shift = (cand[0], cand[1], "window_exit", FLAG_WINDOW_EXIT)
                 s.pending = None
+            elif cand[0] != s.leader and new_day:
+                shift = (*cand, "", 0)
             elif cand[0] != s.leader:
                 m = cand[1]
                 idx = metric_index(m)
@@ -347,6 +377,7 @@ class SREngine:
                             shift = (cand[0], m, "", 0)
                 else:
                     s.pending = None
+                s.metric = self._still(s, vals, win, price)
             else:
                 s.pending = None
                 s.metric = cand[1]
@@ -366,7 +397,7 @@ class SREngine:
                                         reason or ("shift up (bottom to top)" if up else "shift down (top to bottom)"), flags))
 
             # ---- lean (not during the settle window)
-            li = lean_of(pcts, s.leader, self._lean_metric(s), self.cfg, prev_lean=s.lean)
+            li = lean_of(pcts, s.leader, self._lean_metric(s), self.cfg, s.side, prev_lean=s.lean)
             settling = ts < s.settle_until
             # challengers enter / exit (logged even while settling: they show the decay of the old leader)
             for k, p in li["challengers"].items():
@@ -386,7 +417,7 @@ class SREngine:
                     s.state = new_state
                     events.append(self._row(s, ts, "LEAN_CHANGE", vals, pcts, f"lean {li['lean']}"))
             self._snapshot(s, vals, pcts, ts, li)
-            self._follow(s, ts, pcts)
+            self._follow(s, ts, pcts, new_day)
 
         events += self._confusion(ts, shifted_any)
         return events
@@ -465,10 +496,10 @@ class SREngine:
                       "pending": s.pending[0] if s.pending else None,
                       "distance": (k - self.price) if self.price is not None and k is not None else None}
 
-    def _follow(self, s: SideState, ts: int, pcts: dict) -> None:
+    def _follow(self, s: SideState, ts: int, pcts: dict, new_day: bool) -> None:
         """Events of this step, and the same state for the cards (snapshot["events"])."""
         side, metric = self.event_sides[s.side], self._lean_metric(s)
-        self._rows += side.step(ts, s.leader, metric, pcts)
+        self._rows += side.step(ts, s.leader, metric, pcts, new_day)
         s.snapshot["events"] = side.now(s.leader, metric, pcts)
 
     def changes(self) -> list[dict]:
