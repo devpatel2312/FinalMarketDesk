@@ -64,7 +64,7 @@ function Prices() {
   );
 }
 
-/** Nubra login: after a failed one the app tries again by itself after 1 to 10 minutes; the button does it now. */
+/** Nubra login: the app logs in by itself when it starts, and again 1 to 10 minutes after a failed try; the button does it now. */
 function LoginCard({ st, refresh }: { st: any; refresh: () => Promise<unknown> }) {
   const [asking, setAsking] = useState(false);
   const [err, setErr] = useState<string | null>(null);
@@ -75,7 +75,7 @@ function LoginCard({ st, refresh }: { st: any; refresh: () => Promise<unknown> }
     try { await api("/api/nubra/relogin", { method: "POST" }); await refresh(); }
     catch (e) { setErr(e instanceof Error ? e.message : "Could not start the login."); } finally { setAsking(false); }
   };
-  const text = !st ? "\u2014" : busy ? (st.login?.logged_in ? "Loading contracts\u2026" : "Logging in\u2026") : failed ? (st.login?.logged_in ? "Contracts not loaded" : "Login failed") : st.login?.logged_in ? "Logged in" : "Not logged in";
+  const text = !st ? "\u2014" : busy ? (st.login?.logged_in && !st.ready && !asking ? "Loading contracts\u2026" : "Logging in\u2026") : failed ? (st.login?.logged_in && !st.ready ? "Contracts not loaded" : "Login failed") : st.login?.logged_in ? "Logged in" : "Not logged in";
   return (
     <div className="panel rise flex items-center gap-3 p-4" style={{ animationDelay: "80ms" }} data-testid="login-card">
       <Dot ok={!st || busy ? null : !failed && !!st.login?.logged_in} />
@@ -85,7 +85,7 @@ function LoginCard({ st, refresh }: { st: any; refresh: () => Promise<unknown> }
         {failed && !busy && <div className="line-clamp-2 break-words text-[12px] text-muted" title={st.login?.last_error ?? ""}>{st.login?.last_error ? `${st.login.last_error}. ` : ""}{left !== null && `Trying again in ${left < 60 ? `${left} s` : duration(left)}.`}</div>}
         {err && <div role="alert" className="text-[12px] text-down">{err}</div>}
       </div>
-      {(failed || asking) && <button type="button" className="btn shrink-0" disabled={busy} onClick={() => void again()}><RotateCw className={`h-4 w-4 ${busy ? "animate-spin" : ""}`} aria-hidden /> Re-login</button>}
+      {st && <button type="button" className={`${failed ? "btn" : "btn-ghost"} shrink-0`} disabled={busy} title="Log in to Nubra now" onClick={() => void again()}><RotateCw className={`h-4 w-4 ${busy ? "animate-spin" : ""}`} aria-hidden /> {st.login?.logged_in || failed ? "Re-login" : "Log in"}</button>}
     </div>
   );
 }
@@ -95,8 +95,9 @@ const NOTE: Record<string, string> = { "/chain": "Opens with NIFTY", "/orderflow
 export default function DesktopPage() {
   const market = useMarket();
   const [ready, setReady] = useState(true);
-  const status = useStatus(ready ? 10_000 : 2_000);                      // follow a login closely
-  useEffect(() => setReady(status.data?.ready ?? true), [status.data?.ready]);
+  const status = useStatus(ready ? 10_000 : 1_000);                      // follow a login closely
+  const settled = status.data ? status.data.ready && status.data.boot?.state !== "running" : true;
+  useEffect(() => setReady(settled), [settled]);
   const cfg = useConfig();
   const [picking, setPicking] = useState(false);
   const st = status.data;

@@ -12,8 +12,10 @@ import { type AlgoDay, type AlgoRun, type AlgoSummary, useAlgoRun } from "../lib
 import { hms } from "../replay/replay";
 
 interface Algo { id: string; name: string; about: string }
-const REASON = { JUMPED: "the price jumped over the line and was already too far away", "BLOOD BATH": "no buy, one side is Blood Bath", "BULL RUN": "no sell, one side is Bull Run", EVENTS: "the events were not in the right list", "NEAR RESISTANCE": "no buy, the resistance strike is near", "FAR FROM RESISTANCE": "no sell, the resistance strike is not near", "NEAR SUPPORT": "no sell, the support strike is near",
-  "NEARER RESISTANCE": "no buy, the price was not nearer to the support strike", "NEARER SUPPORT": "no sell, the price was not nearer to the resistance strike",
+const REASON = { "RESISTANCE WTT RISING": "no sell, resistance is trying to move to the top (WTT % is increasing)", "SUPPORT WTB RISING": "no buy, support is trying to move to the bottom (WTB % is increasing)",
+  "RESISTANCE WTB RISING": "no buy, resistance is trying to move to the bottom (WTB % is increasing)", "SUPPORT WTT RISING": "no sell, support is trying to move to the top (WTT % is increasing)",
+  "ABOVE RESISTANCE": "no buy, the price was not below the resistance strike", "BELOW SUPPORT": "no sell, the price was not above the support strike",
+  "SMALL TARGET": "the target was nearer than your smallest size", JUMPED: "the price jumped over the line and was already too far away", "BLOOD BATH": "no buy, one side has shifted from the top (2× Bearish, Blood Bath or 2× Blood Bath)", "BULL RUN": "no sell, one side has shifted from the bottom (2× Bullish, Bull Run or 2× Bull Run)", EVENTS: "the events were not in the right list",
   "NO TARGET": "there is no next line, or the price had already passed it" } as const;
 const dayName = (d: string) => new Date(`${d}T00:00:00Z`).toLocaleDateString("en-IN", { weekday: "short", day: "2-digit", month: "short", timeZone: "UTC" });
 const num = (v: number) => indian(v, 2);

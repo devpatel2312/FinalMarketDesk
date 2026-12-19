@@ -1,4 +1,4 @@
-/** Support / resistance events (docs/SR_SPEC.md section 3): when a level shifted, or became Strong / WTT / WTB, from the previous close until now (or the replayed moment). Right-side drawer on desktop, bottom sheet on mobile. */
+/** Support / resistance events (docs/SR_SPEC.md section 3): when a level shifted, or became Strong / WTT / WTB, from the market open until now (or the replayed moment). Right-side drawer on desktop, bottom sheet on mobile. */
 import { useMemo } from "react";
 import { type SRCurrent, type SREvent, useSREvents } from "../../lib/sr";
 import { describe, tableRows } from "../../lib/srEvents";
@@ -36,18 +36,18 @@ export function SRDrawer({ open, onClose, side, onSide, symbol, expiry, current,
   const rows = useMemo(() => tableRows(q.data?.events ?? [], side, rise), [q.data, side, rise]);
   const name = side === "S" ? "Support" : "Resistance";
   const now = rows[0];
-  const h = q.data?.history;
+  const h = q.data?.history, started = q.data?.day_start;
   const metric = (side === "S" ? current?.support : current?.resistance)?.label;
   const weak = (e: SREvent) => e.state === "WTT" || e.state === "WTB";
 
   return (
-    <Sheet open={open} onClose={onClose} title={`${name} events ${rp ? rp.info.date : "today"} · ${symbol} ${expiry}`} wide>
+    <Sheet open={open} onClose={onClose} title={`${name} events ${rp ? rp.info.date : started && day(started) !== day(Date.now()) ? day(started) : "today"} · ${symbol} ${expiry}`} wide>
       <div className="space-y-4" data-testid="sr-drawer">
         <div className="flex flex-wrap items-center gap-3">
           <Segmented label="Side" value={side} onChange={onSide} options={[{ value: "R", label: "Resistance" }, { value: "S", label: "Support" }]} />
-          <span className="text-[12px] text-muted">{rp ? `From the previous close to ${hms(rp.t)}` : "From the previous close until now"}</span>
+          <span className="text-[12px] text-muted">{rp ? `From the market open to ${hms(rp.t)}` : "From the market open"}</span>
           <RiseInput />
-          {h?.state === "running" && <span role="status" className="text-[12px] font-semibold text-accent">Loading changes since the previous close…</span>}
+          {h?.state === "running" && <span role="status" className="text-[12px] font-semibold text-accent">Loading changes since the market open…</span>}
           {h?.state === "error" && <span role="alert" className="text-[12px] text-down" title={h.error ?? ""}>Earlier changes could not be loaded; {rp ? "showing those since the session start." : "showing those since this chain was opened."}</span>}
         </div>
 
@@ -73,7 +73,7 @@ export function SRDrawer({ open, onClose, side, onSide, symbol, expiry, current,
               <tbody>
                 {rows.map((e) => (
                   <tr key={`${e.ts}${e.strike}${e.state}${e.challenger}`} className="border-t border-line" data-testid="sr-event-row">
-                    <td className="whitespace-nowrap px-2 py-2">{e.previous_close ? <>{day(e.ts)} {hms(e.ts).slice(0, 5)}<span className="block font-sans text-[11.5px] text-muted">Previous close</span></> : hms(e.ts)}</td>
+                    <td className="whitespace-nowrap px-2 py-2">{hms(e.ts)}</td>
                     <td className="px-2 py-1.5 font-sans"><EventChip e={e} /></td>
                     <td className="px-2 text-right font-bold">{fmt(e.strike)}</td>
                     <td className="whitespace-nowrap px-2 text-right">

@@ -2,7 +2,7 @@
  *  AlgoPlanForm: times, target and stop of one instrument. EventBoard: drag the events between bullish, not used and bearish. */
 import { ArrowDown, ArrowUp, GripVertical, Minus, RotateCcw } from "lucide-react";
 import { useState } from "react";
-import { ALGO_EVENTS, type AlgoEvent, type AlgoPlan, type AlgoRules, DEFAULT_EVENTS, DEFAULT_RULES, moveEvent, planOf, type Use, useOf } from "../lib/algo";
+import { ALGO_EVENTS, type AlgoEvent, type AlgoPlan, type AlgoRules, DEFAULT_EVENTS, DEFAULT_RULES, MIN_TARGETS, moveEvent, planOf, STOPS, unusedCount, type Use, useOf } from "../lib/algo";
 import { describe } from "../lib/srEvents";
 import { usePrefs } from "../lib/store";
 import { EventChip } from "./sr/LevelCard";
@@ -11,7 +11,7 @@ import { Segmented } from "./ui";
 /** Rules (for all instruments) and plan (of this one), with their setters. */
 export function useAlgoSettings(symbol: string, mcx: boolean) {
   const p = usePrefs();
-  const rules: AlgoRules = { ...DEFAULT_RULES, ...p.algoRules }, plan = planOf(p.algoPoints[symbol], mcx, symbol);
+  const rules: AlgoRules = { ...DEFAULT_RULES, ...p.algoRules }, plan = planOf(p.algoPoints[symbol], mcx);
   return { rules, plan, settings: { ...rules, ...plan, rise: p.srRise },
     setRules: (x: Partial<AlgoRules>) => p.set({ algoRules: { ...rules, ...x } }),
     setPlan: (x: Partial<AlgoPlan>) => p.set({ algoPoints: { ...p.algoPoints, [symbol]: { ...plan, ...x } } }) };
@@ -43,19 +43,39 @@ export function AlgoPlanForm({ symbol, api }: { symbol: string; api: Api }) {
         <div className="flex flex-wrap items-end gap-x-5 gap-y-3">{time("from_time", "From")}{time("to_time", "To")}</div>
         <p className="mt-1.5 text-[12px] text-muted">New trades start only between these times. An open trade runs on to its target or stop loss.</p>
       </fieldset>
-      <fieldset><legend className="mb-2 text-[13.5px] font-semibold">Check the strikes of {symbol}</legend>
-        <Points key={`n${symbol}`} label="Near means within" value={plan.near_points} hint="0 = compare the two strikes" onChange={(n) => setPlan({ near_points: n })} />
-        <p className="mt-1.5 text-[12px] text-muted">{plan.near_points ? "Buy: only when the resistance strike is not near the price. Sell: only when the resistance strike is near the price and the support strike is not."
-          : "Buy: only when the price is nearer to the support strike than to the resistance strike. Sell: only when it is nearer to the resistance strike."}</p>
+      <fieldset><legend className="mb-2 text-[13.5px] font-semibold">Strikes for the events</legend>
+        <label className="block text-[13px] text-muted">Look past the price by
+          <span className="mt-1 flex items-center gap-2"><select className="field num w-28" aria-label="Look past the price by" value={rules.across} onChange={(e) => setRules({ across: Number(e.target.value) })}>
+            {[1, 2, 3, 4, 5].map((n) => <option key={n}>{n}</option>)}</select> {rules.across === 1 ? "strike (as in the option chain)" : "strikes"}</span></label>
+        <p className="mt-1.5 text-[12px] text-muted">The events (Strong, WTT, WTB, shifts) come from these strikes. Trades start at the last expiry lines. Support is the highest PE strike from {rules.across} above the price downward. Resistance is the highest CE strike from {rules.across} below the price upward.{rules.across > 1 && " The option chain still uses 1, so its levels can differ."}</p>
+      </fieldset>
+      <fieldset><legend className="sr-only">Option chain strikes</legend>
+        <label className="flex items-start gap-2 text-[13.5px]"><input type="checkbox" className="mt-1" checked={rules.use_chain} onChange={(e) => setRules({ use_chain: e.target.checked })} />
+          <span>Also check the option chain strikes<span className="block text-[12px] text-muted">{rules.use_chain ? "Buy only below the resistance strike. Sell only above the support strike." : "Off: only the last expiry lines are support and resistance"}</span></span></label>
       </fieldset>
       <fieldset><legend className="mb-2 text-[13.5px] font-semibold">Target and stop loss for {symbol}</legend>
         <div className="flex flex-wrap gap-x-6 gap-y-3">
           <Points key={`t${symbol}`} label="Target" value={plan.target_points} hint="0 = the next line" onChange={(n) => setPlan({ target_points: n })} />
-          <Points key={`s${symbol}`} label="Stop loss" value={plan.stop_points} hint="0 = no stop loss" onChange={(n) => setPlan({ stop_points: n })} />
+          {!plan.stop_pct && <Points key={`s${symbol}`} label="Stop loss" value={plan.stop_points} hint="0 = no stop loss" onChange={(n) => setPlan({ stop_points: n })} />}
         </div>
-        {!plan.stop_points && <p className="mt-2 text-[12.5px] font-semibold text-ink">No stop loss: a losing trade stays open until its target or the end of the day.</p>}
+        <div role="radiogroup" aria-label="Stop loss as" className="mt-3 text-[13px] text-muted">Stop loss as
+          <div className="mt-1.5 flex flex-wrap gap-2">{STOPS.map(({ pct, label }) => { const on = plan.stop_pct === pct; return (
+            <label key={pct} className={`flex cursor-pointer items-center gap-2 rounded-lg border px-3 py-1.5 text-[13.5px] ${on ? "border-accent bg-accent/10 font-semibold text-ink" : "border-line"}`}>
+              <input type="radio" name="stop-as" checked={on} onChange={() => setPlan({ stop_pct: pct })} /> <span>{label}</span></label>); })}</div>
+          {plan.stop_pct > 0 && <p className="mt-1 text-[12px]">A target {plan.target_points || 60} points away gives a stop loss of {(plan.target_points || 60) * plan.stop_pct / 100} points.</p>}
+        </div>
+        <div role="radiogroup" aria-label="Smallest target to trade" className="mt-3 text-[13px] text-muted">Trade only these target sizes (points)
+          <div className="mt-1.5 flex flex-wrap gap-2">{MIN_TARGETS.map((n) => { const on = plan.min_target === n; return (
+            <label key={n} className={`flex cursor-pointer items-center gap-2 rounded-lg border px-3 py-1.5 text-[13.5px] ${on ? "border-accent bg-accent/10 font-semibold text-ink" : "border-line"}`}>
+              <input type="radio" name="min-target" checked={on} onChange={() => setPlan({ min_target: n })} /> <span>{n ? `${n} or more` : "Any"}</span></label>); })}</div>
+          <p className="mt-1 text-[12px]">{plan.min_target ? `No trade when the target is nearer than ${plan.min_target} points.` : "Every target is traded."}</p>
+        </div>
+        {!plan.stop_points && !plan.stop_pct && <p className="mt-2 text-[12.5px] font-semibold text-ink">No stop loss: a losing trade stays open until its target or the end of the day.</p>}
         <label className="mt-3 flex items-start gap-2 text-[13.5px]"><input type="checkbox" className="mt-1" checked={rules.exit_on_event} onChange={(e) => setRules({ exit_on_event: e.target.checked })} />
           <span>Also close when the event turns<span className="block text-[12px] text-muted">A buy closes when the support event is in the bearish list, a sell when the resistance event is in the bullish list</span></span></label>
+        {rules.exit_on_event && <div className="mt-2 pl-6">
+          <Points label="Wait for the entry price" unit="minutes" max={600} value={rules.turn_wait} hint="0 = close at once when the event turns" onChange={(n) => setRules({ turn_wait: n })} />
+          {rules.turn_wait > 0 && <p className="mt-1.5 text-[12px] text-muted">A losing trade waits up to {rules.turn_wait} min. It closes as soon as the price is back at its buy or sell price, or when the time is over. Target and stop loss still work. If the event turns back, the trade goes on.</p>}</div>}
       </fieldset>
     </div>
   );
@@ -102,10 +122,17 @@ export function EventBoard({ api }: { api: Api }) {
         {changed && <button type="button" className="ml-auto inline-flex items-center gap-1 text-[13px] text-accent hover:underline" onClick={() => setRules(DEFAULT_EVENTS)}><RotateCcw className="h-3.5 w-3.5" aria-hidden /> Reset events</button>}
       </div>
       <p className="max-w-[90ch] text-[13px] text-muted">{rules.check === "both" ? "Buy when the support and the resistance event are both in the bullish list. Sell when both are in the bearish list."
-        : `Buy when the support event is in the bullish list. Sell when the resistance event is in the bearish list. ${rules.check === "side" ? "The other side is not checked." : "But never buy while either side is Blood Bath or 2× Blood Bath, and never sell while either side is Bull Run or 2× Bull Run."}`} Drag an event to another list, or use its small buttons.</p>
+        : `Buy when the support event is in the bullish list. Sell when the resistance event is in the bearish list. ${rules.check === "side" ? "The other side is not checked." : "But never buy while either side is 2× Bearish, Blood Bath or 2× Blood Bath (shifted from the top), and never sell while either side is 2× Bullish, Bull Run or 2× Bull Run (shifted from the bottom)."}`} Drag an event to another list, or use its small buttons.</p>
       <div className="flex flex-wrap items-center gap-x-5 gap-y-2">
         <label className="flex items-center gap-2 text-[13.5px]"><input type="checkbox" checked={rules.use_new} onChange={(e) => setRules({ use_new: e.target.checked })} /> Use a &ldquo;Not used&rdquo; event when it is new</label>
         {rules.use_new && <Points label="Created in the last" unit="minutes" min={1} max={600} value={rules.new_minutes} hint="It counts by its own signal, then stops counting" onChange={(n) => setRules({ new_minutes: n })} />}
+        <label className="flex items-center gap-2 text-[13.5px]"><input type="checkbox" checked={rules.use_old} onChange={(e) => setRules({ use_old: e.target.checked })} /> Use a &ldquo;Not used&rdquo; event when it is older</label>
+        {rules.use_old && <Points label="Older than" unit="minutes" min={1} max={600} value={rules.old_minutes} hint="It counts by its own signal from then on" onChange={(n) => setRules({ old_minutes: n })} />}
+      </div>
+      <div className="flex flex-wrap items-start gap-x-5 gap-y-2">
+        <label className="flex items-start gap-2 text-[13.5px]"><input type="checkbox" className="mt-1" checked={rules.use_trend} onChange={(e) => setRules({ use_trend: e.target.checked })} />
+          <span>No trade while support or resistance is moving the other way<span className="block text-[12px] text-muted">No buy while either one is trying to move to the bottom (WTB % increasing). No sell while either one is trying to move to the top (WTT % increasing). A stable or decreasing % is traded.</span></span></label>
+        {rules.use_trend && <Points label="Compare with" unit="minutes ago" min={1} max={600} value={rules.trend_minutes} hint="Early in the day: with the market open" onChange={(n) => setRules({ trend_minutes: Math.round(n) })} />}
       </div>
       <div className="grid gap-3 lg:grid-cols-3">
         {COLUMNS.map((c) => {
@@ -116,7 +143,7 @@ export function EventBoard({ api }: { api: Api }) {
               onDrop={(x) => { x.preventDefault(); const id = x.dataTransfer.getData("text/plain") || drag; if (id) put(id, c.use); setDrag(null); setOver(null); }}
               className={`min-h-[120px] rounded-xl border-2 border-dashed p-2.5 transition-colors ${over === c.use ? "border-accent bg-accent/10" : "border-line bg-raised"}`}>
               <div className={`flex items-baseline gap-2 text-[14px] font-bold ${c.tone}`}>{c.title} <span className="num text-[12px]">{here.length}</span></div>
-              <div className="mb-2 text-[12px] text-muted">{c.use === "unused" && rules.use_new ? `Count only in the first ${rules.new_minutes} min` : c.hint}</div>
+              <div className="mb-2 text-[12px] text-muted">{(c.use === "unused" && unusedCount(rules)) || c.hint}</div>
               {(["S", "R"] as const).map((side) => {
                 const l = here.filter((e) => e.side === side);
                 return l.length > 0 && <div key={side} className="mb-2"><div className="mb-1 text-[12px] font-semibold text-muted">{side === "S" ? "Support" : "Resistance"}</div>

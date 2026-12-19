@@ -46,8 +46,22 @@ def test_the_button_tries_again_at_once():
         core.relogin()                                                   # clicked twice: one login
         await asyncio.wait_for(boot, 5)
         assert len(calls) == 2 and core.nubra_ready and "login" not in core.errors
-        assert core.status()["boot"] == core.relogin() == {"state": "ready", "retry_at": None}     # nothing to do any more
-        assert len(calls) == 2
+        assert core.status()["boot"] == {"state": "ready", "retry_at": None}
+    asyncio.run(go())
+
+
+def test_the_button_also_works_while_logged_in():
+    core, calls = make(fail_first=0)
+    loads = []
+    core.master.load = lambda: loads.append(1)
+
+    async def go():
+        await core._boot()
+        assert core.relogin()["state"] == "running" and core.nubra_ready           # pages go on meanwhile
+        core.relogin()                                                             # clicked twice: one login
+        await until(lambda: core.boot["state"] == "ready")
+        assert len(calls) == 2 and len(loads) == 1                                 # the contract list is there already
+        await core.stop()
     asyncio.run(go())
 
 

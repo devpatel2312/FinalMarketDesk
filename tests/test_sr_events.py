@@ -13,7 +13,7 @@ class Feed:
 
     def __init__(self, side="S", rise=5, hold=0):
         self.ev = EventSide(side, 75.0, hold, lambda *a: _lean_one(*a[:3], CFG, a[3]),
-                            lambda a, b, side, prev: join_both(a, b, side, CFG, prev))
+                            lambda a, b, side: join_both(a, b, side, CFG))
         self.rise, self.t = rise, 0
 
     def __call__(self, level, pcts, after=MIN, metric="oi"):
@@ -174,3 +174,21 @@ def test_a_level_of_one_column_ignores_the_other_column():
     assert [r[0] for r in f(100, {100: (100, 60), 90: (50, 90)}, metric="oi")] == ["STRONG"]
     f = Feed("S")
     assert [r[0] for r in f(100, {100: (60, 100), 90: (95, 50)}, metric="volume")] == ["STRONG"]
+
+
+def test_oi_is_never_compared_with_volume():
+    """Strikes on both sides in both columns. OI alone says WTT (90 above, 80 below), volume alone WTB (78 above, 99 below): 99 % of
+    volume is not "more" than 90 % of OI. For a support one column is enough for WTT, for a resistance for WTB."""
+    both = {110: (90, 78), 90: (80, 99)}
+    assert states("S", {}, both) == [["STRONG"], ["WTT"]] and states("R", {}, both) == [["STRONG"], ["WTB"]]
+    assert states("S", {}, {110: (80, 78), 90: (90, 99)}) == [["STRONG"], ["WTB"]]                      # both columns say WTB
+    assert states("R", {}, {110: (90, 99), 90: (80, 78)}) == [["STRONG"], ["WTT"]]
+
+
+def test_the_strike_shown_is_kept_while_it_leads_its_own_column():
+    f = Feed("S")
+    step = lambda **x: [(r[0], r[3]) for r in f(100, {100: (100, 100), 110: (50, 50), 120: (50, 50), **{int(k[1:]): v for k, v in x.items()}}, **BOTH)]
+    step()
+    assert step(_110=(80, 50)) == [("WTT", 110)]
+    assert step(_110=(80, 50), _120=(50, 95)) == []                  # 95 % of volume does not beat 80 % of OI
+    assert step(_110=(80, 50), _120=(85, 95)) == [("WTT", 120)]      # 85 % of OI does

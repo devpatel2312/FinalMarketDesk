@@ -74,17 +74,18 @@ export interface SREvent {
   challenger: number | null; pct: number | null; metric: "oi" | "volume" | "either";
   /** the "previous strike must rise" values this row belongs to; null = all */
   rises: number[] | null;
-  previous_close?: boolean;
 }
 /** moving: the level is at a new strike but not long enough to be listed. */
 export type SRNow = Pick<SREvent, "state" | "origin" | "prev" | "challenger" | "pct" | "metric" | "rises"> & { moving: boolean };
 export interface SREvents {
   events: SREvent[];
-  /** loading of the part that starts at the previous close */
+  /** loading of the part before the chain was opened */
+  /** the open of the session the rows are of */
+  day_start?: number | null;
   history?: { state: "running" | "done" | "error"; error: string | null } | null;
 }
 
-/** The day's changes for the drawer (from the previous close until now, or until the replayed moment). */
+/** The day's changes for the drawer (from the market open until now, or until the replayed moment). */
 export function useSREvents(symbol: string, expiry: string, open: boolean) {
   const rp = useReplay();
   return useQuery({

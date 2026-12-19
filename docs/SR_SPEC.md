@@ -29,7 +29,7 @@ section. Where it differs from the earlier draft (`docs/sr-engine-spec.md`), thi
     challenger below, and for STRONG or a plain shift the closest any strike gets (how far from the
     75% line). The raw OI/volume numbers appear only in the hover tooltip.*
 - **Noise guard.** A new level replaces the current one only if it beats it by **2%** on the new
-  level's metric **and** stays the winner for **10 seconds**. The first values of a session replace the previous session's level at once. Both values are config; 0 disables
+  level's metric **and** stays the winner for **10 seconds**. A session begins with its own first values; nothing is taken over from the day before. Both values are config; 0 disables
   either check.
 
 ### Window example (strikes 24,500-26,500 in steps of 50, price 25,510, so ATM is 25,500)
@@ -105,6 +105,8 @@ then tracked to now. Nothing is stored: every change is kept in memory for the d
 - **Only the level's own column counts:** an "OI" level looks at OI, a "VOL" level at volume.
 - **"OI+VOL" levels** look at both. Support is **WTB** only when OI **and** volume each have a strike below at 75%; for **WTT** one
   of them is enough. Resistance is **WTT** only when both are weak above; for **WTB** one is enough.
+- **OI is never compared with volume.** With strikes on both sides each column first decides for itself. Support is then **WTT** when
+  OI or volume says WTT, and **WTB** only when both say WTB; resistance the other way round.
 
 ### Shift
 
@@ -181,7 +183,7 @@ The fill and text are the same in both themes. All pairs pass WCAG AA; see the t
 
 ## 3. History drawer (Task 3)
 
-Clicking a level shows how its state changed over time, from the previous close until now.
+Clicking a level shows how its state changed over time, from the market open until now.
 
 ### Opening it
 
@@ -218,14 +220,14 @@ Rules (`app/sr_events.py`):
 
 The cards, the RES / SUP / WTT / WTB tags in the chain (`withTags()` in `web/src/lib/levels.ts`) and the order-flow chart's lines (`srLines()`) show the same event and signal (`snapshot["events"]`, `EventSide.now()`), with the current %. A level that moved less than 30 s ago is shown as a shift with "settling…" before it is listed. The states of section 2 remain for the alerts and the overall bias.
 
-It shows the time from the previous close until now. Loading shows skeletons, an empty day shows an empty state, and an error shows a message with a **Retry** button.
+It shows the time from the market open until now. Loading shows skeletons, an empty day shows an empty state, and an error shows a message with a **Retry** button.
 
 Selection logic (section 1) and state colours (section 2) are unchanged. Every chip uses `StateChip` and the colour tokens in `web/src/lib/states.ts`.
 
 ### Live data (nothing is stored)
 
 - Changes are kept in memory for the current day (reset at midnight and on restart): `SREngine.changes()`.
-- `GET /api/sr/events?symbol&expiry` returns `{events: [{ts, side, strike, state, origin, prev, challenger, pct, metric, rises, previous_close?}], history: {state, error}}` from the previous close until now. The part before the chain was opened comes from Nubra 1-minute history (`app/sr_history.py`), loaded when the drawer is first opened; `/api/replay/events` for a past day, also from its previous close.
+- `GET /api/sr/events?symbol&expiry` returns `{events: [{ts, side, strike, state, origin, prev, challenger, pct, metric, rises}], history: {state, error}}` from the market open until now. The part before the chain was opened comes from Nubra 1-minute history (`app/sr_history.py`), loaded when the drawer is first opened; `/api/replay/events` for a past day.
 - WebSocket channel `sr` pushes the current levels to the cards. While the drawer is open, the events refresh every 5 s.
 
 ### Implementation

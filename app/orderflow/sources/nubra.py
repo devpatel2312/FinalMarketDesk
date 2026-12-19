@@ -129,18 +129,19 @@ class NubraSource(MarketDataSource):
         log.info("Nubra source ready: %d option underlyings", len(self.store.underlyings()))
 
     def _master_df(self):
-        """The SDK's instrument master. It is empty when the login-time download failed or Nubra has not published
-        today's list (weekends / holidays): download again, then fall back to the latest list of the last 7 days
+        """Nubra's contract list of today (app/refdata.py: from memory, disk or Nubra). It is empty when Nubra has not published
+        it (weekends / holidays): download again, then fall back to the latest list of the last 7 days
         (same rule as the main app, app/core.py)."""
         import pandas as pd
         import requests
+        from app import refdata
         ok = lambda df: df is not None and not df.empty and "derivative_type" in df.columns \
             and (df["derivative_type"] == "OPT").any()
-        df = self.sdk.DF_REF_DATA
-        if ok(df):
-            return df
         try:
-            log.info("Nubra instrument master empty in the SDK - downloading today's list again")
+            df = refdata.today(self.sdk)
+            if ok(df):
+                return df
+            log.info("Nubra's contract list is empty - downloading today's list again")
             self.sdk._get_instruments()
             df = self.sdk.DF_REF_DATA
             if ok(df):

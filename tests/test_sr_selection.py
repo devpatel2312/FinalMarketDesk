@@ -157,3 +157,12 @@ def test_a_new_session_does_not_keep_yesterdays_weak_strike():
     now = e.current(0)["resistance"]["events"][0]
     assert (e.sides["R"].leader, e.sides["R"].metric, now["state"], now["challenger"]) == (25700, "volume", "WTT", 26000)
     assert [(r["state"], r["challenger"]) for r in e.changes() if r["side"] == "R"] == [("WTT", 26000)]
+
+
+def test_the_algo_can_look_further_past_the_price():
+    for n in (1, 2, 3):
+        assert window(STRIKES, PRICE, "S", across=n)[-1] == 25500 + 50 * n and window(STRIKES, PRICE, "R", across=n)[0] == 25550 - 50 * n
+    assert window(STRIKES, STRIKES[0], "R", across=5)[0] == STRIKES[0] and window(STRIKES, STRIKES[-1], "S", across=5)[-1] == STRIKES[-1]
+    puts = flat({25600: (9000, 9000), 25400: (5000, 5000)})           # the highest PE strike is two above the price
+    assert pick_candidate(puts, window(STRIKES, PRICE, "S"), PRICE)[0] == 25400
+    assert pick_candidate(puts, window(STRIKES, PRICE, "S", across=2), PRICE)[0] == 25600

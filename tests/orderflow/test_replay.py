@@ -66,7 +66,9 @@ def test_load_step_and_reopen_from_disk(svc):
         d = [p["v"] for p in raw["delta"] if p["ts"] // 1_000_000 <= mid][-1]
         assert ce["delta"] == pytest.approx(d, abs=0.03) and 5 < ce["iv"] < 40 and ce["gamma"] > 0 > ce["theta"]
         assert ch["spot"] == pytest.approx(float(ds.idx_p[sec])) and r.levels(ds, mid) is not None
-        # events start at the previous session's close: closing OI and volume are asked for once, then saved with the day
+        # events start at the open and need no request; the closing prices are asked for once, then saved with the day
+        out, asked = r.events(ds, mid), len(src.asked)
+        assert t0 <= out["events"][0]["ts"] and len(src.asked) == asked
         ds.context, ds.prev_close = [types.SimpleNamespace(ts_ms=0, close=25_900.0)], 25_900.0
         n, real = len(src.asked), src.history_json
         close = int(datetime(2026, 12, 10, 15, 30, tzinfo=IST).timestamp() * 1000)
@@ -78,16 +80,14 @@ def test_load_step_and_reopen_from_disk(svc):
             pts = lambda v: [{"ts": (close - 120_000) * 1_000_000, "v": 1}, {"ts": (close - 60_000) * 1_000_000, "v": v}]
             return {"result": [{"values": [{s: {"cumulative_oi": pts(5_000), "cumulative_volume": pts(9_000), "close": pts(8_000)}} for s in q["values"]]}]}
         src.history_json = closing
-        assert r.events(key, ds, mid)["history"]["state"] == "running"
+        assert r.need_before(key, ds)["state"] == "running"
         await ds.derived["before_task"]
         src.history_json = real
-        out = r.events(key, ds, mid)
-        assert out["history"] == {"state": "done", "error": None} and len(src.asked) == n + 1
+        assert r.need_before(key, ds) == {"state": "done", "error": None} and len(src.asked) == n + 1
+        assert r.events(ds, mid) == out                                     # the day before changes nothing in them
         ch2 = r.chain(ds, mid)                                              # closing price 80.00: the calculated columns
         leg, move = ch2["rows"][0]["ce"], ch2["spot"] - ds.prev_close
         assert leg["prev_close"] == 80 and leg["custom_delta"] == pytest.approx((leg["ltp"] - 80) / move, abs=1e-3)
-        first = out["events"][0]
-        assert first["ts"] == close and first["previous_close"] and first["strike"] == 25_900 and first["state"] == "STRONG"
         assert all(e["ts"] <= mid for e in out["events"]) and [e["ts"] for e in out["events"]] == sorted(e["ts"] for e in out["events"])
         # the clock moves to the next second in which something happened
         c = r.clock(ds, mid)
@@ -97,7 +97,7 @@ def test_load_step_and_reopen_from_disk(svc):
         r.sets.clear()
         await loaded(r, key)
         assert len(src.asked) == n and r.chain(r.get(key), mid)["rows"][0]["ce"]["custom_delta"] == leg["custom_delta"]
-        assert r.events(key, r.get(key), mid) == out                        # the previous close was saved too
+        assert r.events(r.get(key), mid) == out
     asyncio.run(go())
 
 

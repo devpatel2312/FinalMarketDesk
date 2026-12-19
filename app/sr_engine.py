@@ -25,6 +25,7 @@ FLAG_FIRST_LIVE = 4
 @dataclass
 class SRConfig:
     depth: int = 0          # 0 = scan all strikes from ATM-1 up (calls) / ATM+1 down (puts)
+    across: int = 1         # strikes past the price that are scanned too: 1 = ATM-1 / ATM+1 (the algo can look further)
     lean_metric: str = "leader_metric"       # leader_metric | oi | volume | either
     threshold: float = 75.0
     tie_margin: float = 5.0
@@ -55,18 +56,18 @@ def nearest_index(ks: list[float], price: float) -> int:
     return min(range(len(ks)), key=lambda i: (abs(ks[i] - price), ks[i]))
 
 
-def window(strikes, price: float, side: str, depth: int = 0) -> list[float]:
+def window(strikes, price: float, side: str, depth: int = 0, across: int = 1) -> list[float]:
     """Resistance (calls): from the first strike BELOW the price upward. Support (puts): from the first strike ABOVE the price
     downward. depth = 0 (default, docs/SR_SPEC.md) scans ALL strikes in that direction; depth > 0 limits the scan to ATM+depth /
-    ATM-depth."""
+    ATM-depth. across > 1 starts that many strikes past the price instead of one."""
     ks = sorted(strikes)
     if not ks:
         return []
     i = nearest_index(ks, price)
     if side == "R":
-        start = max(0, bisect_left(ks, price) - 1)
+        start = max(0, bisect_left(ks, price) - across)
         return ks[start: (i + depth + 1) if depth > 0 else len(ks)]
-    return ks[(max(0, i - depth) if depth > 0 else 0): bisect_right(ks, price) + 1]
+    return ks[(max(0, i - depth) if depth > 0 else 0): bisect_right(ks, price) + across]
 
 
 def pct_table(vals: dict[float, tuple[float, float]], win: list[float]) -> dict[float, tuple[float, float]]:
@@ -141,20 +142,25 @@ def needs_both(side: str, lean: str) -> bool:
     return lean == ("WTB" if side == "S" else "WTT")
 
 
-def join_both(a: dict, b: dict, side: str, cfg: "SRConfig", prev_lean: str) -> dict:
-    """The lean of an OI+VOL level from its OI lean `a` and its volume lean `b`. Towards the price side one of them is enough;
-    away from it (needs_both) each must have a strike at the threshold. Both directions at once: the larger %, as for one metric."""
+def join_both(a: dict, b: dict, side: str, cfg: "SRConfig") -> dict:
+    """The lean of an OI+VOL level from its OI lean `a` and its volume lean `b`. An OI % is never compared with a volume %: each
+    column decides for itself (_lean_one). Towards the price side one of them is enough; away from it (needs_both) each must have
+    a strike at the threshold, and when there are strikes on both sides, each must lean that way."""
     t = cfg.threshold
-    top = {d: max((a, b), key=lambda r: r[f"{d}_pct"]) for d in ("up", "down")}
-    weak = {d: (all if needs_both(side, lean) else any)(r[f"{d}_pct"] >= t for r in (a, b)) for d, lean in (("up", "WTT"), ("down", "WTB"))}
-    up, dn = top["up"]["up_pct"], top["down"]["down_pct"]
-    if weak["up"] and weak["down"]:
-        lean = prev_lean if abs(up - dn) <= cfg.tie_margin and prev_lean in ("WTT", "WTB") else "WTT" if up >= dn else "WTB"
+    weak = {lean: (all if needs_both(side, lean) else any)(r[f"{d}_pct"] >= t for r in (a, b)) for d, lean in (("up", "WTT"), ("down", "WTB"))}
+    if weak["WTT"] and weak["WTB"]:
+        easy, hard = ("WTT", "WTB") if side == "S" else ("WTB", "WTT")
+        lean = easy if easy in (a["lean"], b["lean"]) else hard
     else:
-        lean = "WTT" if weak["up"] else "WTB" if weak["down"] else "STRONG"
-    of = top["up"] if lean == "WTT" or (lean == "STRONG" and up >= dn) else top["down"]
-    return {"lean": lean, "metric": of["metric"], "up_strike": top["up"]["up_strike"], "up_pct": up,
-            "down_strike": top["down"]["down_strike"], "down_pct": dn, "challengers": of["challengers"]}
+        lean = "WTT" if weak["WTT"] else "WTB" if weak["WTB"] else "STRONG"
+
+    def shown(d: str, way: str) -> dict:            # whose strike is named: the column that leans that way, OI first
+        return next((r for r in (a, b) if r["lean"] == way), None) or next((r for r in (a, b) if r[f"{d}_pct"] >= t), None) \
+            or max((a, b), key=lambda r: r[f"{d}_pct"])
+    up, dn = shown("up", "WTT"), shown("down", "WTB")
+    of = up if lean == "WTT" or (lean == "STRONG" and up["up_pct"] >= dn["down_pct"]) else dn
+    return {"lean": lean, "metric": of["metric"], "up_strike": up["up_strike"], "up_pct": up["up_pct"],
+            "down_strike": dn["down_strike"], "down_pct": dn["down_pct"], "challengers": of["challengers"]}
 
 
 def lean_of(pcts: dict, leader: float, metric: str, cfg: "SRConfig", side: str, prev_lean: str = "STRONG") -> dict:
@@ -165,7 +171,7 @@ def lean_of(pcts: dict, leader: float, metric: str, cfg: "SRConfig", side: str, 
     Only the metric the level was picked by is looked at; "oi+vol" looks at both (join_both)."""
     if metric != "oi+vol":
         return _lean_one(pcts, leader, metric, cfg, prev_lean)
-    return join_both(*(_lean_one(pcts, leader, m, cfg, prev_lean) for m in ("oi", "volume")), side, cfg, prev_lean)
+    return join_both(*(_lean_one(pcts, leader, m, cfg, prev_lean) for m in ("oi", "volume")), side, cfg)
 
 
 def confusion_tier(minutes: float) -> str | None:
@@ -204,7 +210,7 @@ class SREngine:
         self.cfg = cfg or SRConfig()
         self.sides = {s: SideState(s) for s in SIDES}
         lean = lambda pcts, level, metric, prev: _lean_one(pcts, level, metric, self.cfg, prev)
-        join = lambda a, b, side, prev: join_both(a, b, side, self.cfg, prev)
+        join = lambda a, b, side: join_both(a, b, side, self.cfg)
         self.event_sides = {s: EventSide(s, self.cfg.threshold, self.cfg.min_hold_s * 1000, lean, join, rises) for s in SIDES}
         self._rows: deque = deque(maxlen=500)      # rows for changes(); bounded, as not every engine is asked for them
         self.trade_date = ""
@@ -280,7 +286,7 @@ class SREngine:
             if not vals:
                 continue
             ks = sorted(vals)
-            win = window(ks, price, s.side, self.cfg.depth)
+            win = window(ks, price, s.side, self.cfg.depth, self.cfg.across)
             pcts = pct_table(vals, win)
             cand = pick_candidate(vals, win, price)
             if cand is None:
@@ -337,7 +343,7 @@ class SREngine:
             ks = sorted(vals)
             atm = ks[nearest_index(ks, price)]
             self.atm = atm
-            win = window(ks, price, s.side, self.cfg.depth)
+            win = window(ks, price, s.side, self.cfg.depth, self.cfg.across)
             pcts = pct_table(vals, win)
             cand = pick_candidate(vals, win, price)
             if cand is None:

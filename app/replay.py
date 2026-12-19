@@ -374,25 +374,17 @@ class ReplayService:
         ds.derived["day_cum"] = np.cumsum(np.concatenate(cols, axis=1)[:, order], axis=1)
         moved = ds.idx_t[1:][np.diff(ds.idx_p) != 0]
         ds.derived["ticks"] = np.unique(np.concatenate([t, moved, [ds.start, ds.end]]))
-        ds.derived["sr"], ds.derived["sr_events"] = self._levels(ds, ds.before)
+        ds.derived["sr"], ds.derived["sr_events"] = self._levels(ds)
 
-    def _levels(self, ds: DaySet, before: dict | None) -> tuple[list, list]:
+    def _levels(self, ds: DaySet) -> tuple[list, list]:
         """Runs the live S/R engine over the session (same strike window around the price as the live feed).
-        (levels every SR_STEP_S, changes); `before` starts it at the previous session's close."""
+        (levels every SR_STEP_S, changes). It begins with the open: nothing is taken over from the day before."""
         e = SREngine(ds.symbol, ds.expiry.isoformat(), "spot", "REPLAY", self.core.sr.cfg)
         ks = sorted({o.inst.strike for o in ds.opts})
         e.set_step(ks)
         arr = np.array(ks)
         legs = [(o.inst.strike, o.inst.opt is OptType.CE, np.nan_to_num(o.grid["oi"]), np.nan_to_num(o.grid["volume"])) for o in ds.opts]
         snaps, events, today = [], [], ds.day.isoformat()
-        if before:
-            near = self._near(np.array(sorted({k for k, *_ in before["legs"]})), before["price"], ds.n)
-            calls, puts = {}, {}
-            for k, ce, oi, vol, _ in before["legs"]:
-                if near[0] <= k <= near[1]:
-                    (calls if ce else puts)[k] = (oi, vol)
-            e.evaluate(calls, puts, before["price"], before["ts"], "")
-            events += [{**r, "previous_close": True} for r in e.changes()]
         price = _at(ds.idx_t, ds.idx_p, np.arange(ds.start, ds.end + 1000, 1000))
         for s in range(0, price.size, SR_STEP_S):
             p = price[s]
@@ -492,7 +484,8 @@ class ReplayService:
                 "bid": num(o.grid["bid"][s[-1]]), "ask": num(o.grid["ask"][s[-1]])}
 
     async def _load_before(self, key: tuple, ds: DaySet) -> None:
-        """Closing OI, volume and price of the session before (a few 1-minute requests), kept with the saved day."""
+        """Closing OI, volume and price of the session before (a few 1-minute requests), for the price changes in the chain; kept
+        with the saved day."""
         st = ds.derived["before"]
         try:
             if not ds.context:
@@ -502,7 +495,6 @@ class ReplayService:
             shown = [o.inst for o in ds.opts]
             ds.before = await self._closing(rt, ds.exchange, ds.day, ds.n, float(ds.context[-1].close),
                                             [i for i in options if i.expiry == ds.expiry] or shown, shown)
-            ds.derived["sr"], ds.derived["sr_events"] = await asyncio.to_thread(self._levels, ds, ds.before)
             st.update(state="done", error=None)
             if ds.complete:
                 await asyncio.to_thread(self._write, key, ds)
@@ -538,15 +530,9 @@ class ReplayService:
             ds.derived["before_task"] = asyncio.create_task(self._load_before(key, ds), name=f"replay-before-{ds.symbol}")
         return {"state": st["state"], "error": st["error"]}
 
-    async def with_before(self, key: tuple, ds: DaySet) -> None:
-        """Waits for the previous session's close; without it (an error) the day goes on from its open."""
-        if self.need_before(key, ds)["state"] == "running":
-            await asyncio.wait([ds.derived["before_task"]])
-
-    def events(self, key: tuple, ds: DaySet, t: int) -> dict:
-        """Changes of the levels from the previous session's close up to t; that close is loaded on the first call."""
-        return {"history": self.need_before(key, ds),
-                "symbol": ds.symbol, "expiry": ds.expiry.isoformat(), "date": ds.day.isoformat(),
+    def events(self, ds: DaySet, t: int) -> dict:
+        """Changes of the levels from the open up to t."""
+        return {"symbol": ds.symbol, "expiry": ds.expiry.isoformat(), "date": ds.day.isoformat(),
                 "events": [e for e in ds.derived["sr_events"] if e["ts"] <= t]}
 
     def flow_line(self, ds: DaySet, t: int) -> dict:
@@ -677,7 +663,7 @@ def make_router(svc: ReplayService) -> APIRouter:
     async def events(t: int, symbol: str = S, day: str | None = D, expiry: str = E, strikes: str = N):
         key = svc.key(symbol, day, expiry, strikes)
         ds, t = at(key, t)
-        return svc.events(key, ds, t)
+        return svc.events(ds, t)
 
     @r.get("/option")
     async def option(t: int, strike: float, side: str = Query(pattern="^(ce|pe)$"), symbol: str = S, day: str | None = D,

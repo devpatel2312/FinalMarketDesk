@@ -24,7 +24,7 @@ def side(state="STRONG", origin=None, moving=False, rises=None, strike=25000.0, 
 
 
 def levels(s=BULL, r=BULL):
-    """Support strike 24,900 and resistance strike 25,100 unless given: the lines below 25,000 are nearer to the support."""
+    """Support strike 24,900 and resistance strike 25,100 unless given."""
     return {"support": side(**{"strike": 24900.0, **s}), "resistance": side(**{"strike": 25100.0, **r})}
 
 
@@ -70,13 +70,13 @@ def test_own_side_but_never_against_a_run():
     e = lambda state, origin=None: {"state": state, "origin": origin}
     buy = lambda s, r, **kw: go(day([25000, 24989, 25052], levels(s, r)), check="guard", **kw)
     sell = lambda s, r, **kw: go(day([25000, 25051, 24988], levels(s, r)), check="guard", **kw)
-    for other in (e("STRONG", "TOP"), e("WTB", "TOP")):                                                       # Blood Bath, 2x Blood Bath
+    for other in (e("SHIFT", "TOP"), e("STRONG", "TOP"), e("WTB", "TOP"), {**e("SHIFT", "TOP"), "moving": True}):    # 2x Bearish, Blood Bath, 2x Blood Bath
         assert why(buy(e("WTT"), other))[0] == ("BUY", 24990, "BLOOD BATH")
-    for other in (e("SHIFT", "TOP"), e("WTB"), e("WTB", "BOTTOM"), e("STRONG")):                              # bearish, but not a run: own side only
+    for other in (e("WTT", "TOP"), e("WTB"), e("WTB", "BOTTOM"), e("STRONG")):                              # bearish, but not a run: own side only
         assert len(buy(e("WTT"), other)["trades"]) == 1
-    for other in (e("STRONG", "BOTTOM"), e("WTT", "BOTTOM")):                                                 # Bull Run, 2x Bull Run
+    for other in (e("SHIFT", "BOTTOM"), e("STRONG", "BOTTOM"), e("WTT", "BOTTOM")):                           # 2x Bullish, Bull Run, 2x Bull Run
         assert why(sell(other, e("WTB")))[0] == ("SELL", 25050, "BULL RUN")
-    for other in (e("SHIFT", "BOTTOM"), e("WTT"), e("WTT", "TOP")):
+    for other in (e("WTB", "BOTTOM"), e("WTT"), e("WTT", "TOP")):
         assert len(sell(other, e("WTB"))["trades"]) == 1
     # by the signal itself: also when the event was moved to another list, and on the own side
     moved = [k for k in algo.DEFAULTS["bullish"] if k != "S_BOTTOM_STRONG"]
@@ -118,6 +118,30 @@ def test_own_target_and_stop_points():
     assert go(day([25000, 24990, 24500]))["trades"][0]["result"] == "DAY END"                                # 0 = no stop
 
 
+def test_the_stop_can_be_a_part_of_the_target():
+    stop = lambda path, lv=levels(), **kw: (lambda t: (t["target"], t["stop"], t["result"], t["points"]))(go(day(path, lv), **kw)["trades"][0])
+    assert stop([25000, 24990, 24961, 24959], stop_pct=50) == (25050, 24960, "STOP", -31)                     # 60 to the next line: half is 30
+    assert stop([25000, 24990, 24985, 24984], stop_pct=10) == (25050, 24984, "STOP", -6)
+    assert stop([25000, 24990, 24979], stop_pct=50, target_points=20) == (25010, 24980, "STOP", -11)          # own target
+    assert stop([25000, 25050, 25080], levels(BEAR, BEAR), stop_pct=50) == (24990, 25080, "STOP", -30)
+    assert stop([25000, 24990, 24980], stop_pct=50, stop_points=5)[1] == 24960                                # instead of the points
+    with pytest.raises(ValueError):
+        algo.clean({"stop_pct": -1})
+
+
+def test_a_target_that_is_too_near_is_no_trade():
+    buy = lambda path, n, **kw: go(day(path, levels({**BULL, "strike": path[1]}, {**BULL, "strike": 25600.0})), min_target=n, **kw)
+    middle, short, sizes = [25000, 24990, 25052], [24970, 24960, 24991], (0, 30, 40, 50, 60, 90)              # next line 60 and 30 points away
+    assert [len(buy(middle, n)["trades"]) for n in sizes] == [1, 1, 1, 1, 1, 0]
+    assert [len(buy(short, n)["trades"]) for n in sizes] == [1, 1, 0, 0, 0, 0]
+    assert why(buy(short, 40))[0] == ("BUY", 24960, "SMALL TARGET")
+    sell = lambda n: go(day([25000, 25050, 24988], levels(BEAR, BEAR)), min_target=n)
+    assert len(sell(60)["trades"]) == 1 and why(sell(90))[0] == ("SELL", 25050, "SMALL TARGET")
+    assert [len(buy(short, n, target_points=45)["trades"]) for n in sizes] == [1, 1, 1, 0, 0, 0]              # own target
+    with pytest.raises(ValueError):
+        algo.clean({"min_target": -30})
+
+
 def test_the_event_turning_closes_only_when_asked():
     lv = [levels()] * 2 + [levels(BEAR, BULL)]
     path = [25000, 24990, 24985, 25052]
@@ -125,6 +149,41 @@ def test_the_event_turning_closes_only_when_asked():
     assert brief(go(day(path, *lv), exit_on_event=True))[0][5:] == ("EVENT", -5)
     unused = {"exit_on_event": True, "bearish": [k for k in algo.DEFAULTS["bearish"] if k != "S_TOP_STRONG"]}
     assert go(day(path, *lv), **unused)["trades"][0]["result"] == "TARGET"                                   # an unused event closes nothing
+
+
+def test_after_the_event_turned_a_losing_trade_can_wait_for_its_entry_price():
+    turned = [levels()] * 2 + [levels(BEAR, BULL)]                                                            # the support event turns at 2 min
+    out = lambda path, wait, lv=turned, **kw: [(t["result"], (t["exit_time"] - T0) // 1000, t["points"]) for t in go(day(path, *lv), exit_on_event=True, turn_wait=wait, **kw)["trades"]]
+    back = [25000, 24990, 24985, 24980, 24991, 24995]
+    assert out(back, 0) == [("EVENT", 120, -5)]                                                               # at once
+    assert out(back, 5) == [("EVENT", 240, 1)]                                                                # back at the entry
+    assert out(back, 1) == [("EVENT", 180, -10)]                                                              # the minutes are over first
+    assert out([25000, 24990, 24995], 5) == [("EVENT", 120, 5)]                                               # not losing: nothing to wait for
+    assert out(back, 5, stop_points=10)[0][:2] == ("STOP", 180)                                               # the stop loss stays
+    again = [levels()] * 2 + [levels(BEAR, BULL)] + [levels()] * 6
+    assert out([25000, 24990, 24985, 24985, 24991, 25052], 5, again)[0][0] == "TARGET"                        # the event turned back: the trade goes on
+    sell = [levels(BEAR, BEAR)] * 2 + [levels(BEAR, BULL)]
+    assert out([25000, 25050, 25060, 25049], 5, sell) == [("EVENT", 180, 1)]
+    assert "turned" not in go(day(back, *turned), exit_on_event=True)["trades"][0]
+
+
+def test_no_trade_while_the_percentage_of_a_wtt_or_wtb_is_rising():
+    def first(way, sup, res, trend, **kw):
+        lv = levels({"state": sup}, {"state": res})
+        for s, name in ((sup, "support"), (res, "resistance")):
+            lv[name]["events"][0]["trend"] = trend if s in ("WTT", "WTB") else None
+        every = [k for k in algo.EVENTS if k[0] == ("S" if way == "BUY" else "R")]
+        lists = {"bullish": every, "bearish": []} if way == "BUY" else {"bullish": [], "bearish": every}
+        r = go(day([25000, 24989] if way == "BUY" else [25000, 25051], lv), check="side", **lists, **kw)
+        return why(r)[0][2] if r["notes"] else r["trades"][0]["action"]
+    assert first("BUY", "STRONG", "WTB", "rising") == "RESISTANCE WTB RISING" and first("BUY", "WTB", "STRONG", "rising") == "SUPPORT WTB RISING"
+    assert first("SELL", "STRONG", "WTT", "rising") == "RESISTANCE WTT RISING" and first("SELL", "WTT", "STRONG", "rising") == "SUPPORT WTT RISING"
+    for trend in ("flat", "falling", None):                                                                   # stable, falling or not known
+        assert first("BUY", "WTB", "WTB", trend) == "BUY" and first("SELL", "WTT", "WTT", trend) == "SELL"
+    assert first("BUY", "WTT", "WTT", "rising") == "BUY" and first("SELL", "WTB", "WTB", "rising") == "SELL"  # the other direction does not block
+    assert first("BUY", "WTB", "WTB", "rising", use_trend=False) == "BUY"
+    with pytest.raises(ValueError):
+        algo.clean({"trend_minutes": 0})
 
 
 def test_lines_are_used_one_by_one_and_again_after_a_candle_closed_back():
@@ -152,28 +211,24 @@ def test_the_rise_of_the_events_list_is_used():
     assert len(go(day([25000, 24989], lv), rise=7)["trades"]) == 1 and go(day([25000, 24989], lv), rise=5)["trades"] == []
 
 
-def test_a_buy_needs_distance_to_the_resistance_strike():
-    path = [25000, 24989, 25052]
-    at = lambda strike, **kw: go(day(path, levels(BULL, {**BULL, "strike": strike})), near_points=25, **kw)
-    assert len(at(25100.0)["trades"]) == len(at(24900.0)["trades"]) == 1                                      # far above, or left behind
-    assert why(at(25010.0)) == why(at(24970.0)) == [("BUY", 24990, "NEAR RESISTANCE"), ("SELL", 24990, "EVENTS")]
+def test_only_the_expiry_lines_are_support_and_resistance():
+    """Where the option chain's support and resistance strikes are does not matter at first: they are there for the events."""
+    for sup, res in ((24900.0, 25100.0), (25000.0, 25000.0), (24000.0, 24990.0), (25050.0, 25060.0)):
+        at = lambda e: levels({**e, "strike": sup}, {**e, "strike": res})
+        assert brief(go(day([25000, 24989, 25052], at(BULL)))) == [("BUY", 24990, 24989, 25050, 25052, "TARGET", 63)]
+        assert brief(go(day([25000, 25051, 24988], at(BEAR)))) == [("SELL", 25050, 25051, 24990, 24988, "TARGET", 63)]
 
 
-def test_a_sell_needs_the_resistance_strike_near_and_the_support_strike_not():
-    path = [25000, 25051, 24988]
-    at = lambda sup, res: go(day(path, levels({**BEAR, "strike": sup}, {**BEAR, "strike": res})), near_points=25)
-    assert brief(at(24900.0, 25050.0))[0][0] == "SELL"
-    assert why(at(24900.0, 25100.0))[0] == ("SELL", 25050, "FAR FROM RESISTANCE")
-    assert why(at(25050.0, 25050.0))[0] == ("SELL", 25050, "NEAR SUPPORT")
-
-
-def test_without_a_distance_the_two_strikes_are_compared():
-    buy = lambda sup, res: go(day([25000, 24989, 25052], levels({**BULL, "strike": sup}, {**BULL, "strike": res})))
-    assert len(buy(24950.0, 25050.0)["trades"]) == len(buy(25000.0, 24950.0)["trades"]) == 1                  # 39 to 61, 11 to 39
-    assert why(buy(24900.0, 25050.0))[0] == ("BUY", 24990, "NEARER RESISTANCE")                               # 89 to 61
-    assert why(buy(25000.0, 25000.0))[0] == ("BUY", 24990, "NEARER RESISTANCE")                               # the same strike: no trade
-    sell = lambda sup, res: go(day([25000, 25051, 24988], levels({**BEAR, "strike": sup}, {**BEAR, "strike": res})))
-    assert len(sell(24950.0, 25100.0)["trades"]) == 1 and why(sell(25000.0, 25150.0))[0] == ("SELL", 25050, "NEARER SUPPORT")
+def test_the_option_chain_strikes_are_checked_only_when_asked():
+    """A buy only below the resistance strike, a sell only above the support strike. How far away they are does not matter."""
+    def ask(e, path):
+        return lambda sup, res, on=True: go(day(path, levels({**e, "strike": sup}, {**e, "strike": res})), use_chain=on)
+    buy, sell = ask(BULL, [25000, 24989, 25052]), ask(BEAR, [25000, 25051, 24988])
+    first = lambda r: why(r)[0][2] if r["notes"] else r["trades"][0]["action"]
+    assert [first(buy(24800.0, x)) for x in (24800.0, 24989.0, 24990.0, 25100.0, 26000.0)] == ["ABOVE RESISTANCE"] * 2 + ["BUY"] * 3
+    assert [first(sell(x, 26000.0)) for x in (25300.0, 25051.0, 25050.0, 24900.0, 24000.0)] == ["BELOW SUPPORT"] * 2 + ["SELL"] * 3
+    assert first(buy(25300.0, 25400.0)) == "BUY" and first(sell(24000.0, 24500.0)) == "SELL"                  # the other strike is not asked
+    assert first(buy(24800.0, 24800.0, on=False)) == "BUY" and algo.DEFAULTS["use_chain"] is False
 
 
 def test_a_not_used_event_counts_while_it_is_new():
@@ -183,6 +238,20 @@ def test_a_not_used_event_counts_while_it_is_new():
     assert late()["trades"] == [] and len(late(use_new=True)["trades"]) == 1 and late(use_new=True, new_minutes=3)["trades"] == []
     weak = {"bullish": [], "bearish": [], "use_new": True, "target_points": 200}                              # by its own signal
     assert [t["action"] for t in go(day([25000, 25051, 25052], levels(BEAR, BEAR)), **weak)["trades"]] == ["SELL"]
+
+
+def test_a_not_used_event_counts_once_it_is_old_enough():
+    off = {"bullish": [k for k in algo.DEFAULTS["bullish"] if k != "S_BOTTOM_STRONG"], "target_points": 200}
+    before = levels({"state": "WTB"}, BULL)
+    late = lambda **kw: len(go(day([25000] * 8 + [24989, 24995], *[before] * 5, levels()), **off, **kw)["trades"])           # 3 minutes old at the touch
+    assert [late(use_old=True, old_minutes=n) for n in (2, 3, 4, 30)] == [1, 1, 0, 0] and late(old_minutes=2) == 0
+    # both: new or old, but not in between
+    assert [late(use_new=True, new_minutes=a, use_old=True, old_minutes=b) for a, b in ((1, 10), (4, 10), (1, 2))] == [0, 1, 1]
+    # it grows old while a trade is open and can close it
+    lv, path = [levels()] * 2 + [levels(BEAR, BULL)], [25000, 24990] + [24985] * 6
+    old = {"exit_on_event": True, "use_old": True, "old_minutes": 3, "bearish": [k for k in algo.DEFAULTS["bearish"] if k != "S_TOP_STRONG"]}
+    r = go(day(path, *lv), **old)["trades"][0]
+    assert (r["result"], r["exit_time"] - T0) == ("EVENT", 5 * 60_000)
 
 
 def test_when_an_event_was_created():
@@ -198,7 +267,7 @@ def test_when_an_event_was_created():
 def test_settings_are_checked():
     assert algo.clean({"junk": 1, "check": "side", "stop_points": 2.5}) == algo.DEFAULTS | {"check": "side", "stop_points": 2.5}
     for bad in ({"check": "none"}, {"stop_points": -1}, {"target_points": "x"}, {"bullish": ["X"]}, {"bullish": "S_WTT"}, {"bullish": [["S_WTT"]]},
-                {"bullish": ["S_WTT"], "bearish": ["S_WTT"]}, {"from_time": "9:20"}, {"from_time": "15:30", "to_time": "09:20"}, {"rise": 0}, {"near_points": -5}, {"new_minutes": 0}):
+                {"bullish": ["S_WTT"], "bearish": ["S_WTT"]}, {"from_time": "9:20"}, {"from_time": "15:30", "to_time": "09:20"}, {"rise": 0}, {"new_minutes": 0}, {"old_minutes": 0}, {"turn_wait": -1}):
         with pytest.raises(ValueError):
             algo.clean(bad)
 
@@ -210,7 +279,7 @@ def test_runner_reports_every_day_and_survives_a_bad_one():
 
     svc = AlgoTests(Replay(), None)
 
-    async def stream(key, rise, progress):
+    async def stream(key, rise, progress, across, trend):
         if key[1] == "2026-12-10":
             raise RuntimeError("no data")
         d = day([25000] * 6 + [24989, 25052])
@@ -230,3 +299,10 @@ def test_runner_reports_every_day_and_survives_a_bad_one():
     with pytest.raises(HTTPException) as e:
         svc.start("nifty", ["2026-12-11"], algo.ID, {"from_time": "15:00", "to_time": "10:00"})
     assert e.value.status_code == 400 and "before" in e.value.detail
+
+
+def test_the_number_of_strikes_past_the_price_is_checked():
+    assert algo.clean({})["across"] == 1 and algo.clean({"across": 3})["across"] == 3
+    for bad in (0, 11, "2", True):
+        with pytest.raises(ValueError):
+            algo.clean({"across": bad})

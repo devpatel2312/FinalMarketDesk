@@ -354,9 +354,8 @@ class LiveCore:
         return sorted(set(idx.values()) | {"NSE"} | ({"MCX"} if self.s.c("mcx", "commodities", default=[]) else set()))
 
     def _load_master(self):
-        """Nubra's contract list. The SDK downloads refdata/<today> once at login; just after midnight or on
-        a holiday that list can be empty. Then download today's again, and if Nubra has not published it yet,
-        use the most recent earlier list (ref ids do not change between days; expired contracts are filtered
+        """Nubra's contract list, asked for when today's is not saved yet (not at every login, app/refdata.py). Just after
+        midnight or on a holiday it can be empty: Nubra has not published it yet. Then use the most recent earlier list (ref ids do not change between days; expired contracts are filtered
         by expiry everywhere) and mark the master provisional so it keeps checking for today's."""
         from nubra_python_sdk.refdata.instruments import InstrumentData
         idx = self.s.c("india", "index_exchange", default={"NIFTY": "NSE"})
@@ -367,14 +366,12 @@ class LiveCore:
                     for r in self.session.call(InstrumentData(sdk).get_instruments_dataframe, exchange=ex).to_dict("records")]
 
         has_opt = lambda rows: any(str(r.get("derivative_type") or "").upper() == "OPT" for r in rows)
-        rows = from_sdk()
-        if not has_opt(rows):
-            log.info("Nubra contract list in the SDK has no options - downloading today's list again")
-            try:
-                self.session.call(sdk._get_instruments)
-                rows = from_sdk()
-            except Exception as e:
-                log.warning("Nubra refdata download failed: %s", str(e)[:200])
+        try:
+            self.session.call(sdk._get_instruments)
+            rows = from_sdk()
+        except Exception as e:
+            log.warning("Nubra refdata download failed: %s", str(e)[:200])
+            rows = []
         if not has_opt(rows):
             day, older = self._refdata_previous(sdk)
             if older:
@@ -437,6 +434,13 @@ class LiveCore:
             return opened <= now.time() <= closed
         return tradingcal.market_status(now, self.s.session_open, self.s.session_close)["open"]
 
+    def opened_at(self, symbol: str) -> int | None:
+        """When today's session of this symbol began (ms); None before it and on a day without one."""
+        now = datetime.now(IST)
+        mcx = symbol.upper() in set(self.s.c("mcx", "commodities", default=[]))
+        start = datetime.combine(now.date(), dtime.fromisoformat(self.mcx_session[0]) if mcx else self.s.session_open, IST)
+        return int(start.timestamp() * 1000) if now >= start and tradingcal.is_trading_day(now.date()) else None
+
     def live_market_open(self) -> bool:
         return any(self.market_open_for_symbol(sym) for sym in self.loaded_symbols)
 
@@ -467,8 +471,9 @@ class LiveCore:
             try:
                 await self._login()
                 self.errors.pop("login", None)
-                await asyncio.wait_for(asyncio.to_thread(self.master.load), timeout=300)
-                self.nubra_ready = True
+                if not self.nubra_ready:                                   # else: a new login asked for on the Home page
+                    await asyncio.wait_for(asyncio.to_thread(self.master.load), timeout=300)
+                    self.nubra_ready = True
                 self.boot = {"state": "ready", "retry_at": None}
                 log.info("Nubra ready")
                 return
@@ -490,8 +495,12 @@ class LiveCore:
         await asyncio.wait_for(asyncio.shield(self._login_job), timeout=180)
 
     def relogin(self) -> dict:
-        """Home page button: when the login failed, try again now and not after the waiting time."""
-        if self.boot["state"] == "waiting":
+        """Home page button: log in now. After a failed login without the waiting time; when logged in, the saved login is
+        checked and renewed if Nubra no longer takes it."""
+        if self.boot["state"] == "ready":
+            self.boot = {"state": "running", "retry_at": None}
+            self._tasks = [t for t in self._tasks if not t.done()] + [asyncio.create_task(self._boot(), name="nubra-relogin")]
+        elif self.boot["state"] == "waiting":
             self.boot = {"state": "running", "retry_at": None}
             self._retry_now.set()
         return self.boot

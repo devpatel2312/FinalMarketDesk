@@ -1,5 +1,5 @@
 import { expect, it } from "vitest";
-import { ALGO_EVENTS, DEFAULT_EVENTS, DEFAULT_RULES, eventsText, moveEvent, planOf, problem, useOf } from "./algo";
+import { ALGO_EVENTS, DEFAULT_EVENTS, DEFAULT_RULES, eventsText, moveEvent, planOf, problem, unusedCount, useOf } from "./algo";
 
 it("names the events of a trade", () => {
   expect(eventsText({ support: { state: "WTT", origin: null }, resistance: { state: "STRONG", origin: "TOP" } }))
@@ -17,15 +17,26 @@ it("moves an event between the lists, never into two", () => {
   expect(moveEvent(l, "something dropped from elsewhere", "bullish")).toEqual(l);
 });
 it("keeps the plan per instrument, with the market's hours", () => {
-  expect(planOf(undefined, false)).toEqual({ target_points: 0, stop_points: 0, near_points: 0, from_time: "09:20", to_time: "15:15" });
-  expect(planOf({ target_points: 60, stop_points: 30 }, true)).toEqual({ target_points: 60, stop_points: 30, near_points: 0, from_time: "09:05", to_time: "23:15" });
-  expect([planOf(undefined, false, "NIFTY").near_points, planOf({ near_points: 0 }, false, "NIFTY").near_points]).toEqual([25, 0]);
+  expect(planOf(undefined, false)).toEqual({ target_points: 0, stop_points: 0, min_target: 0, stop_pct: 0, from_time: "09:20", to_time: "15:15" });
+  expect(planOf({ target_points: 60, stop_points: 30 }, true)).toEqual({ target_points: 60, stop_points: 30, min_target: 0, stop_pct: 0, from_time: "09:05", to_time: "23:15" });
+});
+it("does not check the option chain strikes at first", () => { expect(DEFAULT_RULES.use_chain).toBe(false); });
+it("keeps the smallest of the target sizes ticked earlier", () => {
+  expect([[60, 90], [30], []].map((target_sizes) => planOf({ target_sizes }, false).min_target)).toEqual([60, 30, 0]);
+  expect(planOf({ target_sizes: [60], min_target: 0 }, false).min_target).toBe(0);
+});
+it("says when a not used event counts", () => {
+  const at = (x: object) => unusedCount({ ...DEFAULT_RULES, ...x });
+  expect([at({}), at({ use_new: true }), at({ use_old: true }), at({ use_new: true, use_old: true, old_minutes: 45 })])
+    .toEqual([null, "Count only in the first 5 min", "Count only after 30 min", "Count only in the first 5 min and after 45 min"]);
 });
 it("says when no trade is possible", () => {
   const plan = planOf(undefined, false), only = (bullish: string[], bearish: string[] = []) => ({ ...DEFAULT_RULES, bullish, bearish });
   expect(problem(DEFAULT_RULES, plan)).toBeNull();
   expect(problem(DEFAULT_RULES, { ...plan, to_time: "09:00" })).toContain("before");
+  expect(problem(DEFAULT_RULES, { ...plan, target_points: 45, min_target: 50 })).toContain("only 50 or more");
+  expect([problem(DEFAULT_RULES, { ...plan, min_target: 90 }), problem(DEFAULT_RULES, { ...plan, target_points: 50, min_target: 50 })]).toEqual([null, null]);
   expect(problem(only(["S_WTT"]), plan)).toContain("one support and one resistance");
   expect([problem(only(["S_WTT", "R_WTT"]), plan), problem({ ...only(["S_WTT"]), check: "side" }, plan), problem({ ...only(["S_WTT"]), check: "guard" }, plan)]).toEqual([null, null, null]);
-  expect(problem({ ...only([]), use_new: true }, plan)).toBeNull();
+  expect([problem({ ...only([]), use_new: true }, plan), problem({ ...only([]), use_old: true }, plan)]).toEqual([null, null]);
 });

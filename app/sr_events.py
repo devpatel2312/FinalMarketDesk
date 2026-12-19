@@ -92,7 +92,7 @@ class EventSide:
             k = (use, t.state if t.state in ("WTT", "WTB") else "STRONG")
             if k not in seen:
                 found = [self.lean(pcts if u else others, level, m, k[1]) for m, u in zip(metrics, use)]
-                seen[k] = self.join(*found, self.side, k[1]) if len(found) == 2 else found[0]
+                seen[k] = self.join(*found, self.side) if len(found) == 2 else found[0]
             li = seen[k]
             state = li["lean"]
             if state == "STRONG" and t.state == "SHIFT" and old is not None \
@@ -101,7 +101,7 @@ class EventSide:
             up, dn = (li["up_strike"], li["up_pct"]), (li["down_strike"], li["down_pct"])
             strike, pct = up if state == "WTT" else dn if state == "WTB" else max(up, dn, key=lambda x: x[1])
             key = (state, strike if state in ("WTT", "WTB") else None)
-            if state == "SHIFT" or key == t.shown or (not first and self._holds(t, state, pct, pcts, metrics, use)):
+            if state == "SHIFT" or key == t.shown or (not first and self._holds(t, state, li["metric"], pcts, metrics, use)):
                 t.pending = None
                 continue
             if not first:                           # a change must last, or a % around the threshold fills the list
@@ -131,21 +131,29 @@ class EventSide:
         for (state, strike), who in groups.items():
             k = strike if state in ("WTT", "WTB") else closest
             pct, m = best(k) if k in pcts else (None, metrics[0])
+            if k in pcts and state in ("WTT", "WTB"):       # OI first, like the rows; not the larger of an OI and a volume %
+                pct, m = next(((v, x) for x in metrics if (v := _value(pcts[k], x)) >= self.threshold), (pct, m))
             out.append({"state": state, "origin": origin, "prev": prev, "challenger": k, "pct": None if pct is None else round(pct, 1),
                         "metric": m, "moving": moving, "rises": None if len(who) == len(self.tracks) else who})
         return out
 
-    def _holds(self, t: _Track, state: str, pct: float, pcts: dict, metrics: tuple, use: tuple) -> bool:
-        """The WTT / WTB strike shown is still good enough: it has not clearly faded and no other strike clearly leads it."""
+    def _holds(self, t: _Track, state: str, metric: str, pcts: dict, metrics: tuple, use: tuple) -> bool:
+        """The WTT / WTB strike shown is still good enough: it has not clearly faded and no other strike clearly leads it.
+        OI is compared with OI and volume with volume only. `metric`: the column that decided the new state."""
         strike = t.shown[1] if t.shown else None
         if t.state not in ("WTT", "WTB") or strike not in pcts:
             return False
-        now = max((_value(pcts[strike], m) for m, u in zip(metrics, use) if u or strike != self.prev), default=0.0)
+
+        def top(m: str, u: bool, way: str) -> float:         # the highest % of one column above (WTT) or below (WTB) the level
+            return max((_value(pcts[k], m) for k in pcts if k != self.level and (k > self.level) == (way == "WTT") and (u or k != self.prev)), default=0.0)
         if len(metrics) == 2 and t.state == ("WTB" if self.side == "S" else "WTT"):              # needs OI and volume (join_both)
-            beyond = [k for k in pcts if (k > self.level) == (t.state == "WTT") and k != self.level]
-            if any(max((_value(pcts[k], m) for k in beyond if u or k != self.prev), default=0.0) < self.threshold - MARGIN for m, u in zip(metrics, use)):
+            if any(top(m, u, t.state) < self.threshold - MARGIN for m, u in zip(metrics, use)):
                 return False
-        return now >= self.threshold - MARGIN and (state == "STRONG" or pct < now + MARGIN)
+        for m, u in zip(metrics, use):
+            now = _value(pcts[strike], m) if u or strike != self.prev else 0.0
+            if now >= self.threshold - MARGIN and (state == "STRONG" or (state == t.state or m == metric) and top(m, u, state) < now + MARGIN):
+                return True
+        return False
 
     def _moved(self, pcts: dict) -> list[dict]:
         level, ts, metrics, then = self.moving

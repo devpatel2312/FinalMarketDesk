@@ -1,7 +1,7 @@
-"""Support / resistance changes from the previous session's close until now, for the events drawer of a live chain.
+"""Support / resistance changes from the market open until now, for the events drawer of a live chain.
 
 Asked for only when the drawer is opened: Nubra 1-minute history (OI and volume per option, price of the underlying) is run
-through the same S/R engine as the live chain. One evaluation at the previous close, then one per minute of the session.
+through the same S/R engine as the live chain. One evaluation per minute of the session, nothing of the day before.
 From the end of that history the live engine's own changes are appended. Opening the drawer again costs nothing, unless
 the chain was closed in between: then only the missing minutes are fetched.
 """
@@ -24,7 +24,7 @@ from .sr_engine import SREngine
 log = logging.getLogger("sr.history")
 FIELDS = ["cumulative_oi", "cumulative_volume"]
 MIN = 60_000
-BEFORE_CLOSE_MS = 15 * MIN        # history is asked for from here, to have the closing values of the previous session
+BEFORE_CLOSE_MS = 15 * MIN        # history is asked for from here: OI carries over until its first update of the day
 MAX_OPTIONS = 150
 PER_REQUEST = 10                  # 1-minute data is small
 
@@ -181,11 +181,11 @@ class SRHistory:
         ks = np.array(sorted({x["inst"].strike for x in legs}))
         e.set_step(list(ks))
         pt, pp = b.price
-        bars = [int(t) for t in pt[pt < b.prev_close][-1:]] + [int(t) for t in pt[pt >= b.start]]
+        bars = [int(t) for t in pt[pt >= b.start]]
         rows: list[dict] = []
         hold = int(min(50, self.core.sr.cfg.min_hold_s + 1) * 1000)
         for t in bars:
-            price, today = float(pp[np.searchsorted(pt, t)]), t >= b.start
+            price = float(pp[np.searchsorted(pt, t)])
             j = int(np.argmin(np.abs(ks - price)))
             lo, hi = ks[max(0, j - n)], ks[min(ks.size - 1, j + n)]
             calls, puts = {}, {}
@@ -193,13 +193,13 @@ class SRHistory:
                 i = x["inst"]
                 if lo <= i.strike <= hi:
                     # volume starts at zero every day; OI carries over until the first update
-                    v = (_last(x.get("oi"), t, 0), _last(x.get("volume"), t, b.start if today else 0))
+                    v = (_last(x.get("oi"), t, 0), _last(x.get("volume"), t, b.start))
                     (calls if i.opt is OptType.CE else puts)[i.strike] = v
-            ts, trade_day = min(t + MIN, now), (b.day if today else date.min).isoformat()
+            ts, trade_day = min(t + MIN, now), b.day.isoformat()
             # a shift must hold for min_hold_s: look at the minute twice, or it would only be booked one minute later
             e.evaluate(calls, puts, price, ts - hold, trade_day)
             e.evaluate(calls, puts, price, ts, trade_day)
-            rows += [{**r, "ts": min(-(-r["ts"] // MIN) * MIN, now), "previous_close": not today} for r in e.changes()]
+            rows += [{**r, "ts": min(-(-r["ts"] // MIN) * MIN, now)} for r in e.changes()]
         return rows, e
 
 

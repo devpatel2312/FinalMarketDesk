@@ -20,6 +20,7 @@ from app.orderflow.instruments import InstrumentStore
 from app.orderflow.models import Instrument, OptType, Venue
 from app.replay import ReplayService
 from app.settings import IST
+from app.sr_engine import SRConfig
 
 S = load_settings()
 DAY, PREV, EXP = date(2026, 12, 14), date(2026, 12, 11), date(2026, 12, 15)
@@ -142,9 +143,12 @@ def test_pieces_give_the_levels_and_trades_of_the_historical_view(rig, monkeypat
         while rp.status(key)["state"] == "running":
             await asyncio.sleep(0.02)
         ds = rp.get(key)
-        await rp.with_before(key, ds)
         mine = [x for o in out for x in o[2]]
         assert [small(x) for x in mine] == [small(x) for x in ds.derived["sr"]]
+        # looking further past the price is another calculation from the same saved data
+        wide = [x async for x in days.stream(key, 5, lambda *a: None, 3)]
+        assert [small(x) for w in wide for x in w[2]] != [small(x) for x in mine]
+        assert (await collect(days, key))[1] == view
         prices = np.concatenate([o[1] for o in out])
         assert prices.size == (T1 - T0) // 1000 + 1
         whole = algo.run(types.SimpleNamespace(start=T0, price=prices, levels=ds.derived["sr"], level_step=10, expiry_close=24010.0), CFG)
@@ -267,7 +271,7 @@ def test_the_running_session_goes_on_live_without_history_requests(rig, monkeypa
         assert follow[0][0].size == 20 and np.isnan(follow[0][0][:-1]).all() and follow[0][0][-1] == price_at(at(DAY, 11, 0, 20))
         secs, steps = sum(p.size for p, *_ in out), sum(len(lv) for _, lv, _ in out)
         assert steps == -(-secs // 10)                                                        # one level per 10 seconds, also over the gap
-        assert key not in {k for k, _ in days.memory} and not days._path(key).exists()        # an unfinished day is not kept
+        assert key not in {k for k, *_ in days.memory} and not days._path(key).exists()        # an unfinished day is not kept
     asyncio.run(go())
 
 
@@ -306,9 +310,26 @@ def test_wrong_index_prices_are_left_out_wherever_the_day_comes_from(rig, monkey
         assert disk[1] == view and len(src.asked) == n
         while rp.status(key)["state"] == "running":                                           # a day of the historical view
             await asyncio.sleep(0.02)
-        await rp.with_before(key, rp.get(key))
         days = AlgoDays(rp, last)
         days._path(key).unlink()
         full = await collect(days, key)
         assert full[1] == view and np.array_equal(np.concatenate([o[1] for o in full[0]]), prices, equal_nan=True)
     asyncio.run(go())
+
+
+def test_the_percentage_of_a_wtt_strike_is_compared_with_the_past():
+    """Support 24,000; the put strike above it goes from 80 % to 90 %, stays there and falls again. OI and volume alike."""
+    strikes = [23900.0, 23950.0, 24000.0, 24050.0, 24100.0]
+    d = types.SimpleNamespace(symbol="NIFTY", date=DAY, expiry=EXP, strikes=np.array(strikes), n=10)
+
+    def run(trend, pcts):
+        maker, out = algo_days.Levels(SRConfig(), d, 5, trend), []
+        for m, pct in enumerate(pcts):
+            puts = {k: (1000, 1000) if k == 24000 else (pct * 10, pct * 10) if k == 24050 else (100, 100) for k in strikes}
+            out.append(maker.at(T0 + m * MIN, 24030.0, {k: (1000, 1000) if k == 24100 else (100, 100) for k in strikes}, puts)["support"]["events"][0])
+        return out
+    path = [80] * 5 + [90] * 20 + [85] * 5
+    got = run(10, path)
+    assert {e["state"] for e in got[1:]} == {"WTT"} and got[-1]["challenger"] == 24050
+    assert [got[m]["trend"] for m in (4, 5, 14, 15, 24, 25)] == ["flat", "rising", "rising", "flat", "flat", "falling"]
+    assert {e["trend"] for e in run(0, path)} == {None} and run(10, [80] * 5 + [80.9] * 5)[-1]["trend"] == "flat"

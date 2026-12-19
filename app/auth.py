@@ -9,6 +9,10 @@ How the SDK handles TOTP (nubra-sdk 0.5.5, start_sdk.py - read before writing th
     (name-mangled) prompt hook with a pyotp generator. The REST call itself stays the SDK's.
   * Tokens are kept in a shelve DB at `InitNubraSdk.TOKEN_STORE` (relative to cwd); we point
     that at data/<ENV>/token/auth_data.db and chmod it 0600.
+  * Saved tokens are used again: then a login is one MPIN request, no new TOTP login.
+  * After the login the SDK does more, which the subclass leaves out (make_sdk_class): the contract lists (app/refdata.py), the
+    check of the static IP for orders (this app places none, and a timeout there failed the whole login) and the look for a
+    newer SDK version. Its FLAG made every further login of the running app do nothing; each login has its own.
 """
 from __future__ import annotations
 
@@ -86,9 +90,18 @@ class TotpCodeSource:
 
 
 def make_sdk_class(base, code_source: TotpCodeSource | None):
-    """Subclass of InitNubraSdk whose TOTP prompt is answered by `code_source`."""
+    """Subclass of InitNubraSdk that only logs in, and whose TOTP prompt is answered by `code_source`."""
+    from . import refdata
+
+    def logged_in(self):                        # instead of the download; the SDK only prints why a login failed
+        if not self.token_data.get("session_token"):
+            raise AuthError(getattr(self, "login_problem", None) or "Nubra did not accept the login")
+
+    attrs = {"FLAG": {"value": False}, "REFDATA_DAY": None, "_get_instruments": refdata.download,
+             "_InitNubraSdk__refresh_ref_data": logged_in, "_InitNubraSdk__get_ip_info": lambda self: None,
+             "_InitNubraSdk__check_latest_nubra_sdk_version": lambda self: None}
     if code_source is None:
-        return base
+        return type("QuickNubraSdk", (base,), attrs)
     hook = "_InitNubraSdk__prompt_and_verify_totp"
     if not hasattr(base, hook):
         raise AuthError("This nubra-sdk version has no TOTP prompt hook; automatic TOTP login is not "
@@ -102,9 +115,10 @@ def make_sdk_class(base, code_source: TotpCodeSource | None):
             except Exception as e:  # SDK raises ValueError with the HTTP status inside
                 last = e
                 log.warning("TOTP login attempt rejected: %s", type(e).__name__)
-        raise AuthError(f"TOTP login failed after {max_attempts} fresh codes: {last}")
+        self.login_problem = f"TOTP login failed after {max_attempts} fresh codes: {last}"
+        raise AuthError(self.login_problem)
 
-    return type("AutoTotpNubraSdk", (base,), {hook: _auto_totp})
+    return type("AutoTotpNubraSdk", (base,), attrs | {hook: _auto_totp})
 
 
 class NubraSession:
@@ -170,11 +184,12 @@ class NubraSession:
             delay = 2.0
             for attempt in range(1, 4):
                 self.attempts = attempt
+                began = time.monotonic()
                 try:
                     self.sdk = self._login_once()
                     self.logged_in_at = time.time()
                     self.last_error = None
-                    log.info("Nubra login ok (%s, %s)", self.s.nubra_env, reason)
+                    log.info("Nubra login ok (%s, %s) in %.1f s", self.s.nubra_env, reason, time.monotonic() - began)
                     return self.sdk
                 except Exception as e:
                     # never include credentials: only the exception type and SDK message

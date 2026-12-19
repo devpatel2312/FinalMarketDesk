@@ -2,7 +2,8 @@
 
 Every second: read OI / volume of the chain from LiveState, evaluate, keep the day's changes
 in memory (for the events drawer) and raise alerts. Nothing is stored: after a restart the first live
-update becomes the baseline (flag `first_live`).
+update becomes the baseline (flag `first_live`). A day begins with its market open: what the chain still showed of the day
+before is neither the start of today's levels nor listed.
 """
 from __future__ import annotations
 
@@ -54,11 +55,13 @@ class SRManager:
 
     def _vals(self, symbol: str, expiry: str) -> tuple[dict, dict]:
         calls, puts = {}, {}
-        get = self.core.live.snapshot
+        get, opened = self.core.live.snapshot, self.core.opened_at(symbol) or 0
         for o in self._instruments(symbol, expiry):
             st = get(o.instrument_id)
             if st:
-                (calls if o.option_type == "CE" else puts)[o.strike] = (float(st.get("oi") or 0), float(st.get("volume") or 0))
+                # no update since the open: OI carries over, volume starts again at zero
+                vol = float(st.get("volume") or 0) if (st.get("ts") or 0) >= opened else 0.0
+                (calls if o.option_type == "CE" else puts)[o.strike] = (float(st.get("oi") or 0), vol)
         return calls, puts
 
     def _price(self, symbol: str, basis: str) -> float | None:
@@ -106,9 +109,15 @@ class SRManager:
             calls, puts = self._vals(symbol, expiry)
             if not calls and not puts:
                 continue
-            k = self.key(symbol, expiry, basis)
+            k, opened = self.key(symbol, expiry, basis), self.core.opened_at(symbol)
+            if opened and 0 < e.last_eval < opened:        # it ran before the open, on yesterday's values
+                self.engines.pop(k)
+                self.events.pop(k, None)
+                e = self.engine(symbol, expiry, basis)
             events = e.evaluate(calls, puts, price, now, today)
-            self.events.setdefault(k, deque(maxlen=MAX_EVENTS)).extend(e.changes())
+            rows = e.changes()
+            if self.core.market_open_for_symbol(symbol):
+                self.events.setdefault(k, deque(maxlen=MAX_EVENTS)).extend(rows)
             self._alerts(e, events)
 
     def _alerts(self, e: SREngine, events: list[dict]) -> None:

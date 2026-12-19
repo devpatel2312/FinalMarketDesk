@@ -1,4 +1,4 @@
-"""S/R events of a live chain: from the previous session's close to now, then the live engine's changes."""
+"""S/R events of a live chain: from the market open to now, then the live engine's changes."""
 from __future__ import annotations
 
 import asyncio
@@ -96,12 +96,12 @@ def rows(out, side="S"):
             for e in out["events"] if e["side"] == side]
 
 
-def test_from_the_previous_close_to_now(rig):
+def test_from_the_market_open_to_now(rig):
     h, core, src, clock = rig
 
     async def go():
         out = await ready(h)
-        assert rows(out)[0][:3] == ("11 15:30", 24000.0, "STRONG") and out["events"][0]["previous_close"] is True
+        assert rows(out)[0][:3] == ("14 09:16", 24000.0, "STRONG") and all(e["ts"] > at(DAY, 9, 15) for e in out["events"])
         assert rows(out)[1:] == [("14 10:01", 24000.0, "WTB", 23900.0, 80.0)]          # nothing in between: no rows
         assert out["day_start"] == at(DAY, 9, 15)
         assert [a[0] for a in src.asked] == ["INDEX"] + ["OPT"] * 5                     # 42 options, 10 per request
@@ -152,3 +152,41 @@ def test_all_strikes_makes_the_events_again_from_every_strike(rig):
         await ready(h)
         assert n == 42 and len(h.books[("NIFTY", EXP.isoformat())].legs) == 82 and not h.jobs
     asyncio.run(go())
+
+
+def test_the_live_chain_begins_with_the_open_and_not_with_yesterdays_values(tmp_path, monkeypatch):
+    """The app runs from 9:00: the chain still shows the day before. From 9:15 that is neither today's start nor listed."""
+    s = settings.load()
+    monkeypatch.setattr(type(s), "data_dir", property(lambda self: tmp_path))
+    core, clock = LiveCore(s), {"ms": at(DAY, 9, 0)}
+
+    class Now(datetime):
+        @classmethod
+        def now(cls, tz=None):
+            return datetime.fromtimestamp(clock["ms"] / 1000, tz)
+    for mod in ("app.core", "app.sr_manager"):
+        monkeypatch.setattr(f"{mod}.datetime", Now)
+    monkeypatch.setattr("app.sr_manager.time", types.SimpleNamespace(time=lambda: clock["ms"] / 1000))
+    sr, exp = core.sr, EXP.isoformat()
+    legs = [types.SimpleNamespace(instrument_id=f"{k}{t}", strike=float(k), option_type=t) for k in range(23800, 24301, 100) for t in ("CE", "PE")]
+    monkeypatch.setattr(sr, "_instruments", lambda *a: legs)
+    monkeypatch.setattr(sr, "_price", lambda *a: 24010.0)
+    monkeypatch.setattr(sr, "tracked", lambda: [("NIFTY", exp, "spot")])
+
+    def chain(top, ts):
+        core.live.state.update({x.instrument_id: {"ts": ts, "oi": 1000 if x.strike == top else 100, "volume": 1000 if x.strike == top else 100} for x in legs})
+    chain(23800.0, at(DAY, 9, 0))
+    sr.tick()
+    k = sr.key("NIFTY", exp, "spot")
+    assert sr.engines[k].sides["S"].leader == 23800 and not sr.day_events("NIFTY", exp)["events"]               # shown, not listed
+    clock["ms"] = at(DAY, 9, 15)
+    assert {v for _, v in sr._vals("NIFTY", exp)[1].values()} == {0.0}                                            # yesterday's volume does not count
+    clock["ms"] += 1000
+    chain(24000.0, clock["ms"])
+    sr.tick()
+    got = [(e["strike"], e["state"], e["origin"]) for e in sr.day_events("NIFTY", exp)["events"] if e["side"] == "S"]
+    assert got == [(24000.0, "STRONG", None)]                                                                     # no "shifted from bottom"
+    engine = sr.engines[k]
+    clock["ms"] += 1000
+    sr.tick()
+    assert sr.engines[k] is engine
