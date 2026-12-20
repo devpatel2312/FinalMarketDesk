@@ -6,8 +6,9 @@ import { ErrorState, PageTitle, Skeleton } from "../components/ui";
 import { api, qs, useConfig } from "../lib/api";
 import { indian } from "../lib/format";
 import { DayCalendar } from "../replay/DayCalendar";
+import { OrderList, percent, rupees } from "../components/AlgoOrders";
 import { AlgoPlanForm, EventBoard, useAlgoSettings } from "../components/AlgoSettings";
-import { type AlgoTrade, eventsText, problem, RESULT } from "../lib/algo";
+import { type AlgoTrade, ENOUGH, eventsText, problem, RESULT, signalRows } from "../lib/algo";
 import { type AlgoDay, type AlgoRun, type AlgoSummary, useAlgoRun } from "../lib/algoRun";
 import { hms } from "../replay/replay";
 
@@ -16,8 +17,11 @@ const REASON = { "OI DOWN": "no buy, OI is shifting to lower strikes", "OI UP": 
   "OI CHANGE DOWN": "no buy, OI change is shifting to lower strikes", "OI CHANGE UP": "no sell, OI change is shifting to higher strikes",
   "RESISTANCE WTT RISING": "no sell, resistance is trying to move to the top (WTT % is increasing)", "SUPPORT WTB RISING": "no buy, support is trying to move to the bottom (WTB % is increasing)",
   "RESISTANCE WTB RISING": "no buy, resistance is trying to move to the bottom (WTB % is increasing)", "SUPPORT WTT RISING": "no sell, support is trying to move to the top (WTT % is increasing)",
+  "DAY BULLISH": "no more sells today, support and resistance were both bullish for too long", "DAY BEARISH": "no more buys today, support and resistance were both bearish for too long",
+  "SUPPORT STILL BULLISH": "no sell, support is bullish and not getting weak",
+  "RESISTANCE STILL BEARISH": "no buy, resistance is bearish and not getting weak",
   "ABOVE RESISTANCE": "no buy, the price was not below the resistance strike", "BELOW SUPPORT": "no sell, the price was not above the support strike",
-  "SMALL TARGET": "the target was nearer than your smallest size", JUMPED: "the price jumped over the line and was already too far away", "BLOOD BATH": "no buy, one side has shifted from the top (2× Bearish, Blood Bath or 2× Blood Bath)", "BULL RUN": "no sell, one side has shifted from the bottom (2× Bullish, Bull Run or 2× Bull Run)", EVENTS: "the events were not in the right list",
+  "SMALL TARGET": "the target was nearer than your smallest size", JUMPED: "the price jumped over the line and was already too far away", "BLOOD BATH": "no buy, one side has shifted from the top (2× Bearish, Blood Bath or 2× Blood Bath)", "BULL RUN": "no sell, one side has shifted from the bottom (2× Bullish, Bull Run or 2× Bull Run)", EVENTS: "the events did not allow this trade",
   "NO TARGET": "there is no next line, or the price had already passed it" } as const;
 const dayName = (d: string) => new Date(`${d}T00:00:00Z`).toLocaleDateString("en-IN", { weekday: "short", day: "2-digit", month: "short", timeZone: "UTC" });
 const num = (v: number) => indian(v, 2);
@@ -29,12 +33,34 @@ function Totals({ s, running }: { s: AlgoSummary; running: boolean }) {
     <div className="panel px-4 py-3"><div className="text-[12.5px] text-muted">{label}</div><div className={`num text-[22px] font-bold ${t}`}>{value}</div><div className="text-[12px] text-muted">{sub}</div></div>
   );
   return (
-    <section aria-label="Total of all days" className="grid grid-cols-2 gap-3 lg:grid-cols-4">
-      {cell("Total points", s.trades ? signed(s.points) : "—", s.average === null ? (running ? "testing…" : "no trades") : `${signed(s.average)} per trade`, tone(s.points))}
+    <section aria-label="Total of all days" className="grid grid-cols-2 gap-3 lg:grid-cols-3">
+      {cell("Total points", s.trades ? signed(s.points) : "—", s.average === null ? (running ? "testing…" : "no trades") : `${percent(s.pct)} of the price · ${signed(s.average)} per trade`, tone(s.points))}
+      {cell("Options, 1 lot each", s.option ? rupees(s.option.money) : "—", s.option ? `${s.option.wins} won · ${s.option.losses} lost` : "no option bought", tone(s.option?.money ?? 0))}
+      {cell("Average option return", s.option ? percent(s.option.average_pct) : "—", "per trade, of the option price paid", tone(s.option?.average_pct ?? 0))}
       {cell("Trades", String(s.trades), `${s.wins} won · ${s.losses} lost`)}
       {cell("Won", s.win_pct === null ? "—" : `${s.win_pct}%`, "of all trades")}
       {cell("How they ended", `${s.target} / ${s.stop} / ${s.event} / ${s.day_end}`, "target / stop loss / event turned / day end")}
     </section>
+  );
+}
+
+/** Which pairs of events were good to trade, over all tested days. */
+function Signals({ days }: { days: AlgoDay[] }) {
+  const rows = signalRows(days.flatMap((d) => (d.state === "error" ? [] : d.trades ?? [])));
+  return rows.length > 0 && (
+    <details className="panel px-4 py-3 text-[13.5px]" data-testid="signals"><summary className="cursor-pointer font-semibold">Which signals were friendly? <span className="font-normal text-muted">{rows.filter((r) => r.verdict === "friendly").length} friendly · {rows.filter((r) => r.verdict === "not friendly").length} not friendly · {rows.filter((r) => r.verdict === "too few").length} with too few trades</span></summary>
+      <div className="mt-2 overflow-x-auto"><table className="w-full min-w-[760px]">
+        <thead className="text-left text-[12px] text-muted"><tr><th className="py-1.5 pr-3">Signal</th><th className="pr-3">Support / resistance event</th><th className="pr-3 text-right">Trades</th><th className="pr-3 text-right">Won</th><th className="pr-3 text-right">Points</th><th className="pr-3 text-right">Options</th><th>Verdict</th></tr></thead>
+        <tbody>{rows.map((r) => (
+          <tr key={r.key} className="border-t border-line">
+            <td className={`py-1.5 pr-3 font-bold ${r.action === "SELL" ? "text-down" : "text-up"}`}>{r.action === "SELL" ? "Sell" : "Buy"}</td><td className="pr-3">{r.text}</td>
+            <td className="num pr-3 text-right">{r.trades}</td><td className="num pr-3 text-right">{r.wins}</td>
+            <td className={`num pr-3 text-right font-bold ${tone(r.points)}`}>{signed(r.points)}<span className="block text-[11.5px] font-normal">{percent(r.pct)}</span></td>
+            <td className={`num pr-3 text-right ${tone(r.money ?? 0)}`}>{r.money === null ? "—" : rupees(r.money)}</td>
+            <td className={r.verdict === "friendly" ? "font-semibold text-up" : r.verdict === "not friendly" ? "font-semibold text-down" : "text-muted"}>{r.verdict === "too few" ? "Too few trades" : r.verdict === "friendly" ? "Friendly" : "Not friendly"}</td>
+          </tr>))}</tbody></table></div>
+      <p className="mt-2 text-[12px] text-muted">Judged by points, from {ENOUGH} trades on. Test many days before you move an event to &ldquo;Not used&rdquo;.</p>
+    </details>
   );
 }
 
@@ -50,7 +76,8 @@ function OpenTrades({ days }: { days: AlgoDay[] }) {
             <div className="text-[15px] font-semibold"><span className={t.action === "SELL" ? "text-down" : "text-up"}>{t.action === "SELL" ? "Sell" : "Buy"}</span> <span className="num">{num(t.entry)}</span></div>
             <div className="text-[12.5px] text-muted">Target <span className="num">{num(t.target)}</span> · Stop <span className="num">{t.stop === null ? "none" : num(t.stop)}</span></div>
           </div>
-          <div className="text-right"><div className={`num text-[24px] font-bold ${tone(t.points)}`}>{signed(t.points)}</div>
+          <div className="text-right"><div className={`num text-[24px] font-bold ${tone(t.points)}`}>{signed(t.points)} <span className="text-[14px]">{percent(t.pct)}</span></div>
+            {t.option && <div className={`num text-[14px] font-semibold ${tone(t.option.pct)}`}>{t.option.strike} {t.option.type} {percent(t.option.pct)} · {rupees(t.option.money)}</div>}
             <div className="text-[12.5px] text-muted">at <span className="num">{num(t.exit)}</span>, <span className="num">{hms(t.exit_time)}</span></div></div>
         </div>); })}
     </section>
@@ -72,15 +99,15 @@ const DayReport = memo(function DayReport({ d, symbol }: { d: AlgoDay; symbol: s
         {d.expiry && <span className="text-muted">Expiry {dayName(d.expiry)}</span>}
         {d.last_expiry && <span className="text-muted">Last expiry {dayName(d.last_expiry.expiry)} official close <span className="num">{num(d.last_expiry.close)}</span></span>}
         {state}
-        {d.summary && (d.summary.trades > 0 || d.state === "done") && <span className={`num ml-auto font-bold ${tone(d.summary.points)}`}>{d.summary.trades ? `${signed(d.summary.points)} points` : "No trade"}</span>}
+        {d.summary && (d.summary.trades > 0 || d.state === "done") && <span className={`num ml-auto font-bold ${tone(d.summary.points)}`}>{d.summary.trades ? `${signed(d.summary.points)} points (${percent(d.summary.pct)})${d.summary.option ? ` · options ${rupees(d.summary.option.money)}` : ""}` : "No trade"}</span>}
       </header>
-      {d.trades && (d.state === "done" || rows.length > 0 || !!d.notes?.length) && <div className="border-t border-line px-4 py-3 text-[13.5px]">
+      {d.trades && (d.state === "done" || rows.length > 0 || !!d.notes?.length || !!d.orders?.length) && <div className="border-t border-line px-4 py-3 text-[13.5px]">
         {rows.length > 0 && (
           <div className="-mx-4 overflow-x-auto px-4">
-            <table className="w-full min-w-[860px]">
+            <table className="w-full min-w-[1060px]">
               <thead className="text-left text-[12px] text-muted"><tr>
                 <th className="py-1.5 pr-3">Signal</th><th className="pr-3">Line</th><th className="pr-3">Entry</th>
-                <th className="pr-3 text-right">Target</th><th className="pr-3 text-right">Stop</th><th className="pr-3">Closed at</th><th className="pr-3">Result</th><th className="pr-3 text-right" title="Best and worst moment while the trade was open">Best / worst</th><th className="text-right">Points</th></tr></thead>
+                <th className="pr-3 text-right">Target</th><th className="pr-3 text-right">Stop</th><th className="pr-3">Closed at</th><th className="pr-3">Result</th><th className="pr-3 text-right" title="Best and worst moment while the trade was open">Best / worst</th><th className="pr-3 text-right">Points</th><th className="text-right" title="Bought at the ask, sold at the bid, one lot">Option</th></tr></thead>
               <tbody>{rows.map((t) => (
                 <tr key={t.entry_time} className={`border-t border-line ${t.result === "OPEN" ? "bg-accent/10" : ""}`}>
                   <td className={`py-2 pr-3 font-bold ${t.action === "SELL" ? "text-down" : "text-up"}`}>{t.action === "SELL" ? "Sell" : "Buy"}</td>
@@ -91,11 +118,14 @@ const DayReport = memo(function DayReport({ d, symbol }: { d: AlgoDay; symbol: s
                   <td className="pr-3">{t.result === "OPEN" ? <span className="num text-muted">{hms(t.exit_time)}</span> : time(t.exit_time)} <b className="num">{num(t.exit)}</b></td>
                   <td className={`pr-3 ${t.result === "OPEN" ? "font-bold text-accent" : ""}`}>{RESULT[t.result]}</td>
                   <td className="num pr-3 text-right text-muted">{signed(t.best)} / {signed(t.worst)}</td>
-                  <td className={`num text-right font-bold ${tone(t.points)}`}>{signed(t.points)}</td>
+                  <td className={`num pr-3 text-right font-bold ${tone(t.points)}`}>{signed(t.points)}<span className="block text-[11.5px] font-normal">{percent(t.pct)}</span></td>
+                  <td className="num whitespace-nowrap text-right">{t.option ? <><b>{t.option.strike} {t.option.type}</b> <span className={`font-bold ${tone(t.option.pct)}`}>{percent(t.option.pct)}</span>
+                    <span className="block text-[11.5px] text-muted">{num(t.option.paid)} → {num(t.option.sold)} · <span className={tone(t.option.money)}>{rupees(t.option.money)}</span></span></> : <span className="text-muted">none</span>}</td>
                 </tr>))}</tbody>
             </table>
           </div>
         )}
+        {!!d.orders?.length && <OrderList orders={d.orders} open={d.open?.option ?? null} time={time} />}
         {!!d.notes?.length && <details className="mt-2 text-muted"><summary className="cursor-pointer">{d.notes.length} touch{d.notes.length > 1 ? "es" : ""} without a trade</summary>
           {d.notes.map((n) => <p key={`${n.time}${n.line}${n.action}`} className="mt-1.5">{time(n.time)} {n.action === "BUY" ? "Support" : "Resistance"} line <span className="num">{num(n.line)}</span>: {REASON[n.reason]}. <span className="text-[12px]">{eventsText(n)}</span></p>)}</details>}
         {d.state === "done" && !rows.length && !d.notes?.length && <p className="text-muted">Price did not touch a last expiry line during the trading time.</p>}
@@ -170,8 +200,9 @@ export default function AlgoTestPage() {
         <p role="status" className="text-[13.5px] text-muted"><b className="text-ink">{r.symbol}</b> · {r.name} · {r.days.filter((d) => d.state === "done" || d.state === "error").length} of {r.days.length} days{r.state === "stopped" ? " · stopped" : ""}</p>
         <OpenTrades days={r.days} />
         <Totals s={r.total} running={r.state === "running"} />
+        <Signals days={r.days} />
         {r.days.map((d) => <DayReport key={d.date} d={d} symbol={r.symbol} />)}
-        <p className="text-[12.5px] text-muted">Points are points of the index or stock itself, not option profit. Brokerage and slippage are not included. Click a time to see that moment on the chart.</p>
+        <p className="text-[12.5px] text-muted">All orders are simulated; nothing is sent to your broker. Points are points of the index or stock itself. Options are bought at the ask and sold at the bid of that second, one lot each. Brokerage and taxes are not included. Click a time to see that moment on the chart.</p>
       </div>}
     </div>
   );

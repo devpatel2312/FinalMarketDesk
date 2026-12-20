@@ -1,5 +1,5 @@
 import { expect, it } from "vitest";
-import { ALGO_EVENTS, DEFAULT_EVENTS, DEFAULT_RULES, eventsText, moveEvent, planOf, problem, unusedCount, useOf } from "./algo";
+import { ALGO_EVENTS, DEFAULT_EVENTS, DEFAULT_RULES, eventsText, moveEvent, planOf, CANCELLED, orderGroup, problem, signalRows, type AlgoTrade, unusedCount, useOf } from "./algo";
 
 it("names the events of a trade", () => {
   expect(eventsText({ support: { state: "WTT", origin: null }, resistance: { state: "STRONG", origin: "TOP" } }))
@@ -17,8 +17,8 @@ it("moves an event between the lists, never into two", () => {
   expect(moveEvent(l, "something dropped from elsewhere", "bullish")).toEqual(l);
 });
 it("keeps the plan per instrument, with the market's hours", () => {
-  expect(planOf(undefined, false)).toEqual({ target_points: 0, stop_points: 0, min_target: 0, stop_pct: 0, from_time: "09:20", to_time: "15:15" });
-  expect(planOf({ target_points: 60, stop_points: 30 }, true)).toEqual({ target_points: 60, stop_points: 30, min_target: 0, stop_pct: 0, from_time: "09:05", to_time: "23:15" });
+  expect(planOf(undefined, false)).toEqual({ target_points: 0, stop_points: 0, min_target: 0, option_min: 5, stop_pct: 0, from_time: "09:20", to_time: "15:15" });
+  expect(planOf({ target_points: 60, stop_points: 30 }, true)).toEqual({ target_points: 60, stop_points: 30, min_target: 0, option_min: 5, stop_pct: 0, from_time: "09:05", to_time: "23:15" });
 });
 it("does not check the option chain strikes at first", () => { expect(DEFAULT_RULES.use_chain).toBe(false); });
 it("keeps the smallest of the target sizes ticked earlier", () => {
@@ -39,4 +39,13 @@ it("says when no trade is possible", () => {
   expect(problem(only(["S_WTT"]), plan)).toContain("one support and one resistance");
   expect([problem(only(["S_WTT", "R_WTT"]), plan), problem({ ...only(["S_WTT"]), check: "side" }, plan), problem({ ...only(["S_WTT"]), check: "guard" }, plan)]).toEqual([null, null, null]);
   expect([problem({ ...only([]), use_new: true }, plan), problem({ ...only([]), use_old: true }, plan)]).toEqual([null, null]);
+});
+it("says what became of an order", () => {
+  expect((["WAITING", "OPEN", "SOLD", "CANCELLED"] as const).map((status) => orderGroup({ status }))).toEqual(["waiting", "executed", "executed", "cancelled"]);
+  expect(["PRICE CHANGED", "SUPPORT STILL BULLISH", "OI UP"].map(CANCELLED)).toEqual(["the option's price changed", "the events changed", "the OI shift changed"]);
+});
+it("judges a signal only after enough trades", () => {
+  const ev = (state: string) => ({ state, origin: null }), t = (action: string, points: number, res: string) => ({ action, points, pct: points / 100, support: ev("STRONG"), resistance: ev(res), option: { money: points * 2 } }) as unknown as AlgoTrade;
+  const rows = signalRows([...[10, 10, 10, -5, -5].map((p) => t("BUY", p, "WTT")), ...[5, -5, -5, -5, -5].map((p) => t("SELL", p, "WTB")), t("BUY", 99, "WTB")]);
+  expect(rows.map((r) => [r.action, r.trades, r.wins, r.points, r.money, r.verdict])).toEqual([["BUY", 1, 1, 99, 198, "too few"], ["BUY", 5, 3, 20, 40, "friendly"], ["SELL", 5, 1, -15, -30, "not friendly"]]);
 });

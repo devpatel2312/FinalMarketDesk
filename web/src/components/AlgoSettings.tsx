@@ -64,6 +64,7 @@ export function AlgoPlanForm({ symbol, api }: { symbol: string; api: Api }) {
               <input type="radio" name="stop-as" checked={on} onChange={() => setPlan({ stop_pct: pct })} /> <span>{label}</span></label>); })}</div>
           {plan.stop_pct > 0 && <p className="mt-1 text-[12px]">A target {plan.target_points || 60} points away gives a stop loss of {(plan.target_points || 60) * plan.stop_pct / 100} points.</p>}
         </div>
+        <div className="mt-3"><Points key={`o${symbol}`} label="Cheapest option to buy" unit="₹" value={plan.option_min} hint="Each trade buys the CE or PE with the highest calculated return. Cheaper options are skipped." onChange={(n) => setPlan({ option_min: n })} /></div>
         <div role="radiogroup" aria-label="Smallest target to trade" className="mt-3 text-[13px] text-muted">Trade only these target sizes (points)
           <div className="mt-1.5 flex flex-wrap gap-2">{MIN_TARGETS.map((n) => { const on = plan.min_target === n; return (
             <label key={n} className={`flex cursor-pointer items-center gap-2 rounded-lg border px-3 py-1.5 text-[13.5px] ${on ? "border-accent bg-accent/10 font-semibold text-ink" : "border-line"}`}>
@@ -80,6 +81,22 @@ export function AlgoPlanForm({ symbol, api }: { symbol: string; api: Api }) {
     </div>
   );
 }
+
+/** giving_way() in app/algos/expiry_lines.py, in words. */
+const DISAGREE: { title: string; rows: [string, string][] }[] = [
+  { title: "Sell at resistance although support is bullish", rows: [
+    ["Strong", "only if a lower strike's % is increasing and no higher strike's is"],
+    ["WTT", "only if the WTT % is stable or decreasing"],
+    ["Shifted from Bottom", "not if a higher strike's % is increasing or the old strike is fading"],
+    ["(Strong) Shifted from Bottom", "only if a lower strike's % is increasing and no higher strike's is"],
+    ["(WTT) Shifted from Bottom or Top", "never"]] },
+  { title: "Buy at support although resistance is bearish", rows: [
+    ["Strong", "only if a higher strike's % is increasing and no lower strike's is"],
+    ["WTB", "only if the WTB % is stable or decreasing"],
+    ["Shifted from Top", "not if a lower strike's % is increasing or the old strike is fading"],
+    ["(Strong) Shifted from Top", "only if a higher strike's % is increasing and no lower strike's is"],
+    ["(WTB) Shifted from Bottom or Top", "never"]] },
+];
 
 const COLUMNS: { use: Use; title: string; hint: string; tone: string }[] = [
   { use: "bullish", title: "Bullish signal", hint: "Buy when price comes down to a line", tone: "text-up" },
@@ -121,8 +138,12 @@ export function EventBoard({ api }: { api: Api }) {
         <Segmented label="Events to check" value={rules.check} onChange={(check) => setRules({ check })} options={[{ value: "both", label: "Both sides" }, { value: "side", label: "Own side only" }, { value: "guard", label: "Own side, not against a run" }]} />
         {changed && <button type="button" className="ml-auto inline-flex items-center gap-1 text-[13px] text-accent hover:underline" onClick={() => setRules(DEFAULT_EVENTS)}><RotateCcw className="h-3.5 w-3.5" aria-hidden /> Reset events</button>}
       </div>
-      <p className="max-w-[90ch] text-[13px] text-muted">{rules.check === "both" ? "Buy when the support and the resistance event are both in the bullish list. Sell when both are in the bearish list."
+      <p className="max-w-[90ch] text-[13px] text-muted">{rules.check === "both" ? "Buy when the support and the resistance event are both in the bullish list. Sell when both are in the bearish list. When support is bullish and resistance is bearish, trade only if the other side is getting weak (see below). When support is bearish and resistance is bullish, there is no trade."
         : `Buy when the support event is in the bullish list. Sell when the resistance event is in the bearish list. ${rules.check === "side" ? "The other side is not checked." : "But never buy while either side is 2× Bearish, Blood Bath or 2× Blood Bath (shifted from the top), and never sell while either side is 2× Bullish, Bull Run or 2× Bull Run (shifted from the bottom)."}`} Drag an event to another list, or use its small buttons.</p>
+      {rules.check === "both" && <details className="max-w-[90ch] text-[13px] text-muted" data-testid="disagree-rules"><summary className="cursor-pointer font-semibold text-ink">When support is bullish and resistance is bearish</summary>
+        <div className="mt-2 grid gap-x-8 gap-y-3 sm:grid-cols-2">{DISAGREE.map(({ title, rows }) => <div key={title}><div className="font-semibold text-ink">{title}</div>
+          <dl className="mt-1 space-y-1">{rows.map(([event, when]) => <div key={event}><dt className="inline font-semibold">{event}: </dt><dd className="inline">{when}</dd></div>)}</dl></div>)}</div>
+        <p className="mt-2">&ldquo;Increasing&rdquo; compares the strongest strike above or below the level with {rules.trend_minutes} minutes ago, or with the moment the level moved if that is later. A change of 1% or less is stable.</p></details>}
       <div className="flex flex-wrap items-center gap-x-5 gap-y-2">
         <label className="flex items-center gap-2 text-[13.5px]"><input type="checkbox" checked={rules.use_new} onChange={(e) => setRules({ use_new: e.target.checked })} /> Use a &ldquo;Not used&rdquo; event when it is new</label>
         {rules.use_new && <Points label="Created in the last" unit="minutes" min={1} max={600} value={rules.new_minutes} hint="It counts by its own signal, then stops counting" onChange={(n) => setRules({ new_minutes: n })} />}
@@ -132,7 +153,12 @@ export function EventBoard({ api }: { api: Api }) {
       <div className="flex flex-wrap items-start gap-x-5 gap-y-2">
         <label className="flex items-start gap-2 text-[13.5px]"><input type="checkbox" className="mt-1" checked={rules.use_trend} onChange={(e) => setRules({ use_trend: e.target.checked })} />
           <span>No trade while support or resistance is moving the other way<span className="block text-[12px] text-muted">No buy while either one is trying to move to the bottom (WTB % increasing). No sell while either one is trying to move to the top (WTT % increasing). A stable or decreasing % is traded.</span></span></label>
-        {rules.use_trend && <Points label="Compare with" unit="minutes ago" min={1} max={600} value={rules.trend_minutes} hint="Early in the day: with the market open" onChange={(n) => setRules({ trend_minutes: Math.round(n) })} />}
+        {(rules.use_trend || rules.check === "both") && <Points label="Compare with" unit="minutes ago" min={1} max={600} value={rules.trend_minutes} hint="Early in the day: with the market open" onChange={(n) => setRules({ trend_minutes: Math.round(n) })} />}
+      </div>
+      <div className="flex flex-wrap items-start gap-x-5 gap-y-2">
+        <label className="flex items-start gap-2 text-[13.5px]"><input type="checkbox" className="mt-1" checked={rules.use_day} onChange={(e) => setRules({ use_day: e.target.checked })} />
+          <span>Stop one direction for the whole day<span className="block text-[12px] text-muted">No more sells today once support and resistance were both bullish for this long. No more buys today once both were bearish for this long.</span></span></label>
+        {rules.use_day && <Points label="Both against the trade for" unit="minutes" min={1} max={600} value={rules.day_minutes} hint="All times of the day since the open added together" onChange={(n) => setRules({ day_minutes: n })} />}
       </div>
       <div className="flex flex-wrap items-start gap-x-5 gap-y-2">
         <div className="text-[13.5px]">Trade with the OI shift

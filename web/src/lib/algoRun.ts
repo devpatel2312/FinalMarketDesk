@@ -1,15 +1,19 @@
 /** A running algo test: the server answers the moment something changed, and only with what changed (app/algo_test.py). */
 import { useEffect, useState } from "react";
-import type { AlgoNote, AlgoTrade } from "./algo";
+import type { AlgoNote, AlgoOrder, AlgoTrade } from "./algo";
 import { api, ApiError } from "./api";
 
-export interface AlgoSummary { trades: number; wins: number; losses: number; win_pct: number | null; points: number; average: number | null; target: number; stop: number; event: number; day_end: number }
+export interface AlgoSummary { trades: number; wins: number; losses: number; win_pct: number | null; points: number; average: number | null; target: number; stop: number; event: number; day_end: number;
+  /** sum of the trades' % */
+  pct: number;
+  /** the options of all trades, one lot each */
+  option: { trades: number; wins: number; losses: number; average_pct: number; money: number } | null }
 export interface AlgoDay {
   date: string; state: "waiting" | "loading" | "testing" | "live" | "done" | "stopped" | "error"; error?: string; progress?: [number, number]; expiry?: string; complete?: boolean;
   /** seconds left out because the index price was wrong (app/price_check.py) */
   ignored?: number;
   /** closed trades; `open` is the running one with its profit or loss at `at`, the moment the test has reached */
-  trades?: AlgoTrade[]; open?: AlgoTrade | null; at?: number | null; notes?: AlgoNote[]; summary?: AlgoSummary; last_expiry?: { expiry: string; close: number };
+  trades?: AlgoTrade[]; open?: AlgoTrade | null; at?: number | null; notes?: AlgoNote[]; orders?: AlgoOrder[]; summary?: AlgoSummary; last_expiry?: { expiry: string; close: number };
 }
 export interface AlgoRun { id: string; v: number; symbol: string; name: string; state: "running" | "done" | "stopped"; total: AlgoSummary; days: AlgoDay[] }
 

@@ -135,8 +135,8 @@ def test_pieces_give_the_levels_and_trades_of_the_historical_view(rig, monkeypat
         assert len(out) == 3 and not any(x[3] for x in out)                                   # three pieces, nothing live
         assert len(view["trades"]) > 5 and 0 < shown[0] < len(view["trades"])                 # trades are there before the day is loaded
         asked = list(src.asked)
-        options = [x for x in asked if x[0] == "OPT" and x[1] == "1s" and x[2] != ("l1bid", "l1ask")]
-        assert all(x[2] == ("cumulative_oi", "cumulative_volume") and x[3] <= 10 for x in options)
+        options = [x for x in asked if x[0] == "OPT" and x[1] == "1s"]
+        assert all(x[2] == ("cumulative_oi", "cumulative_volume", "l1bid", "l1ask") and x[3] <= 10 for x in options)
         # tested again: from memory; after a restart: from disk; other rise: from disk
         assert (await collect(days, key))[1] == view and (await collect(AlgoDays(rp, last), key))[1] == view and src.asked == asked
         # the historical view's own levels
@@ -299,7 +299,8 @@ def test_wrong_index_prices_are_left_out_wherever_the_day_comes_from(rig, monkey
         key = rp.key("NIFTY", DAY.isoformat(), "current", "10")
         days = AlgoDays(rp, last)
         out, view, _ = await collect(days, key)
-        assert [x for x in src.asked if x[2] == ("l1bid", "l1ask")] and all(x[3] <= 10 for x in src.asked if x[2] == ("l1bid", "l1ask"))
+        assert len({x[2] for x in src.asked if x[0] == "OPT" and x[1] == "1s"}) == 1                 # no request of its own for the check
+        quotes = out[-1][0].quotes.data.copy()
         prices = np.concatenate([o[1] for o in out])
         gone = np.flatnonzero(np.isnan(prices))
         assert gone.tolist() == [(t - T0) // 1000 for t in bad] and out[-1][0].ignored == 20
@@ -308,6 +309,7 @@ def test_wrong_index_prices_are_left_out_wherever_the_day_comes_from(rig, monkey
         assert again[1] == view and again[0][0][0].ignored == 20
         disk = await collect(AlgoDays(rp, last), key)
         assert disk[1] == view and len(src.asked) == n
+        assert all(np.array_equal(x[0][-1][0].quotes.data, quotes) for x in (again, disk)) and (quotes[:, :, 100:] > 0).any()
         while rp.status(key)["state"] == "running":                                           # a day of the historical view
             await asyncio.sleep(0.02)
         days = AlgoDays(rp, last)
@@ -333,6 +335,31 @@ def test_the_percentage_of_a_wtt_strike_is_compared_with_the_past():
     assert {e["state"] for e in got[1:]} == {"WTT"} and got[-1]["challenger"] == 24050
     assert [got[m]["trend"] for m in (4, 5, 14, 15, 24, 25)] == ["flat", "rising", "rising", "flat", "flat", "falling"]
     assert {e["trend"] for e in run(0, path)} == {None} and run(10, [80] * 5 + [80.9] * 5)[-1]["trend"] == "flat"
+
+
+def test_the_strongest_strikes_above_and_below_are_followed():
+    """Support 24,000, then 24,050 from minute 5 on."""
+    strikes = [23900.0, 23950.0, 24000.0, 24050.0, 24100.0]
+    d = types.SimpleNamespace(symbol="NIFTY", date=DAY, expiry=EXP, strikes=np.array(strikes), n=10)
+
+    def run(steps, other=None):
+        maker, out = algo_days.Levels(SRConfig(), d, 5, 10), []
+        for m, oi in enumerate(steps):
+            puts = {k: (float(oi.get(k, 100)), float((other or steps)[m].get(k, 100))) for k in strikes}
+            s = maker.at(T0 + m * MIN, 24030.0, {k: (1000, 1000) if k == 24100 else (100, 100) for k in strikes}, puts)["support"]
+            out.append((s["strike"], s["events"][0]["up"], s["events"][0]["down"]))
+        return out
+    still = [{24000: 1000, 24050: 300, 23950: 300}] * 3
+    assert run(still)[-1] == (24000, "flat", "flat")
+    assert run(still + [{24000: 1000, 24050: 295, 23950: 400}])[-1] == (24000, "flat", "rising")
+    assert run(still + [{24000: 1000, 24050: 250, 23950: 300}])[-1] == (24000, "falling", "flat")
+    # OI alone gains: enough, and it is not compared with the volume
+    assert run(still + [{24000: 1000, 24050: 300, 23950: 400}], still + [{24000: 1000, 24050: 300, 23950: 300}])[-1][2] == "rising"
+    # after a shift the old level is compared with the moment of the shift, not with the time when it was the level
+    moved = still + [{24000: 1000, 24050: 1100}] * 4
+    got = run(moved)
+    assert got[-1] == (24050, None, "flat")       # no strike above it is looked at
+    assert run(moved + [{24000: 1060, 24050: 1100}])[-1] == (24050, None, "rising") and run(moved + [{24000: 900, 24050: 1100}])[-1] == (24050, None, "falling")
 
 
 def test_where_the_oi_moves():

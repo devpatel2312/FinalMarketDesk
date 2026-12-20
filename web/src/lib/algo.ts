@@ -8,13 +8,42 @@ export interface AlgoTouch { action: "BUY" | "SELL"; line: number; support: Ev; 
 export interface AlgoTrade extends AlgoTouch {
   entry_time: number; entry: number; target: number; stop: number | null;
   exit_time: number; exit: number; result: "TARGET" | "STOP" | "EVENT" | "DAY END" | "OPEN"; points: number; best: number; worst: number;
+  /** points as a part of the entry price */
+  pct: number;
+  /** the option bought for it; null = none could be bought */
+  option?: OptionResult | null;
 }
-export interface AlgoNote extends AlgoTouch { time: number; reason: "EVENTS" | "BLOOD BATH" | "BULL RUN" | "NO TARGET" | "SMALL TARGET" | "OI DOWN" | "OI UP" | "OI CHANGE DOWN" | "OI CHANGE UP" | "RESISTANCE WTT RISING" | "RESISTANCE WTB RISING" | "SUPPORT WTT RISING" | "SUPPORT WTB RISING" | "JUMPED" | "ABOVE RESISTANCE" | "BELOW SUPPORT" }
+export interface AlgoNote extends AlgoTouch { time: number; reason: "EVENTS" | "BLOOD BATH" | "BULL RUN" | "NO TARGET" | "SMALL TARGET" | "OI DOWN" | "OI UP" | "OI CHANGE DOWN" | "OI CHANGE UP" | "RESISTANCE WTT RISING" | "RESISTANCE WTB RISING" | "SUPPORT WTT RISING" | "SUPPORT WTB RISING" | "DAY BULLISH" | "DAY BEARISH" | "SUPPORT STILL BULLISH" | "RESISTANCE STILL BEARISH" | "JUMPED" | "ABOVE RESISTANCE" | "BELOW SUPPORT" }
+
+/** Bought at the ask, sold (or worth now) at the bid. money: for one lot. */
+export interface OptionResult { id: number; strike: number; type: "CE" | "PE"; paid: number; sold: number; pct: number; money: number }
+export interface AlgoOrder { id: number; strike: number; type: "CE" | "PE"; price: number; aim: number; aim_pct: number; line: number; goal: number; placed: number;
+  status: "WAITING" | "OPEN" | "SOLD" | "CANCELLED"; reason: string | null; ended: number | null; bought: number | null; paid: number | null; sold: number | null; pct: number | null; money: number | null }
+export type OrderGroup = "waiting" | "executed" | "cancelled";
+export const orderGroup = (o: Pick<AlgoOrder, "status">): OrderGroup => (o.status === "WAITING" ? "waiting" : o.status === "CANCELLED" ? "cancelled" : "executed");
+const WHY: Record<string, string> = { "DAY BULLISH": "no more sells today", "DAY BEARISH": "no more buys today", "NO LINE": "the price moved on to other lines", "PRICE CHANGED": "the option's price changed", "BETTER OPTION": "another strike is better now",
+  "NO OPTION": "no option to buy", "OTHER TRADE": "another trade began", "TIME OVER": "the trading time is over", "DAY END": "the market closed", JUMPED: "the price jumped over the line",
+  "SMALL TARGET": "the target is too near", "NO TARGET": "there is no next line", "ABOVE RESISTANCE": "the price is not below the resistance strike", "BELOW SUPPORT": "the price is not above the support strike" };
+/** Every other reason says that the events or the OI do not fit any more. */
+export const CANCELLED = (reason: string | null) => WHY[reason ?? ""] ?? (reason?.startsWith("OI") ? "the OI shift changed" : "the events changed");
 
 export const RESULT = { TARGET: "Target", STOP: "Stop loss", EVENT: "Event turned", "DAY END": "Day end", OPEN: "Open" } as const;
 /** "Sup (Strong) Shifted from Bottom (Bull Run) / Strong Res (Slightly Bearish)" */
 export function eventsText(x: Pick<AlgoTouch, "support" | "resistance">): string {
   return (["S", "R"] as const).map((side) => { const d = describe({ side, ...(side === "S" ? x.support : x.resistance) }); return `${d.name} (${d.signal})`; }).join(" / ");
+}
+
+/** How the trades of each signal ended: one row per direction and pair of events, the best first. */
+export interface SignalRow { key: string; action: "BUY" | "SELL"; text: string; trades: number; wins: number; points: number; pct: number; money: number | null; verdict: "friendly" | "not friendly" | "too few" }
+export const ENOUGH = 5;                             // trades before a signal is judged
+export function signalRows(trades: AlgoTrade[]): SignalRow[] {
+  const by = new Map<string, SignalRow>();
+  for (const t of trades) {
+    const text = eventsText(t), key = `${t.action} ${text}`;
+    const r = by.get(key) ?? { key, action: t.action, text, trades: 0, wins: 0, points: 0, pct: 0, money: null, verdict: "too few" as const };
+    by.set(key, { ...r, trades: r.trades + 1, wins: r.wins + (t.points > 0 ? 1 : 0), points: r.points + t.points, pct: r.pct + t.pct, money: t.option ? (r.money ?? 0) + t.option.money : r.money });
+  }
+  return [...by.values()].map((r) => ({ ...r, verdict: r.trades < ENOUGH ? "too few" as const : r.points > 0 ? "friendly" as const : "not friendly" as const })).sort((a, b) => b.points - a.points);
 }
 
 // ---------------------------------------------------------------- which events count
@@ -43,10 +72,14 @@ export interface AlgoPlan { target_points: number; stop_points: number;
   /** stop loss as a part of the distance to the target, in %; 0 = stop_points */
   stop_pct: number; from_time: string; to_time: string;
   /** traded only when the target is at least so many points away; 0 = every target */
-  min_target: number }
+  min_target: number;
+  /** cheaper options are not bought, in Rs */
+  option_min: number }
 export const STOPS = [{ pct: 0, label: "Points" }, { pct: 50, label: "Half of the target" }, { pct: 10, label: "10% of the target" }];
 export const MIN_TARGETS = [0, 30, 40, 50, 60, 90];
-export interface AlgoRules extends EventLists { check: "both" | "side" | "guard"; exit_on_event: boolean;
+export interface AlgoRules extends EventLists {
+  /** both: the own side agrees, and the other one too or it is giving way (giving_way on the server) */
+  check: "both" | "side" | "guard"; exit_on_event: boolean;
   /** minutes a losing trade waits for its entry price after the event turned; 0 = close at once */
   turn_wait: number; use_new: boolean; new_minutes: number; use_old: boolean; old_minutes: number;
   /** buy only below the option chain's resistance strike, sell only above its support strike */
@@ -55,13 +88,16 @@ export interface AlgoRules extends EventLists { check: "both" | "side" | "guard"
   use_trend: boolean; trend_minutes: number;
   /** only the trades that fit where CE and PE OI have moved since so many minutes ago */
   oi_shift: "off" | "oi" | "change" | "both"; shift_minutes: number;
+  /** no more sells today once both events were bullish for so many minutes in total; no more buys once both were bearish */
+  use_day: boolean; day_minutes: number;
   /** strikes past the price where the events' support and resistance strikes are looked for; 1 = as in the option chain */
   across: number }
-export const DEFAULT_RULES: AlgoRules = { check: "both", exit_on_event: false, turn_wait: 0, use_new: false, new_minutes: 5, use_old: false, old_minutes: 30, use_chain: false, use_trend: true, trend_minutes: 30, oi_shift: "off", shift_minutes: 30, across: 1, ...DEFAULT_EVENTS };
+export const DEFAULT_RULES: AlgoRules = { check: "both", exit_on_event: false, turn_wait: 0, use_new: false, new_minutes: 5, use_old: false, old_minutes: 30, use_chain: false, use_trend: true, trend_minutes: 30, oi_shift: "off", shift_minutes: 30, use_day: false, day_minutes: 30, across: 1, ...DEFAULT_EVENTS };
 /** `target_sizes`: the ticked sizes this setting was before; the smallest one is kept. */
 export const planOf = (saved: Partial<AlgoPlan & { target_sizes: number[] }> | undefined, mcx: boolean): AlgoPlan => ({
   target_points: saved?.target_points ?? 0, stop_points: saved?.stop_points ?? 0, stop_pct: saved?.stop_pct ?? 0,
   min_target: saved?.min_target ?? (saved?.target_sizes?.length ? Math.min(...saved.target_sizes) : 0),
+  option_min: saved?.option_min ?? 5,
   from_time: saved?.from_time ?? (mcx ? "09:05" : "09:20"), to_time: saved?.to_time ?? (mcx ? "23:15" : "15:15") });
 
 /** When the events of the "Not used" list count after all, or null. */
@@ -75,9 +111,9 @@ export function problem(rules: AlgoRules, plan: AlgoPlan): string | null {
   if (plan.target_points && plan.target_points < plan.min_target)
     return `No trade is possible: your own target is ${plan.target_points} points, but you trade only ${plan.min_target} or more.`;
   const has = (use: "bullish" | "bearish", side: string) => rules[use].some((id) => id.startsWith(side));
-  const can = (use: "bullish" | "bearish", own: string, other: string) => has(use, own) && (rules.check !== "both" || has(use, other));
+  const listed = (side: string) => has("bullish", side) || has("bearish", side);
   if (rules.use_new || rules.use_old) return null;   // a not used event may still count while it is new or once it is old
-  if (!can("bullish", "S", "R") && !can("bearish", "R", "S"))
-    return rules.check === "both" ? "No trade is possible: a list needs at least one support and one resistance event." : "No trade is possible: add a bullish support event or a bearish resistance event.";
+  if ((!has("bullish", "S") && !has("bearish", "R")) || (rules.check === "both" && (!listed("S") || !listed("R"))))
+    return rules.check === "both" ? "No trade is possible: add a bullish support or a bearish resistance event, and at least one support and one resistance event." : "No trade is possible: add a bullish support event or a bearish resistance event.";
   return null;
 }

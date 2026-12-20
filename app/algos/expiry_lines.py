@@ -8,7 +8,18 @@
                in neither list is not used. With use_new such an event still counts, by its own signal,
                during the first new_minutes after it was created; with use_old from old_minutes after it was created on.
                The age of an event that was there at the open counts from the open.
-                 check = "both"  a BUY needs both events in the bullish list, a SELL both in the bearish list.
+                 check = "both"  a BUY with both events in the bullish list, a SELL with both in the bearish list. The own
+                                 side (BUY: support, SELL: resistance) must always agree. When the other one does not, it must
+                                 be giving way, see giving_way():
+                                   its event          SELL, support is bullish           BUY, resistance is bearish
+                                   Strong             a lower strike gains, no higher    a higher strike gains, no lower
+                                   WTT / WTB          the WTT % is not rising            the WTB % is not rising
+                                   just shifted       from the bottom: no higher strike  from the top: no lower strike gains, the
+                                                      gains, the old one does not fade   old one does not fade
+                                   shifted + Strong   like Strong                        like Strong
+                                   any other          no trade                           no trade
+                                 "gains": the % of the strongest strike there is higher than trend_minutes ago (than when the
+                                 level moved, if that is later).
                  check = "side"  a BUY looks at the support event only, a SELL at the resistance event only.
                  check = "guard" like "side", but never a BUY while either side has shifted from the top (2x Bearish, Blood
                                  Bath, 2x Blood Bath) and never a SELL while either side has shifted from the
@@ -24,6 +35,8 @@
                  CE up (away from the price) -> BUY only, CE down (to the price) -> SELL only.
                  CE and PE both up -> BUY only, both down -> SELL only, both to the price (CE down, PE up) -> both.
                  CE stable: PE up -> BUY only, PE down -> SELL only. Both stable -> both.
+               With use_day a direction can be over for the whole day: once support and resistance have both been in the bullish list
+               for day_minutes in total since the open, no SELL until the close; both in the bearish list: no BUY.
    2. LINES    The 18 lines around the last expiry's closing price: each is further out than the one before
                by 30, 60, 90, 120, 180, 270, 300, 360, 450 (30, 90, 180 ... 1860 from the close). A line below the price is a
                support, a line above it a resistance:
@@ -62,19 +75,20 @@ import re
 from datetime import datetime
 from itertools import accumulate
 
+from ..algo_options import Desk, summary as option_summary
 from ..settings import IST
 from ..sr_events import RISES, direction, state_for
 
 ID = "expiry_lines"
 NAME = "Events + last expiry lines"
 ABOUT = ("When the support and resistance events are bullish it waits for price to come down to a last expiry line and buys. "
-         "When they are bearish it waits for price to come up to a line and sells.")
+         "When they are bearish it waits for price to come up to a line and sells. When only the other side disagrees, it must be giving way.")
 
 # every event as "S_WTT", "R_TOP_STRONG", ...: side, where the level came from, state
 EVENTS = {f"{side}_{origin + '_' if origin else ''}{state}": direction(side, state, origin)
           for side in "SR" for origin in (None, "TOP", "BOTTOM") for state in ("SHIFT", "STRONG", "WTT", "WTB") if origin or state != "SHIFT"}
 DEFAULTS = {"check": "both", "bullish": [k for k, d in EVENTS.items() if d > 0], "bearish": [k for k, d in EVENTS.items() if d < 0],
-            "from_time": "09:20", "to_time": "15:15", "use_new": False, "new_minutes": 5, "use_old": False, "old_minutes": 30, "target_points": 0, "stop_points": 0, "stop_pct": 0, "min_target": 0, "use_chain": False, "use_trend": True, "trend_minutes": 30, "oi_shift": "off", "shift_minutes": 30,
+            "from_time": "09:20", "to_time": "15:15", "use_new": False, "new_minutes": 5, "use_old": False, "old_minutes": 30, "target_points": 0, "stop_points": 0, "stop_pct": 0, "min_target": 0, "option_min": 5, "use_chain": False, "use_trend": True, "trend_minutes": 30, "oi_shift": "off", "shift_minutes": 30, "use_day": False, "day_minutes": 30,
             "exit_on_event": False, "turn_wait": 0, "rise": 5,
             "across": 1}                    # strikes past the price where support / resistance may be; 1 = as in the option chain
 
@@ -103,10 +117,10 @@ def clean(given: dict) -> dict:
             raise ValueError(f"{k} must be HH:MM")
     if cfg["from_time"] >= cfg["to_time"]:
         raise ValueError("the start time must be before the end time")
-    for k, low, high in (("target_points", 0, 100_000), ("stop_points", 0, 100_000), ("stop_pct", 0, 1000), ("min_target", 0, 100_000), ("turn_wait", 0, 600), ("trend_minutes", 1, 600), ("shift_minutes", 1, 600), ("new_minutes", 1, 600), ("old_minutes", 1, 600), ("rise", RISES[0], RISES[-1]), ("across", 1, 10)):
+    for k, low, high in (("target_points", 0, 100_000), ("stop_points", 0, 100_000), ("stop_pct", 0, 1000), ("min_target", 0, 100_000), ("option_min", 0, 100_000), ("turn_wait", 0, 600), ("trend_minutes", 1, 600), ("shift_minutes", 1, 600), ("day_minutes", 1, 600), ("new_minutes", 1, 600), ("old_minutes", 1, 600), ("rise", RISES[0], RISES[-1]), ("across", 1, 10)):
         if isinstance(cfg[k], bool) or not isinstance(cfg[k], (int, float)) or not low <= cfg[k] <= high:
             raise ValueError(f"{k}: not a valid number")
-    return cfg | {"rise": int(cfg["rise"]), "across": int(cfg["across"]), "exit_on_event": bool(cfg["exit_on_event"]), "use_new": bool(cfg["use_new"]), "use_old": bool(cfg["use_old"]), "use_chain": bool(cfg["use_chain"]), "use_trend": bool(cfg["use_trend"]), "trend_minutes": int(cfg["trend_minutes"]), "shift_minutes": int(cfg["shift_minutes"])}
+    return cfg | {"rise": int(cfg["rise"]), "across": int(cfg["across"]), "exit_on_event": bool(cfg["exit_on_event"]), "use_new": bool(cfg["use_new"]), "use_old": bool(cfg["use_old"]), "use_chain": bool(cfg["use_chain"]), "use_trend": bool(cfg["use_trend"]), "use_day": bool(cfg["use_day"]), "trend_minutes": int(cfg["trend_minutes"]), "shift_minutes": int(cfg["shift_minutes"])}
 
 
 # ------------------------------------------------------------------------------
@@ -142,7 +156,7 @@ def read(levels: dict | None, cfg: dict, ages: Ages, s: int) -> dict | None:
             return None
         key = f"{code}_{now['origin'] + '_' if now['origin'] else ''}{now['state']}"
         out[code] = {"event": {"state": now["state"], "origin": now["origin"]},
-                     "strike": float(side["strike"]), "since": ages.since(code, side["strike"], now, s), "own": 0, "trend": now.get("trend"),
+                     "strike": float(side["strike"]), "since": ages.since(code, side["strike"], now, s), "own": 0, "trend": now.get("trend"), "up": now.get("up"), "down": now.get("down"),
                      "dir": 0 if now["moving"] else 1 if key in cfg["bullish"] else -1 if key in cfg["bearish"] else 0}
         if (cfg["use_new"] or cfg["use_old"]) and not now["moving"] and not out[code]["dir"]:
             out[code]["own"] = EVENTS[key]                   # counts while it is new or old enough, see way_of()
@@ -178,11 +192,31 @@ def preferred(ce: int, pe: int) -> int:
     return 0 if ce < 0 < pe else ce or pe
 
 
+def giving_way(side: dict, way: int) -> bool:
+    """The event of this side speaks against the trade. Is the level weak enough to trade all the same? `ahead`: the strikes in the
+    direction of the trade (SELL: below the level), `behind`: those that would move the level against it."""
+    ahead, behind = (side["down"], side["up"]) if way == SELL else (side["up"], side["down"])
+    origin, state = side["event"]["origin"], side["event"]["state"]
+    came = "BOTTOM" if way == SELL else "TOP"                # where a level that moved against the trade came from
+    if state == "STRONG" and origin in (None, came):
+        return ahead == "rising" and behind != "rising"
+    if state == RISING[way] and origin is None:
+        return side["trend"] != "rising"
+    if state == "SHIFT" and origin == came:                  # the old level is on the side `ahead`: while it fades, the new one gets strong
+        return ahead != "falling" and behind != "rising"
+    return False
+
+
 def refused(now: dict, way: int, price: float, cfg: dict, s: int) -> str | None:
     """Why a touched line is not traded, or None."""
     own, other = (now["S"], now["R"]) if way == BUY else (now["R"], now["S"])
-    if way_of(own, cfg, s) != way or (cfg["check"] == "both" and way_of(other, cfg, s) != way):
+    if way_of(own, cfg, s) != way:
         return "EVENTS"
+    if cfg["check"] == "both" and (says := way_of(other, cfg, s)) != way:
+        if not says:
+            return "EVENTS"
+        if not giving_way(other, way):
+            return "RESISTANCE STILL BEARISH" if way == BUY else "SUPPORT STILL BULLISH"
     if cfg["check"] == "guard" and -way in (strong(own["event"]), strong(other["event"])):
         return "BLOOD BATH" if way == BUY else "BULL RUN"
     if cfg["use_trend"]:
@@ -212,9 +246,10 @@ class Run:
     """One session. feed() takes the next seconds, view() tells where it stands, finish() closes it at the end of the day.
     The result does not depend on how the session is cut into pieces."""
 
-    def __init__(self, start: int, cfg: dict, expiry_close: float | None, level_step: int, index: bool = True):
+    def __init__(self, start: int, cfg: dict, expiry_close: float | None, level_step: int, index: bool = True, desk: Desk | None = None):
         self.start, self.cfg, self.level_step = start, cfg, level_step
         self.lines = expiry_lines(expiry_close)
+        self.desk = desk                             # the option orders that go with the trades
         self.too_far = TOO_FAR[index]
         self.first, self.until = second_of(start, cfg["from_time"]), second_of(start, cfg["to_time"])
         self.levels: list = []                       # S/R, one per level_step seconds
@@ -225,17 +260,19 @@ class Run:
         self.last: tuple[int, float] | None = None   # (second, price) of the newest price
         self.used: set = set()                       # lines that wait for a candle to close on the other side again
         self.now, self.at, self.ages = None, -1, Ages()
+        self.both = {BUY: 0, SELL: 0}                # seconds since the open in which both events were bullish / bearish
 
     def ms(self, s: int) -> int:
         return self.start + s * 1000
 
     def _close(self, s: int, price: float, why: str) -> None:
-        self.trades.append(self._result(self.trade, s, price, why))
+        self.trades.append(self._result(self.trade, s, price, why) | ({"option": self.desk.sell(s, why)} if self.desk else {}))
         self.trade = None
 
     def _result(self, trade: dict, s: int, price: float, why: str) -> dict:
         t = {k: v for k, v in trade.items() if k not in ("way", "turned")}
-        return t | {"exit_time": self.ms(s), "exit": price, "result": why, "points": round((price - t["entry"]) * trade["way"], 2)}
+        points = round((price - t["entry"]) * trade["way"], 2)
+        return t | {"exit_time": self.ms(s), "exit": price, "result": why, "points": points, "pct": round(points / t["entry"] * 100, 3)}
 
     def feed(self, prices, levels: list) -> None:
         """prices: one per second, NaN = none; levels: those of the steps that begin in these seconds."""
@@ -251,8 +288,11 @@ class Run:
                 self.used = {(way, line) for way, line in self.used if not (was - line) * way > 0}
             self.last = (s, price)
             i = min(s // self.level_step, len(self.levels) - 1)
-            if i != self.at:
+            fresh = i != self.at
+            if fresh:
                 self.at, self.now = i, read(self.levels[i], cfg, self.ages, s)
+                if self.now and (d := self.now["S"]["dir"]) and d == self.now["R"]["dir"]:
+                    self.both[d] += self.level_step
             now, trade = self.now, self.trade
 
             # ---- THE OPEN TRADE
@@ -276,7 +316,37 @@ class Run:
             # ---- A LINE IS TOUCHED
             elif was is not None and was != price and now and self.first <= s < self.until:
                 self._touch(s, was, price)
+            if self.desk and fresh and not self.trade:
+                self._plan(s, price)
         self.seconds += len(prices)
+
+    def _refused(self, way: int, price: float, goal: float | None, s: int) -> str | None:
+        """Why there is no trade at this price, or None."""
+        cfg = self.cfg
+        if no := refused(self.now, way, price, cfg, s):
+            return no
+        if cfg["use_day"] and self.both[-way] >= cfg["day_minutes"] * 60:
+            return "DAY BEARISH" if way == BUY else "DAY BULLISH"
+        if not cfg["target_points"] and (goal is None or (goal - price) * way <= 0):
+            return "NO TARGET"
+        return "SMALL TARGET" if round(cfg["target_points"] or (goal - price) * way, 2) < cfg["min_target"] else None
+
+    def _target(self, way: int, price: float, goal: float | None) -> float:
+        return round(price + way * self.cfg["target_points"], 2) if self.cfg["target_points"] else goal
+
+    def _plan(self, s: int, price: float) -> None:
+        """Which lines would be traded now? The next one on each side of the price."""
+        if s >= self.until:
+            self.desk.cancel_all(s, "TIME OVER")
+        elif s >= self.first and self.now:
+            wants = {}
+            for way in (BUY, SELL):
+                near = min((x for x in self.lines if x[0] == way and (price - x[1]) * way > 0 and x[:2] not in self.used),
+                           key=lambda x: (price - x[1]) * way, default=None)
+                if near:
+                    no = self._refused(way, near[1], near[2], s)
+                    wants[way] = near[1], None if no else self._target(way, near[1], near[2]), no
+            self.desk.plan(s, price, wants)
 
     def _touch(self, s: int, was: float, price: float) -> None:
         cfg, now, why = self.cfg, self.now, None
@@ -288,32 +358,35 @@ class Run:
                 continue
             facts = {"action": "BUY" if way == BUY else "SELL", "line": line,
                      "support": now["S"]["event"], "resistance": now["R"]["event"]}
-            no = refused(now, way, price, cfg, s)
-            if not no and not cfg["target_points"] and (goal is None or (goal - price) * way <= 0):
-                no = "NO TARGET"
-            if not no and round(cfg["target_points"] or (goal - price) * way, 2) < cfg["min_target"]:
-                no = "SMALL TARGET"
+            no = self._refused(way, price, goal, s)
             if not no and abs(price - line) > self.too_far * price:
                 no = "JUMPED"
             if no:
                 why = why or {**facts, "time": self.ms(s), "reason": no}
+                if self.desk:
+                    self.desk.touched(s, way, line, no)
             else:
-                target = round(price + way * cfg["target_points"], 2) if cfg["target_points"] else goal
+                target = self._target(way, price, goal)
                 stop = abs(target - price) * cfg["stop_pct"] / 100 or cfg["stop_points"]
                 self.trade = {**facts, "way": way, "turned": None, "entry_time": self.ms(s), "entry": price, "best": 0.0, "worst": 0.0,
                               "target": target,
                               "stop": round(price - way * stop, 2) if stop else None}
+                if self.desk:
+                    self.desk.buy(s, price, way, line, target)
         if why and not self.trade:
             self.notes.append(why)
 
     def finish(self) -> None:
         if self.trade:
             self._close(*self.last, "DAY END")
+        if self.desk and self.last:
+            self.desk.cancel_all(self.last[0], "DAY END")
 
     def view(self) -> dict:
         """trades: closed; open: the running one with its profit or loss at the newest price; at: how far the session is tested."""
         return {"trades": list(self.trades), "notes": list(self.notes), "summary": summary(self.trades),
-                "open": self._result(self.trade, *self.last, "OPEN") if self.trade else None,
+                "open": self._result(self.trade, *self.last, "OPEN") | ({"option": self.desk.result(self.last[0])} if self.desk else {}) if self.trade else None,
+                "orders": self.desk.view() if self.desk else [],
                 "at": self.ms(self.last[0]) if self.last else None}
 
 
@@ -336,4 +409,5 @@ def summary(trades: list[dict]) -> dict:
     return {"trades": len(trades), "wins": len(wins), "losses": sum(p < 0 for p in points),
             "win_pct": round(100 * len(wins) / len(trades)) if trades else None,
             "points": round(sum(points), 2), "average": round(sum(points) / len(points), 2) if points else None,
+            "pct": round(sum(t["pct"] for t in trades), 2), "option": option_summary(trades),
             "target": count("TARGET"), "stop": count("STOP"), "event": count("EVENT"), "day_end": count("DAY END")}

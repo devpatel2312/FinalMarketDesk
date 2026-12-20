@@ -26,19 +26,22 @@ from typing import AsyncIterator, Callable
 
 import numpy as np
 
+from .algo_options import Quotes
 from .orderflow.backfill import _at
 from .orderflow.models import OptType
 from .orderflow.normalize.nubra import PAISE
 from .price_check import JUMP, LEARN, PriceCheck, option_price
 from .replay import MAX_OPTIONS, SR_STEP_S, ReplayService
 from .sr_engine import SREngine, window
+from .sr_events import SHIFT_HOLD_MS
 
 log = logging.getLogger("algo.days")
 SHIFT_GAPS = 0.1              # OI has shifted when its average strike moved by more than this part of a strike gap
 FIELDS = ["cumulative_oi", "cumulative_volume"]
+FIELDS_OF = ("oi", "volume")  # the same two, as the levels call them
 QUOTES = ["l1bid", "l1ask"]
 CHECK_STRIKES = 5             # strikes around the price of a piece that check it
-VERSION = 2
+VERSION = 3
 TREND_POINTS = 1.0            # a WTT / WTB % that moved no more than this is stable (the same as the arrows of the chain)
 PIECES = 3                    # parts of a session that is loaded from Nubra
 PER_REQUEST = 10              # options per request: less data than one request of the historical view
@@ -66,6 +69,8 @@ class Day:
     ignored: int = 0                             # seconds left out because the index price was wrong
     future: str | None = None                    # MCX: the future behind the price
     last_expiry: dict = field(default_factory=dict)
+    lot: int = 1
+    quotes: Quotes | None = None                 # bid and ask of every leg, per second
 
 
 def _cuts(seconds: int) -> list[int]:
@@ -122,12 +127,15 @@ class OIShift:
 
 class Levels:
     """Support / resistance step by step, for one value of `rise`. With `trend` (minutes) a WTT / WTB also says whether the %
-    of its strike is rising, flat or falling compared with that long ago (with the open, when that is later). With `shift`
+    of its strike is rising, flat or falling compared with that long ago (with the open, when that is later), and each side says
+    the same of the strongest strike above its level ("up") and below it ("down"): who is trying to take over? With `shift`
     (minutes) the levels also say where the OI has moved since then (OIShift)."""
 
     def __init__(self, cfg, day: Day, rise: int, trend: int = 0, shift: int = 0):
         self.shift = OIShift(shift, cfg, float(np.diff(day.strikes).min()) if day.strikes.size > 1 else 0.0) if shift else None
         self.trend, self.past = trend, {c: deque() for c in "SR"}       # side -> (ts, {strike: (OI, volume)}, the highest of both)
+        self.win: dict[str, list] = {"S": [], "R": []}                  # the strikes in which the level is looked for now
+        self.taken: dict[str, list] = {"S": [], "R": []}                # (level, since when): the present one last, the one before it first
         self.day, self.today = day, day.date.isoformat()
         self.engine = SREngine(day.symbol, day.expiry.isoformat(), "spot", "ALGO", cfg, rises=(rise,))
         self.engine.set_step(day.strikes.tolist())
@@ -139,18 +147,43 @@ class Levels:
         if self.trend:
             for c, vals in (("S", puts), ("R", calls)):
                 self._remember(c, ts, price, vals)
-        return self._one(*(self._side(self.engine.sides[c].snapshot, self.past[c]) for c in "SR"),
+        return self._one(*(self._side(c, ts) for c in "SR"),
                          self.shift.at(ts, price, calls, puts) if self.shift else None)
 
     def _remember(self, side: str, ts: int, price: float, vals: dict) -> None:
         win = window(vals, price, side, self.engine.cfg.depth, self.engine.cfg.across)
-        past = self.past[side]
+        self.win[side], past = win, self.past[side]
         past.append((ts, vals, tuple(max((vals[k][i] for k in win), default=0) for i in (0, 1))))
         while len(past) > 1 and past[1][0] <= ts - self.trend * 60_000:
             past.popleft()
 
+    def _since(self, side: str, strike: float, ts: int) -> int:
+        """When the side's level moved to this strike (a move that did not last is forgotten); 0 = it has not moved."""
+        taken = self.taken[side]
+        if not taken:
+            taken.append((strike, 0))
+        elif taken[-1][0] != strike:
+            if len(taken) > 1 and taken[0][0] == strike and ts - taken[-1][1] < SHIFT_HOLD_MS:
+                taken.pop()
+            else:
+                self.taken[side] = [taken[-1], (strike, ts)]
+        return self.taken[side][-1][1]
+
+    def _rivals(self, side: str, level: float, since: int) -> tuple:
+        """Where the % of the strongest strike above and below the level goes: "rising", "flat", "falling", None = no strike there.
+        Compared from the moment the level moved, when that is later: before it the old level was at 100 % by itself. OI and volume
+        each have their own strongest strike, as far as the level was picked by them; one that rises is enough."""
+        past, metric = self.past[side], self.engine._lean_metric(self.engine.sides[side])
+        then, (_, vals, _) = next((x for x in past if x[0] >= since), past[-1]), past[-1]
+        out = []
+        for ks in ([k for k in self.win[side] if k > level], [k for k in self.win[side] if k < level]):
+            ways = {self._direction((then, past[-1]), max(ks, key=lambda k: (vals[k][i], -abs(k - level))), m) if ks else None
+                    for i, m in enumerate(FIELDS_OF) if metric in (m, "oi+vol", "either")}
+            out.append(next((w for w in ("rising", "falling", "flat") if w in ways), None))
+        return tuple(out)
+
     @staticmethod
-    def _direction(past: deque, strike: float, metric: str) -> str | None:
+    def _direction(past, strike: float, metric: str) -> str | None:
         """The % of one strike (of the highest OI or volume, never mixed) now against the oldest remembered one."""
         i, pct = int(metric == "volume"), []
         for _, vals, top in (past[0], past[-1]):
@@ -159,17 +192,19 @@ class Levels:
             pct.append(vals[strike][i] / top[i] * 100)
         return "rising" if pct[1] - pct[0] > TREND_POINTS else "falling" if pct[0] - pct[1] > TREND_POINTS else "flat"
 
-    @classmethod
-    def _side(cls, snap: dict, past: deque) -> tuple | None:
+    def _side(self, side: str, ts: int) -> tuple | None:
+        snap, past = self.engine.sides[side].snapshot, self.past[side]
         if not snap:
             return None
         e = snap["events"][0]                                           # one value of `rise`: one event
         weak = e["challenger"] if e["state"] in ("WTT", "WTB") else None
-        return snap["strike"], e["state"], e["origin"], weak, e["moving"], cls._direction(past, weak, e["metric"]) if past and weak is not None else None
+        since = self._since(side, snap["strike"], ts)
+        return (snap["strike"], e["state"], e["origin"], weak, e["moving"], self._direction(past, weak, e["metric"]) if past and weak is not None else None,
+                *(self._rivals(side, snap["strike"], since) if past else (None, None)))
 
     def _one(self, s: tuple | None, r: tuple | None, shift: tuple | None) -> dict:
         if (s, r, shift) not in self.seen:
-            full = lambda x: x and {"strike": x[0], "events": [dict(zip(("state", "origin", "challenger", "moving", "trend"), x[1:]), rises=None)]}
+            full = lambda x: x and {"strike": x[0], "events": [dict(zip(("state", "origin", "challenger", "moving", "trend", "up", "down"), x[1:]), rises=None)]}
             self.seen[s, r, shift] = {"support": full(s), "resistance": full(r), "oi_shift": shift and dict(zip(("oi", "change"), shift))}
         return self.seen[s, r, shift]
 
@@ -194,7 +229,7 @@ class AlgoDays:
     def __init__(self, replay: ReplayService, last_expiry):
         self.replay, self.last_expiry = replay, last_expiry
         self.dir = replay.dir.parent / "algo_days"
-        self.memory: OrderedDict[tuple, tuple] = OrderedDict()          # (key, rise, across, trend, shift) -> (Day, levels)
+        self.memory: OrderedDict[tuple, tuple] = OrderedDict()          # (key, rise, across, trend, shift) -> (Day, levels, its quotes packed)
         self.gate = asyncio.Semaphore(PARALLEL)
 
     async def stream(self, key: tuple, rise: int, progress: Callable[[int, int], None], across: int = 1, trend: int = 0,
@@ -206,7 +241,8 @@ class AlgoDays:
         hit = self.memory.get(kept)
         if hit:
             self.memory.move_to_end(kept)
-            yield hit[0], hit[0].price, hit[1], False
+            day = replace(hit[0], quotes=await asyncio.to_thread(Quotes.unpack, hit[2]))
+            yield day, day.price, hit[1], False
             return
         day = await asyncio.to_thread(self._stored, key)
         if day is None:
@@ -229,7 +265,8 @@ class AlgoDays:
         finally:
             await pieces.aclose()
         if day.complete:
-            self.memory[kept] = (replace(day, price=np.concatenate(right), oi=None, volume=None, options=None), made)
+            self.memory[kept] = (replace(day, price=np.concatenate(right), oi=None, volume=None, options=None, quotes=None), made,
+                                 await asyncio.to_thread(day.quotes.pack))
             while len(self.memory) > KEEP:
                 self.memory.popitem(last=False)
         elif time.time() * 1000 < day.close:
@@ -250,6 +287,7 @@ class AlgoDays:
             with gzip.open(self._path(key), "rb") as f:
                 version, day = pickle.load(f)                           # written by this app only
             if version == VERSION:
+                day.quotes = Quotes.unpack(day.quotes)
                 return day
         except FileNotFoundError:
             pass
@@ -261,10 +299,15 @@ class AlgoDays:
         step, price = slice(None, None, SR_STEP_S), _at(ds.idx_t, ds.idx_p, np.arange(ds.start, ds.end + 1000, 1000))
         strikes = np.array(sorted({o.inst.strike for o in ds.opts}))
         grid = lambda f: np.stack([np.nan_to_num(o.grid[f][step]) for o in ds.opts])
+        quotes = Quotes(len(ds.opts), price.size)
+        for j, o in enumerate(ds.opts):
+            for i, f in enumerate(("bid", "ask")):
+                quotes.data[i, j] = Quotes.paise(o.grid[f][:price.size])
         return Day(ds.symbol, ds.day, ds.start, ds.end, ds.expiry, ds.n, strikes,
                    [(o.inst.strike, o.inst.opt is OptType.CE) for o in ds.opts],
                    price, grid("oi"), grid("volume"), True, index := self._is_index(ds.symbol),
-                   self._checked(ds, price, strikes) if index and _jumps(price) else None, future=ds.fut_symbol)
+                   self._checked(ds, price, strikes) if index and _jumps(price) else None, future=ds.fut_symbol,
+                   lot=ds.lot, quotes=quotes)
 
     def _is_index(self, symbol: str) -> bool:
         return symbol in self.replay.core.s.c("india", "indices", default=[])
@@ -285,17 +328,17 @@ class AlgoDays:
             self.dir.mkdir(parents=True, exist_ok=True)
             tmp = self._path(key).with_suffix(".tmp")
             with gzip.open(tmp, "wb", compresslevel=3) as f:
-                pickle.dump((VERSION, day), f, protocol=pickle.HIGHEST_PROTOCOL)
+                pickle.dump((VERSION, replace(day, quotes=day.quotes.pack())), f, protocol=pickle.HIGHEST_PROTOCOL)
             tmp.replace(self._path(key))
         except OSError as e:
             log.warning("could not save %s: %s", self._path(key).name, e)
 
     # ------------------------------------------------------------------------------------- Nubra
-    async def _get(self, o: SimpleNamespace, insts: list, a: int, b: int, fields: list[str] = FIELDS) -> dict:
-        """Some options (OI and volume, or bid and ask), a .. b: {symbol: series}."""
+    async def _get(self, o: SimpleNamespace, insts: list, a: int, b: int) -> dict:
+        """Some options (OI, volume, bid and ask in one request), a .. b: {symbol: series}."""
         out: dict = {}
         async with self.gate:
-            async for _, got in o.rt.backfill._options(o.info.exchange, insts, a, b, fields, "1s", PER_REQUEST):
+            async for _, got in o.rt.backfill._options(o.info.exchange, insts, a, b, FIELDS + QUOTES, "1s", PER_REQUEST):
                 out.update(got)
         return out
 
@@ -330,12 +373,12 @@ class AlgoDays:
                 nonlocal got_parts
                 out: dict = {}
                 until = end if k == PIECES - 1 else ms(cuts[k + 1])
-                extra = job(self._quotes(o, insts, price[cuts[k] * SR_STEP_S:cuts[k + 1] * SR_STEP_S], ms(cuts[k]), until)) if check else None
                 for f in asyncio.as_completed([self._get(o, p, ms(cuts[k]), until) for p in parts]):
                     out.update(await f)
                     got_parts += 1
                     progress(got_parts, len(parts) * PIECES)
-                out["options"] = await extra if extra else None
+                if check:
+                    out["options"] = self._by_options(insts, out, price[cuts[k] * SR_STEP_S:cuts[k + 1] * SR_STEP_S], ms(cuts[k]))
                 return out
 
             next_job, day = job(piece(0)), None
@@ -350,15 +393,21 @@ class AlgoDays:
                     zeros = lambda: np.zeros((len(insts), total))
                     day = Day(o.u, o.day, o.start, o.close, o.expiry, o.n, np.array(sorted({i.strike for i in insts})),
                               [(i.strike, i.opt is OptType.CE) for i in insts], price, zeros(), zeros(), complete, index,
-                              np.full(price.size, np.nan) if check else None, future=future, last_expiry=await expiry_job)
+                              np.full(price.size, np.nan) if check else None, future=future, last_expiry=await expiry_job,
+                              lot=int(insts[0].lot_size or 1), quotes=Quotes(len(insts), price.size))
                 a, b = cuts[k], cuts[k + 1]
                 t = o.start + np.arange(a, b) * SR_STEP_S * 1000
+                sa, sb = a * SR_STEP_S, min(b * SR_STEP_S, price.size)
+                ts = o.start + np.arange(sa, sb) * 1000
                 for j, i in enumerate(insts):
                     ser = got.get(i.symbol) or {}
                     for f, grid in zip(FIELDS, (day.oi, day.volume)):
                         v = _at(*ser[f], t) if f in ser else np.full(t.size, np.nan)
                         # no update yet in this piece: the value before it
                         grid[j, a:b] = np.where(np.isfinite(v), v, grid[j, a - 1] if a else 0.0)
+                    for f, grid in zip(QUOTES, day.quotes.data):
+                        v = _at(*ser[f], ts) if f in ser else np.full(ts.size, np.nan)
+                        grid[j, sa:sb] = np.where(np.isfinite(v), Quotes.paise(v / PAISE), grid[j, sa - 1] if sa else -1)
                 if check:
                     day.options[a * SR_STEP_S:b * SR_STEP_S] = got["options"]
                 yield day, b
@@ -369,15 +418,11 @@ class AlgoDays:
                 t.cancel()
             await asyncio.gather(*tasks, return_exceptions=True)
 
-    async def _quotes(self, o: SimpleNamespace, insts: list, price: np.ndarray, a: int, b: int) -> np.ndarray:
-        """The index price according to the options around it, for the seconds of one piece (one more request)."""
+    @staticmethod
+    def _by_options(insts: list, got: dict, price: np.ndarray, a: int) -> np.ndarray:
+        """The index price according to the options around it, for the seconds of one piece (from a on)."""
         by = {(i.strike, i.opt is OptType.CE): i for i in insts}
         ks = [k for k in _around(np.array(sorted({i.strike for i in insts})), price) if (k, True) in by and (k, False) in by]
-        try:
-            got = await self._get(o, [by[k, c] for k in ks for c in (True, False)], a, b, QUOTES)
-        except Exception as e:                                          # the day can be tested without the check
-            log.warning("algo %s: option prices for the check: %s", o.u, e)
-            got = {}
         t = a + np.arange(price.size) * 1000
 
         def mid(i) -> np.ndarray:
@@ -392,6 +437,13 @@ class AlgoDays:
                for i in self.replay.core.sr._instruments(symbol, expiry)}
         ks = _around(np.array(sorted({k for k, _ in ltp if ltp.get((k, True)) and ltp.get((k, False))})), np.array([price]))
         return float(option_price(np.array(ks), *(np.array([[ltp[k, c]] for k in ks], float) for c in (True, False)), np.array([price]))[0])
+
+    def _live_quotes(self, day: Day, s: int) -> None:
+        by = {(i.strike, i.option_type == "CE"): i.instrument_id for i in self.replay.core.sr._instruments(day.symbol, day.expiry.isoformat())}
+        get = lambda leg, f: (self.replay.core.live.snapshot(by.get(leg)) or {}).get(f) or np.nan
+        new = Quotes.paise([[get(leg, f) for leg in day.legs] for f in ("bid", "ask")])
+        old = day.quotes.live[1] if day.quotes.live else day.quotes.data[:, :, -1]
+        day.quotes.live = (s, np.where(new > 0, new, old))              # no quote yet: the last one known
 
     async def _follow(self, day: Day, maker: Levels, seconds: int, steps: int, check: PriceCheck):
         """The running session from the app's live feed, until it closes."""
@@ -416,5 +468,6 @@ class AlgoDays:
                     options[-1] = self._live_options(sym, expiry, float(price))
                     prices = check.feed(prices, options)
                     day.ignored = check.ignored
+                self._live_quotes(day, s)
                 yield prices, levels
             await asyncio.sleep(1.02 - time.time() % 1)

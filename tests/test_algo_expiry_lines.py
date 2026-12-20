@@ -68,9 +68,50 @@ def test_a_line_is_support_from_above_and_resistance_from_below():
 def test_both_events_must_agree_or_only_the_own_side():
     mixed = levels(BULL, BEAR)
     r = go(day([25000, 24989], mixed))
-    assert r["trades"] == [] and why(r) == [("BUY", 24990, "EVENTS")]
+    assert r["trades"] == [] and why(r) == [("BUY", 24990, "RESISTANCE STILL BEARISH")]
+    assert why(go(day([25000, 24989], levels(BEAR, BEAR)))) == [("BUY", 24990, "EVENTS")]
     assert brief(go(day([25000, 24989, 25052], mixed), check="side"))[0][0] == "BUY"
     assert go(day([25000, 24989], levels(BEAR, BULL)), check="side")["trades"] == []
+
+
+def test_when_the_sides_disagree_the_one_against_the_trade_must_give_way():
+    """Every case, for SELL against a bullish support; BUY against a bearish resistance is its mirror image."""
+    flip = {"WTT": "WTB", "TOP": "BOTTOM", "BOTTOM": "TOP", "STRONG": "STRONG", "SHIFT": "SHIFT", None: None}
+    ways = ("rising", "flat", "falling")
+
+    def trades(way, against, origin, state, up, down, trend=None):
+        lv = levels(BULL, BULL) if way == "BUY" else levels(BEAR, BEAR)
+        if way == "BUY":
+            origin, state, up, down = flip[origin], flip[state], down, up
+        e = side(state, origin, strike=lv[against]["strike"])
+        e["events"][0].update(up=up, down=down, trend=trend)
+        code = f"{against[0].upper()}_{origin + '_' if origin else ''}{state}"
+        lists = {"bullish": ["S_BOTTOM_STRONG", "R_BOTTOM_STRONG"], "bearish": ["S_TOP_STRONG", "R_TOP_STRONG"]}
+        mine = "bearish" if way == "BUY" else "bullish"
+        if code not in lists[mine]:
+            lists[mine].append(code)
+        r = go(day([25000, 24989] if way == "BUY" else [25000, 25051], {**lv, against: e}), use_trend=False, **lists)
+        assert r["trades"] or why(r)[0][2] == f"{against.upper()} STILL {'BEARISH' if way == 'BUY' else 'BULLISH'}"
+        return len(r["trades"]) == 1
+    for way, against in (("SELL", "support"), ("BUY", "resistance")):
+        ask = lambda *a, **kw: trades(way, against, *a, **kw)
+        for up in (*ways, None):
+            for down in (*ways, None):
+                for origin in (None, "BOTTOM"):                                                           # 1 and 4
+                    assert ask(origin, "STRONG", up, down) == (down == "rising" and up != "rising")
+                assert ask("BOTTOM", "SHIFT", up, down) == (up != "rising" and down != "falling")         # 3
+                assert not ask("BOTTOM", "WTT", up, down, trend="falling") and not ask("TOP", "WTT", up, down, trend="falling")      # 5 and 6
+        assert [ask(None, "WTT", "flat", "flat", trend=t) for t in ways] == [False, True, True]           # 2
+
+
+def test_the_own_side_must_agree():
+    """Support bearish and resistance bullish is no trade, also while both are weak."""
+    e = lambda state, origin: levels({"state": state}, {"state": origin})
+    weak = e("WTB", "WTT")
+    for name in ("support", "resistance"):
+        weak[name]["events"][0].update(trend="falling", up="flat", down="flat")
+    assert why(go(day([25000, 24989], weak))) == [("BUY", 24990, "EVENTS")]
+    assert why(go(day([25000, 25051], weak))) == [("SELL", 25050, "EVENTS")]
 
 
 def test_own_side_but_never_against_a_run():
@@ -212,6 +253,20 @@ def test_no_trade_while_the_percentage_of_a_wtt_or_wtb_is_rising():
     assert first("BUY", "WTB", "WTB", "rising", use_trend=False) == "BUY"
     with pytest.raises(ValueError):
         algo.clean({"trend_minutes": 0})
+
+
+def test_a_direction_can_be_over_for_the_whole_day():
+    bull, bear, mixed = levels(), levels(BEAR, BEAR), levels(BULL, BEAR)
+    path = [25000] * 5 + [25051, 24988]                                                                       # bearish again when the line is touched
+    sell = lambda *lv, **kw: go(day(path, *lv, bear), use_day=True, **kw)
+    assert why(sell(bull, bull, bull, day_minutes=3))[0] == ("SELL", 25050, "DAY BULLISH")
+    assert why(sell(bull, bear, bull, bear, bull, day_minutes=3))[0] == ("SELL", 25050, "DAY BULLISH")         # added together
+    assert len(sell(bull, bull, bull, day_minutes=4)["trades"]) == 1 and len(sell(mixed, mixed, mixed, mixed, day_minutes=1)["trades"]) == 1
+    assert len(go(day(path, bull, bull, bull, bear), day_minutes=1)["trades"]) == 1                           # off at first
+    r = go(day([25000] * 5 + [24989, 25052], bear, bear, bear, bull), use_day=True, day_minutes=3)
+    assert why(r)[0] == ("BUY", 24990, "DAY BEARISH")
+    with pytest.raises(ValueError):
+        algo.clean({"day_minutes": 0})
 
 
 def test_lines_are_used_one_by_one_and_again_after_a_candle_closed_back():
