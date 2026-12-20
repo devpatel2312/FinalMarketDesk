@@ -293,7 +293,7 @@ def create_app(s: settings_mod.Settings | None = None) -> FastAPI:
 
     @app.get("/api/last-expiry")
     async def last_expiry_close(symbol: str, day: str | None = Query(None, alias="date")):
-        """Closing price on the last expiry day, for the chart's 16 lines around it (date: a past session)."""
+        """Closing price on the last expiry day, for the chart's lines around it (date: a past session)."""
         return await last_expiry.get(symbol, day)
 
     from .algo_test import AlgoTests, make_router as algo_router

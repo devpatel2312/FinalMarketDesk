@@ -12,7 +12,9 @@ import { type AlgoDay, type AlgoRun, type AlgoSummary, useAlgoRun } from "../lib
 import { hms } from "../replay/replay";
 
 interface Algo { id: string; name: string; about: string }
-const REASON = { "RESISTANCE WTT RISING": "no sell, resistance is trying to move to the top (WTT % is increasing)", "SUPPORT WTB RISING": "no buy, support is trying to move to the bottom (WTB % is increasing)",
+const REASON = { "OI DOWN": "no buy, OI is shifting to lower strikes", "OI UP": "no sell, OI is shifting to higher strikes",
+  "OI CHANGE DOWN": "no buy, OI change is shifting to lower strikes", "OI CHANGE UP": "no sell, OI change is shifting to higher strikes",
+  "RESISTANCE WTT RISING": "no sell, resistance is trying to move to the top (WTT % is increasing)", "SUPPORT WTB RISING": "no buy, support is trying to move to the bottom (WTB % is increasing)",
   "RESISTANCE WTB RISING": "no buy, resistance is trying to move to the bottom (WTB % is increasing)", "SUPPORT WTT RISING": "no sell, support is trying to move to the top (WTT % is increasing)",
   "ABOVE RESISTANCE": "no buy, the price was not below the resistance strike", "BELOW SUPPORT": "no sell, the price was not above the support strike",
   "SMALL TARGET": "the target was nearer than your smallest size", JUMPED: "the price jumped over the line and was already too far away", "BLOOD BATH": "no buy, one side has shifted from the top (2× Bearish, Blood Bath or 2× Blood Bath)", "BULL RUN": "no sell, one side has shifted from the bottom (2× Bullish, Bull Run or 2× Bull Run)", EVENTS: "the events were not in the right list",

@@ -34,6 +34,7 @@ from .replay import MAX_OPTIONS, SR_STEP_S, ReplayService
 from .sr_engine import SREngine, window
 
 log = logging.getLogger("algo.days")
+SHIFT_GAPS = 0.1              # OI has shifted when its average strike moved by more than this part of a strike gap
 FIELDS = ["cumulative_oi", "cumulative_volume"]
 QUOTES = ["l1bid", "l1ask"]
 CHECK_STRIKES = 5             # strikes around the price of a piece that check it
@@ -84,11 +85,48 @@ def _around(strikes: np.ndarray, price: np.ndarray) -> list[float]:
     return strikes[np.argsort(np.abs(strikes - np.median(p)), kind="stable")[:CHECK_STRIKES]].tolist() if p.size and strikes.size else []
 
 
+class OIShift:
+    """Where the OI moves: its average strike (each strike weighted with its OI) now against `minutes` ago, for CE and PE.
+    "change" is the same for the OI that was added since the open. Both moments use the same strikes, those in which the
+    resistance (CE) and the support (PE) are looked for now; a moving price alone is no shift."""
+
+    def __init__(self, minutes: int, cfg, gap: float):
+        self.minutes, self.cfg, self.gap = minutes, cfg, gap
+        self.past: deque = deque()                                      # (ts, CE {strike: OI}, PE {strike: OI})
+        self.first: tuple[dict, dict] = ({}, {})                        # OI at the open
+
+    def at(self, ts: int, price: float, calls: dict, puts: dict) -> tuple:
+        """((CE, PE) by OI, (CE, PE) by OI change): +1 to higher strikes, -1 to lower ones, 0 stable or not known."""
+        now = tuple({k: v[0] for k, v in side.items() if v[0] > 0} for side in (calls, puts))
+        for first, side in zip(self.first, now):
+            for k, oi in side.items():
+                first.setdefault(k, oi)
+        self.past.append((ts, *now))
+        while len(self.past) > 1 and self.past[1][0] <= ts - self.minutes * 60_000:
+            self.past.popleft()
+        out = ([], [])
+        for i, name in enumerate("RS"):
+            then, oi, first = self.past[0][i + 1], now[i], self.first[i]
+            ks = window([k for k in oi if k in then], price, name, self.cfg.depth, self.cfg.across)
+            out[0].append(self._moved(ks, then, oi))
+            out[1].append(self._moved(ks, *({k: max(0.0, x[k] - first[k]) for k in ks} for x in (then, oi))))
+        return tuple(out[0]), tuple(out[1])
+
+    def _moved(self, ks: list, then: dict, now: dict) -> int:
+        a, b = sum(then[k] for k in ks), sum(now[k] for k in ks)
+        if a <= 0 or b <= 0:
+            return 0
+        move = sum(k * now[k] for k in ks) / b - sum(k * then[k] for k in ks) / a
+        return 0 if abs(move) <= SHIFT_GAPS * self.gap else 1 if move > 0 else -1
+
+
 class Levels:
     """Support / resistance step by step, for one value of `rise`. With `trend` (minutes) a WTT / WTB also says whether the %
-    of its strike is rising, flat or falling compared with that long ago (with the open, when that is later)."""
+    of its strike is rising, flat or falling compared with that long ago (with the open, when that is later). With `shift`
+    (minutes) the levels also say where the OI has moved since then (OIShift)."""
 
-    def __init__(self, cfg, day: Day, rise: int, trend: int = 0):
+    def __init__(self, cfg, day: Day, rise: int, trend: int = 0, shift: int = 0):
+        self.shift = OIShift(shift, cfg, float(np.diff(day.strikes).min()) if day.strikes.size > 1 else 0.0) if shift else None
         self.trend, self.past = trend, {c: deque() for c in "SR"}       # side -> (ts, {strike: (OI, volume)}, the highest of both)
         self.day, self.today = day, day.date.isoformat()
         self.engine = SREngine(day.symbol, day.expiry.isoformat(), "spot", "ALGO", cfg, rises=(rise,))
@@ -101,7 +139,8 @@ class Levels:
         if self.trend:
             for c, vals in (("S", puts), ("R", calls)):
                 self._remember(c, ts, price, vals)
-        return self._one(*(self._side(self.engine.sides[c].snapshot, self.past[c]) for c in "SR"))
+        return self._one(*(self._side(self.engine.sides[c].snapshot, self.past[c]) for c in "SR"),
+                         self.shift.at(ts, price, calls, puts) if self.shift else None)
 
     def _remember(self, side: str, ts: int, price: float, vals: dict) -> None:
         win = window(vals, price, side, self.engine.cfg.depth, self.engine.cfg.across)
@@ -128,11 +167,11 @@ class Levels:
         weak = e["challenger"] if e["state"] in ("WTT", "WTB") else None
         return snap["strike"], e["state"], e["origin"], weak, e["moving"], cls._direction(past, weak, e["metric"]) if past and weak is not None else None
 
-    def _one(self, s: tuple | None, r: tuple | None) -> dict:
-        if (s, r) not in self.seen:
+    def _one(self, s: tuple | None, r: tuple | None, shift: tuple | None) -> dict:
+        if (s, r, shift) not in self.seen:
             full = lambda x: x and {"strike": x[0], "events": [dict(zip(("state", "origin", "challenger", "moving", "trend"), x[1:]), rises=None)]}
-            self.seen[s, r] = {"support": full(s), "resistance": full(r)}
-        return self.seen[s, r]
+            self.seen[s, r, shift] = {"support": full(s), "resistance": full(r), "oi_shift": shift and dict(zip(("oi", "change"), shift))}
+        return self.seen[s, r, shift]
 
     def steps(self, a: int, b: int) -> list[dict | None]:
         """Steps a .. b-1 of the stored day; None while there is no price."""
@@ -155,14 +194,15 @@ class AlgoDays:
     def __init__(self, replay: ReplayService, last_expiry):
         self.replay, self.last_expiry = replay, last_expiry
         self.dir = replay.dir.parent / "algo_days"
-        self.memory: OrderedDict[tuple, tuple] = OrderedDict()          # (key, rise, across, trend) -> (Day, levels)
+        self.memory: OrderedDict[tuple, tuple] = OrderedDict()          # (key, rise, across, trend, shift) -> (Day, levels)
         self.gate = asyncio.Semaphore(PARALLEL)
 
-    async def stream(self, key: tuple, rise: int, progress: Callable[[int, int], None], across: int = 1, trend: int = 0) -> AsyncIterator[tuple[Day, np.ndarray, list, bool]]:
+    async def stream(self, key: tuple, rise: int, progress: Callable[[int, int], None], across: int = 1, trend: int = 0,
+                     shift: int = 0) -> AsyncIterator[tuple[Day, np.ndarray, list, bool]]:
         """Yields (day, prices, levels, live): the next seconds and the levels of the steps that begin in them.
         across: strikes past the price in which support and resistance are looked for (SRConfig.across).
-        trend: minutes over which the % of a WTT / WTB is compared, 0 = not (Levels)."""
-        kept = (key, rise, across, trend)
+        trend: minutes over which the % of a WTT / WTB is compared, 0 = not (Levels). shift: the same for the OI (OIShift)."""
+        kept = (key, rise, across, trend, shift)
         hit = self.memory.get(kept)
         if hit:
             self.memory.move_to_end(kept)
@@ -178,7 +218,7 @@ class AlgoDays:
         try:
             async for day, steps in pieces:                             # `steps`: so far filled
                 if maker is None:
-                    maker = await asyncio.to_thread(Levels, replace(self.replay.core.sr.cfg, across=across), day, rise, trend)
+                    maker = await asyncio.to_thread(Levels, replace(self.replay.core.sr.cfg, across=across), day, rise, trend, shift)
                 new = await asyncio.to_thread(maker.steps, done, steps)
                 a, b = done * SR_STEP_S, min(steps * SR_STEP_S, day.price.size)
                 done = steps

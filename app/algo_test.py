@@ -114,7 +114,8 @@ class AlgoTests:
         try:
             self._set(run, day, state="loading")
             pieces = self.days.stream(key, run["settings"]["rise"], lambda n, of: self._set(run, day, progress=[n, of]), run["settings"]["across"],
-                                      run["settings"]["trend_minutes"] if run["settings"]["use_trend"] else 0)
+                                      run["settings"]["trend_minutes"] if run["settings"]["use_trend"] else 0,
+                                      run["settings"]["shift_minutes"] if run["settings"]["oi_shift"] != "off" else 0)
             async with aclosing(pieces):
                 async for d, prices, levels, live in pieces:
                     if job is None:

@@ -58,10 +58,10 @@ describe("lines on and off", () => {
     expect(names({ expected: false, second: false })).toEqual(["Resistance", "R WTT", "Support"]);
     expect(names({ levels: false, weak: false, expected: false })).toEqual(["S 2nd"]);
   });
-  it("draws 8 lines above and 8 below the last expiry's close, highest first", () => {
+  it("draws 9 lines above and 9 below the last expiry's close, highest first", () => {
     const l = expiryLines(25710.55);
-    expect(l.map((x) => Math.round(x.price - 25710.55))).toEqual([450, 360, 300, 270, 180, 120, 60, 30, -30, -60, -120, -180, -270, -300, -360, -450]);
-    expect([l[7].label, l[8].label]).toEqual(["+30  25,740.55", "\u221230  25,680.55"]);
+    expect(l.map((x) => Math.round(x.price - 25710.55))).toEqual([1860, 1410, 1050, 750, 480, 300, 180, 90, 30, -30, -90, -180, -300, -480, -750, -1050, -1410, -1860]);
+    expect([l[8].label, l[9].label]).toEqual(["+30  25,740.55", "\u221230  25,680.55"]);
     expect(expiryLines(null)).toEqual([]);
     expect(expiryLines(300).every((x) => x.price > 0)).toBe(true);
   });

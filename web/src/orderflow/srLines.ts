@@ -16,7 +16,7 @@ export const LINE_GROUPS = [
   { id: "weak", name: "WTT / WTB", tones: ["weak"] },
   { id: "second", name: "2nd highest", tones: ["second"] },
   { id: "book", name: "Book support / resistance", tones: ["bookSupport", "bookResistance"] },
-  { id: "expiry", name: "Last expiry \u00b1 16 lines", tones: [] },
+  { id: "expiry", name: "Last expiry \u00b1 18 lines", tones: [] },
 ] as const satisfies readonly { id: string; name: string; tones: readonly SrLine["tone"][] }[];
 export type LineGroup = (typeof LINE_GROUPS)[number]["id"];
 export type ShownLines = Record<LineGroup, boolean>;
@@ -25,8 +25,10 @@ export const DEFAULT_LINES: ShownLines = { levels: true, expected: true, weak: t
 export const shownOnly = (lines: SrLine[], on: ShownLines): SrLine[] =>
   lines.filter((l) => LINE_GROUPS.some((g) => on[g.id] && (g.tones as readonly string[]).includes(l.tone)));
 
-/** Points above and below the closing price of the last expiry. */
-export const EXPIRY_STEPS = [30, 60, 120, 180, 270, 300, 360, 450];
+/** From line to line, the first from the closing price of the last expiry (the same in app/algos/expiry_lines.py). */
+const EXPIRY_GAPS = [30, 60, 90, 120, 180, 270, 300, 360, 450];
+/** Points above and below that price: 30, 90, 180, 300, 480, 750, 1050, 1410, 1860. */
+export const EXPIRY_STEPS = EXPIRY_GAPS.map((_, i) => EXPIRY_GAPS.slice(0, i + 1).reduce((a, b) => a + b, 0));
 export interface ExpiryLine { price: number; label: string }
 export function expiryLines(close: number | null | undefined): ExpiryLine[] {
   if (!close) return [];

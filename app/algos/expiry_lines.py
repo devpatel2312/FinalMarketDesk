@@ -19,7 +19,13 @@
                (RISING; stable or falling is fine):
                  no BUY   while the support or the resistance is trying to move to the bottom (WTB and rising).
                  no SELL  while the support or the resistance is trying to move to the top (WTT and rising).
-   2. LINES    The 16 lines around the last expiry's closing price. A line below the price is a
+               With oi_shift ("oi", "change" = OI added since the open, "both" = each must allow it) the average strike of the
+               CE OI and of the PE OI now is compared with shift_minutes ago, see preferred():
+                 CE up (away from the price) -> BUY only, CE down (to the price) -> SELL only.
+                 CE and PE both up -> BUY only, both down -> SELL only, both to the price (CE down, PE up) -> both.
+                 CE stable: PE up -> BUY only, PE down -> SELL only. Both stable -> both.
+   2. LINES    The 18 lines around the last expiry's closing price: each is further out than the one before
+               by 30, 60, 90, 120, 180, 270, 300, 360, 450 (30, 90, 180 ... 1860 from the close). A line below the price is a
                support, a line above it a resistance:
                  Price comes down to a line -> BUY,  target the next line above
                  Price comes up to a line   -> SELL, target the next line below
@@ -54,6 +60,7 @@ from __future__ import annotations
 
 import re
 from datetime import datetime
+from itertools import accumulate
 
 from ..settings import IST
 from ..sr_events import RISES, direction, state_for
@@ -67,11 +74,14 @@ ABOUT = ("When the support and resistance events are bullish it waits for price 
 EVENTS = {f"{side}_{origin + '_' if origin else ''}{state}": direction(side, state, origin)
           for side in "SR" for origin in (None, "TOP", "BOTTOM") for state in ("SHIFT", "STRONG", "WTT", "WTB") if origin or state != "SHIFT"}
 DEFAULTS = {"check": "both", "bullish": [k for k, d in EVENTS.items() if d > 0], "bearish": [k for k, d in EVENTS.items() if d < 0],
-            "from_time": "09:20", "to_time": "15:15", "use_new": False, "new_minutes": 5, "use_old": False, "old_minutes": 30, "target_points": 0, "stop_points": 0, "stop_pct": 0, "min_target": 0, "use_chain": False, "use_trend": True, "trend_minutes": 30, "exit_on_event": False, "turn_wait": 0, "rise": 5,
+            "from_time": "09:20", "to_time": "15:15", "use_new": False, "new_minutes": 5, "use_old": False, "old_minutes": 30, "target_points": 0, "stop_points": 0, "stop_pct": 0, "min_target": 0, "use_chain": False, "use_trend": True, "trend_minutes": 30, "oi_shift": "off", "shift_minutes": 30,
+            "exit_on_event": False, "turn_wait": 0, "rise": 5,
             "across": 1}                    # strikes past the price where support / resistance may be; 1 = as in the option chain
 
-EXPIRY_STEPS = (30, 60, 120, 180, 270, 300, 360, 450)         # the same as on the chart (web/src/orderflow/srLines.ts)
+EXPIRY_GAPS = (30, 60, 90, 120, 180, 270, 300, 360, 450)      # from line to line, the first from the close; the same as on the chart
+EXPIRY_STEPS = tuple(accumulate(EXPIRY_GAPS))                 # (web/src/orderflow/srLines.ts): 30, 90, 180, 300, 480, 750, 1050, 1410, 1860
 BUY, SELL = 1, -1
+OI_SHIFT = {"off": (), "oi": ("oi",), "change": ("change",), "both": ("oi", "change")}
 RISING = {BUY: "WTB", SELL: "WTT"}             # not traded while the % of this state rises, on either side
 TOO_FAR = {True: 0.00025, False: 0.001}       # of the price. Index: 21 points of SENSEX, 6 of NIFTY; others move in bigger steps
 
@@ -81,6 +91,8 @@ def clean(given: dict) -> dict:
     cfg = DEFAULTS | {k: v for k, v in (given or {}).items() if k in DEFAULTS}
     if cfg["check"] not in ("both", "side", "guard"):
         raise ValueError("check must be both, side or guard")
+    if cfg["oi_shift"] not in OI_SHIFT:
+        raise ValueError(f"oi_shift must be one of {list(OI_SHIFT)}")
     for k in ("bullish", "bearish"):
         if not isinstance(cfg[k], list) or not all(isinstance(x, str) and x in EVENTS for x in cfg[k]):
             raise ValueError(f"{k}: unknown event")
@@ -91,10 +103,10 @@ def clean(given: dict) -> dict:
             raise ValueError(f"{k} must be HH:MM")
     if cfg["from_time"] >= cfg["to_time"]:
         raise ValueError("the start time must be before the end time")
-    for k, low, high in (("target_points", 0, 100_000), ("stop_points", 0, 100_000), ("stop_pct", 0, 1000), ("min_target", 0, 100_000), ("turn_wait", 0, 600), ("trend_minutes", 1, 600), ("new_minutes", 1, 600), ("old_minutes", 1, 600), ("rise", RISES[0], RISES[-1]), ("across", 1, 10)):
+    for k, low, high in (("target_points", 0, 100_000), ("stop_points", 0, 100_000), ("stop_pct", 0, 1000), ("min_target", 0, 100_000), ("turn_wait", 0, 600), ("trend_minutes", 1, 600), ("shift_minutes", 1, 600), ("new_minutes", 1, 600), ("old_minutes", 1, 600), ("rise", RISES[0], RISES[-1]), ("across", 1, 10)):
         if isinstance(cfg[k], bool) or not isinstance(cfg[k], (int, float)) or not low <= cfg[k] <= high:
             raise ValueError(f"{k}: not a valid number")
-    return cfg | {"rise": int(cfg["rise"]), "across": int(cfg["across"]), "exit_on_event": bool(cfg["exit_on_event"]), "use_new": bool(cfg["use_new"]), "use_old": bool(cfg["use_old"]), "use_chain": bool(cfg["use_chain"]), "use_trend": bool(cfg["use_trend"]), "trend_minutes": int(cfg["trend_minutes"])}
+    return cfg | {"rise": int(cfg["rise"]), "across": int(cfg["across"]), "exit_on_event": bool(cfg["exit_on_event"]), "use_new": bool(cfg["use_new"]), "use_old": bool(cfg["use_old"]), "use_chain": bool(cfg["use_chain"]), "use_trend": bool(cfg["use_trend"]), "trend_minutes": int(cfg["trend_minutes"]), "shift_minutes": int(cfg["shift_minutes"])}
 
 
 # ------------------------------------------------------------------------------
@@ -134,6 +146,7 @@ def read(levels: dict | None, cfg: dict, ages: Ages, s: int) -> dict | None:
                      "dir": 0 if now["moving"] else 1 if key in cfg["bullish"] else -1 if key in cfg["bearish"] else 0}
         if (cfg["use_new"] or cfg["use_old"]) and not now["moving"] and not out[code]["dir"]:
             out[code]["own"] = EVENTS[key]                   # counts while it is new or old enough, see way_of()
+    out["shift"] = levels.get("oi_shift")
     return out
 
 
@@ -160,6 +173,11 @@ def strong(event: dict) -> int:
     return {("BOTTOM", "SHIFT"): 1, ("BOTTOM", "STRONG"): 1, ("BOTTOM", "WTT"): 1, ("TOP", "SHIFT"): -1, ("TOP", "STRONG"): -1, ("TOP", "WTB"): -1}.get((event["origin"], event["state"]), 0)
 
 
+def preferred(ce: int, pe: int) -> int:
+    """The trade the OI shift prefers: BUY, SELL or 0 = both. ce, pe: +1 moved to higher strikes, -1 to lower ones, 0 stable."""
+    return 0 if ce < 0 < pe else ce or pe
+
+
 def refused(now: dict, way: int, price: float, cfg: dict, s: int) -> str | None:
     """Why a touched line is not traded, or None."""
     own, other = (now["S"], now["R"]) if way == BUY else (now["R"], now["S"])
@@ -171,6 +189,9 @@ def refused(now: dict, way: int, price: float, cfg: dict, s: int) -> str | None:
         for code, name in (("S", "SUPPORT"), ("R", "RESISTANCE")):
             if now[code]["event"]["state"] == RISING[way] and now[code]["trend"] == "rising":
                 return f"{name} {RISING[way]} RISING"
+    for kind in OI_SHIFT[cfg["oi_shift"]]:
+        if now["shift"] and preferred(*now["shift"][kind]) == -way:
+            return f"{'OI' if kind == 'oi' else 'OI CHANGE'} {'DOWN' if way == BUY else 'UP'}"
     if cfg["use_chain"] and way == BUY and price >= now["R"]["strike"]:
         return "ABOVE RESISTANCE"
     if cfg["use_chain"] and way == SELL and price <= now["S"]["strike"]:

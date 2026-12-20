@@ -9,7 +9,7 @@ export interface AlgoTrade extends AlgoTouch {
   entry_time: number; entry: number; target: number; stop: number | null;
   exit_time: number; exit: number; result: "TARGET" | "STOP" | "EVENT" | "DAY END" | "OPEN"; points: number; best: number; worst: number;
 }
-export interface AlgoNote extends AlgoTouch { time: number; reason: "EVENTS" | "BLOOD BATH" | "BULL RUN" | "NO TARGET" | "SMALL TARGET" | "RESISTANCE WTT RISING" | "RESISTANCE WTB RISING" | "SUPPORT WTT RISING" | "SUPPORT WTB RISING" | "JUMPED" | "ABOVE RESISTANCE" | "BELOW SUPPORT" }
+export interface AlgoNote extends AlgoTouch { time: number; reason: "EVENTS" | "BLOOD BATH" | "BULL RUN" | "NO TARGET" | "SMALL TARGET" | "OI DOWN" | "OI UP" | "OI CHANGE DOWN" | "OI CHANGE UP" | "RESISTANCE WTT RISING" | "RESISTANCE WTB RISING" | "SUPPORT WTT RISING" | "SUPPORT WTB RISING" | "JUMPED" | "ABOVE RESISTANCE" | "BELOW SUPPORT" }
 
 export const RESULT = { TARGET: "Target", STOP: "Stop loss", EVENT: "Event turned", "DAY END": "Day end", OPEN: "Open" } as const;
 /** "Sup (Strong) Shifted from Bottom (Bull Run) / Strong Res (Slightly Bearish)" */
@@ -53,9 +53,11 @@ export interface AlgoRules extends EventLists { check: "both" | "side" | "guard"
   use_chain: boolean;
   /** no trade while the % of a WTT / WTB strike is higher than so many minutes ago (which ones: RISING on the server) */
   use_trend: boolean; trend_minutes: number;
+  /** only the trades that fit where CE and PE OI have moved since so many minutes ago */
+  oi_shift: "off" | "oi" | "change" | "both"; shift_minutes: number;
   /** strikes past the price where the events' support and resistance strikes are looked for; 1 = as in the option chain */
   across: number }
-export const DEFAULT_RULES: AlgoRules = { check: "both", exit_on_event: false, turn_wait: 0, use_new: false, new_minutes: 5, use_old: false, old_minutes: 30, use_chain: false, use_trend: true, trend_minutes: 30, across: 1, ...DEFAULT_EVENTS };
+export const DEFAULT_RULES: AlgoRules = { check: "both", exit_on_event: false, turn_wait: 0, use_new: false, new_minutes: 5, use_old: false, old_minutes: 30, use_chain: false, use_trend: true, trend_minutes: 30, oi_shift: "off", shift_minutes: 30, across: 1, ...DEFAULT_EVENTS };
 /** `target_sizes`: the ticked sizes this setting was before; the smallest one is kept. */
 export const planOf = (saved: Partial<AlgoPlan & { target_sizes: number[] }> | undefined, mcx: boolean): AlgoPlan => ({
   target_points: saved?.target_points ?? 0, stop_points: saved?.stop_points ?? 0, stop_pct: saved?.stop_pct ?? 0,

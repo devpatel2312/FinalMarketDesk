@@ -134,6 +134,14 @@ export function EventBoard({ api }: { api: Api }) {
           <span>No trade while support or resistance is moving the other way<span className="block text-[12px] text-muted">No buy while either one is trying to move to the bottom (WTB % increasing). No sell while either one is trying to move to the top (WTT % increasing). A stable or decreasing % is traded.</span></span></label>
         {rules.use_trend && <Points label="Compare with" unit="minutes ago" min={1} max={600} value={rules.trend_minutes} hint="Early in the day: with the market open" onChange={(n) => setRules({ trend_minutes: Math.round(n) })} />}
       </div>
+      <div className="flex flex-wrap items-start gap-x-5 gap-y-2">
+        <div className="text-[13.5px]">Trade with the OI shift
+          <div className="mt-1.5"><Segmented label="Trade with the OI shift" value={rules.oi_shift} onChange={(oi_shift) => setRules({ oi_shift })}
+            options={[{ value: "off", label: "Off" }, { value: "oi", label: "OI" }, { value: "change", label: "OI change" }, { value: "both", label: "Both" }]} /></div></div>
+        {rules.oi_shift !== "off" && <Points label="Compare OI with" unit="minutes ago" min={1} max={600} value={rules.shift_minutes} hint="Early in the day: with the market open" onChange={(n) => setRules({ shift_minutes: Math.round(n) })} />}
+        {rules.oi_shift !== "off" && <p className="max-w-[90ch] basis-full text-[12px] text-muted">Only buy: CE moves up (OTM), or CE is stable and PE moves up. Only sell: CE moves down, or CE is stable and PE moves down. Both: CE and PE both move to ATM, or both are stable.
+          {rules.oi_shift === "change" ? " OI change is the OI added since the market opened." : rules.oi_shift === "both" ? " OI and OI change must both allow the trade. OI change is the OI added since the market opened." : ""}</p>}
+      </div>
       <div className="grid gap-3 lg:grid-cols-3">
         {COLUMNS.map((c) => {
           const here = ALGO_EVENTS.filter((e) => useOf(rules, e.id) === c.use);

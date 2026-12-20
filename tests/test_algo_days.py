@@ -333,3 +333,28 @@ def test_the_percentage_of_a_wtt_strike_is_compared_with_the_past():
     assert {e["state"] for e in got[1:]} == {"WTT"} and got[-1]["challenger"] == 24050
     assert [got[m]["trend"] for m in (4, 5, 14, 15, 24, 25)] == ["flat", "rising", "rising", "flat", "flat", "falling"]
     assert {e["trend"] for e in run(0, path)} == {None} and run(10, [80] * 5 + [80.9] * 5)[-1]["trend"] == "flat"
+
+
+def test_where_the_oi_moves():
+    """CE from 25,000 up and PE from 25,000 down, 50 apart; price 24,990. First OI of the day, then more at some strikes."""
+    calls, puts = {25000.0: 1000, 25050.0: 1000, 25100.0: 1000}, {24900.0: 1000, 24950.0: 1000, 25000.0: 1000}
+
+    def run(*steps, minutes=10, price=24990.0):
+        o = algo_days.OIShift(minutes, SRConfig(), 50.0)
+        return [o.at(T0 + m * MIN, price, *({k: (float(v), 1.0) for k, v in {**side, **more}.items()} for side, more in zip((calls, puts), x))) for m, x in enumerate(steps)]
+    same = ({}, {})
+    assert run(same, same)[-1] == ((0, 0), (0, 0))
+    assert run(same, ({25100.0: 1500}, {24900.0: 1500}))[-1][0] == (1, -1)                                    # both away from the price
+    assert run(same, ({25000.0: 1500}, {25000.0: 1500}))[-1][0] == (-1, 1)                                    # both to the price
+    assert run(same, ({25100.0: 1100}, {}))[-1][0] == (0, 0)                                                  # 1.6 points: stable
+    # OI change: what was added first at 25,000 and then at 25,100. By all OI the last minute still is "up"
+    a, b = ({25000.0: 1200}, {}), ({25000.0: 1200, 25100.0: 1900}, {})
+    assert run(same, a)[-1][1] == (0, 0) and run(a, a, b, minutes=1)[-1][1] == (0, 0)                         # nothing to compare with yet
+    assert run(same, a, b, minutes=1)[-1] == ((1, 0), (1, 0))
+    # after the minutes it is compared with the new place: stable again
+    assert [x[0][0] for x in run(same, b, b, b, minutes=1)] == [0, 1, 0, 0]
+    # a moving price alone shifts nothing, and no OI is no shift
+    o = algo_days.OIShift(10, SRConfig(), 50.0)
+    book = [{k: (float(v), 1.0) for k, v in x.items()} for x in (calls, puts)]
+    assert [o.at(T0 + m * MIN, p, *book) for m, p in enumerate((24990.0, 25060.0, 24910.0))] == [((0, 0), (0, 0))] * 3
+    assert o.at(T0 + 4 * MIN, 24990.0, {}, {}) == ((0, 0), (0, 0))

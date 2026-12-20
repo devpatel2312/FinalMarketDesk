@@ -53,6 +53,13 @@ def test_there_are_11_events_for_each_side():
     assert len(algo.DEFAULTS["bullish"]) == len(algo.DEFAULTS["bearish"]) == 11
 
 
+def test_the_lines_add_up():
+    """A close of 25,000: 30 from it, then 60, 90, 120, 180, 270, 300, 360 and 450 further."""
+    up = [25030, 25090, 25180, 25300, 25480, 25750, 26050, 26410, 26860]
+    lines = [x for way, x, _ in algo.expiry_lines(25000) if way == algo.BUY]
+    assert lines == [50000 - x for x in reversed(up)] + up and lines[0] == 23140
+
+
 def test_a_line_is_support_from_above_and_resistance_from_below():
     assert brief(go(day([25000, 24989, 25052]))) == [("BUY", 24990, 24989, 25050, 25052, "TARGET", 63)]
     assert brief(go(day([25000, 25051, 24988], levels(BEAR, BEAR)))) == [("SELL", 25050, 25051, 24990, 24988, "TARGET", 63)]
@@ -86,11 +93,11 @@ def test_own_side_but_never_against_a_run():
 
 def test_a_price_that_jumped_over_the_line_is_no_touch():
     """SENSEX, 17 Dec 2026, 12:17:44: from 83,476.31 to 83,525.20 in a second, 45 points past the line at 83,479.77."""
-    r = algo.Run(T0, algo.clean({"from_time": "09:15"}), 83839.77, 10)
+    r = algo.Run(T0, algo.clean({"from_time": "09:15"}), 83509.77, 10)
     far = levels({**BEAR, "strike": 83000.0}, {**BEAR, "strike": 83600.0})
     r.feed([83476.31, 83525.20], [far])
     assert r.trade is None and why(r.view()) == [("SELL", 83479.77, "JUMPED")]
-    r = algo.Run(T0, algo.clean({"from_time": "09:15"}), 83839.77, 10)
+    r = algo.Run(T0, algo.clean({"from_time": "09:15"}), 83509.77, 10)
     r.feed([83476.31, 83495.0], [far])
     assert r.trade["entry"] == 83495.0                                                                        # 15 points: a fast but tradable touch
 
@@ -118,6 +125,27 @@ def test_own_target_and_stop_points():
     assert go(day([25000, 24990, 24500]))["trades"][0]["result"] == "DAY END"                                # 0 = no stop
 
 
+def test_the_oi_shift_allows_one_side_only():
+    up, down, flat = 1, -1, 0
+    table = {(up, flat): "BUY", (down, flat): "SELL", (down, up): "both", (down, down): "SELL", (up, up): "BUY", (up, down): "BUY",       # (CE, PE)
+             (flat, up): "BUY", (flat, down): "SELL", (flat, flat): "both"}
+
+    def trades(shift, mode):
+        buy, sell = (go(day(path, {**levels(e, e), "oi_shift": shift}), oi_shift=mode) for path, e in (([25000, 24989], BULL), ([25000, 25051], BEAR)))
+        return (buy, sell), {(True, True): "both", (True, False): "BUY", (False, True): "SELL", (False, False): "none"}[bool(buy["trades"]), bool(sell["trades"])]
+    for moved, want in table.items():
+        other = {"oi": (flat, flat), "change": moved}
+        assert trades({"oi": moved, "change": (flat, flat)}, "oi")[1] == trades(other, "change")[1] == trades(other, "both")[1] == want
+        assert trades(other, "oi")[1] == trades({"oi": moved, "change": moved}, "off")[1] == "both"
+    assert trades({"oi": (up, up), "change": (down, down)}, "both")[1] == "none"                              # they disagree: no trade
+    assert why(trades({"oi": (down, flat), "change": (up, up)}, "oi")[0][0])[0][2] == "OI DOWN"
+    assert why(trades({"oi": (down, flat), "change": (up, up)}, "change")[0][1])[0][2] == "OI CHANGE UP"
+    assert trades(None, "both")[1] == "both"                                                                  # not known
+    for bad in ({"oi_shift": "x"}, {"shift_minutes": 0}):
+        with pytest.raises(ValueError):
+            algo.clean(bad)
+
+
 def test_the_stop_can_be_a_part_of_the_target():
     stop = lambda path, lv=levels(), **kw: (lambda t: (t["target"], t["stop"], t["result"], t["points"]))(go(day(path, lv), **kw)["trades"][0])
     assert stop([25000, 24990, 24961, 24959], stop_pct=50) == (25050, 24960, "STOP", -31)                     # 60 to the next line: half is 30
@@ -131,13 +159,13 @@ def test_the_stop_can_be_a_part_of_the_target():
 
 def test_a_target_that_is_too_near_is_no_trade():
     buy = lambda path, n, **kw: go(day(path, levels({**BULL, "strike": path[1]}, {**BULL, "strike": 25600.0})), min_target=n, **kw)
-    middle, short, sizes = [25000, 24990, 25052], [24970, 24960, 24991], (0, 30, 40, 50, 60, 90)              # next line 60 and 30 points away
+    middle, wide, sizes = [25000, 24990, 25052], [24850, 24840, 24931], (0, 30, 40, 50, 60, 90)               # next line 60 and 90 points away
     assert [len(buy(middle, n)["trades"]) for n in sizes] == [1, 1, 1, 1, 1, 0]
-    assert [len(buy(short, n)["trades"]) for n in sizes] == [1, 1, 0, 0, 0, 0]
-    assert why(buy(short, 40))[0] == ("BUY", 24960, "SMALL TARGET")
+    assert [len(buy(wide, n)["trades"]) for n in sizes] == [1, 1, 1, 1, 1, 1]
+    assert why(buy(middle, 90))[0] == ("BUY", 24990, "SMALL TARGET")
     sell = lambda n: go(day([25000, 25050, 24988], levels(BEAR, BEAR)), min_target=n)
     assert len(sell(60)["trades"]) == 1 and why(sell(90))[0] == ("SELL", 25050, "SMALL TARGET")
-    assert [len(buy(short, n, target_points=45)["trades"]) for n in sizes] == [1, 1, 1, 0, 0, 0]              # own target
+    assert [len(buy(middle, n, target_points=45)["trades"]) for n in sizes] == [1, 1, 1, 0, 0, 0]             # own target
     with pytest.raises(ValueError):
         algo.clean({"min_target": -30})
 
@@ -187,17 +215,17 @@ def test_no_trade_while_the_percentage_of_a_wtt_or_wtb_is_rising():
 
 
 def test_lines_are_used_one_by_one_and_again_after_a_candle_closed_back():
-    r = go(day([25000, 24989, 24965, 24959]), stop_points=20)
-    assert [(t["line"], t["result"]) for t in r["trades"]] == [(24990, "STOP"), (24960, "DAY END")]
+    r = go(day([25000, 24989, 24965, 24929]), stop_points=20)
+    assert [(t["line"], t["result"]) for t in r["trades"]] == [(24990, "STOP"), (24930, "DAY END")]
     price = [25000] * 60 + [24990, 24974] + [24991, 24989] * 29 + [24995] * 60 + [24989] * 60
     d = SimpleNamespace(start=T0, price=price, level_step=10, levels=[levels()] * 24, expiry_close=CLOSE)
     assert [t["entry_time"] - T0 for t in go(d, stop_points=15)["trades"]] == [60_000, 180_000]
 
 
 def test_the_outermost_line_needs_own_target_points():
-    top = day([25475, 25469, 25500], levels({**BULL, "strike": 25450.0}, {**BULL, "strike": 25600.0}))                                                                          # 25,470 is the highest line
-    assert why(go(top))[0] == ("BUY", 25470, "NO TARGET") and brief(go(top, target_points=20))[0][4:] == (25500, "TARGET", 31)
-    assert len(algo.expiry_lines(300)) == 2 * 13 and algo.expiry_lines(None) == []                            # no prices at or below zero
+    top = day([26885, 26879, 26910])                                                                          # 26,880 is the highest line
+    assert why(go(top))[0] == ("BUY", 26880, "NO TARGET") and brief(go(top, target_points=20))[0][4:] == (26910, "TARGET", 31)
+    assert len(algo.expiry_lines(300)) == 2 * 12 and algo.expiry_lines(None) == []                            # no prices at or below zero
 
 
 def test_unsettled_and_missing_levels_do_not_trade():
@@ -279,7 +307,7 @@ def test_runner_reports_every_day_and_survives_a_bad_one():
 
     svc = AlgoTests(Replay(), None)
 
-    async def stream(key, rise, progress, across, trend):
+    async def stream(key, rise, progress, across, trend, shift):
         if key[1] == "2026-12-10":
             raise RuntimeError("no data")
         d = day([25000] * 6 + [24989, 25052])
