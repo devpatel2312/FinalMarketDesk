@@ -1,5 +1,5 @@
 import { expect, it } from "vitest";
-import { ALGO_EVENTS, DEFAULT_EVENTS, DEFAULT_RULES, eventsText, moveEvent, planOf, CANCELLED, orderGroup, problem, signalRows, type AlgoTrade, unusedCount, useOf } from "./algo";
+import { againstEvents, ALGO_EVENTS, canBeFriendly, losingControl, toggled, DEFAULT_EVENTS, DEFAULT_RULES, eventsText, moveEvent, planOf, CANCELLED, orderGroup, problem, rulesFor, signalRows, startRules, withStarts, type AlgoTrade, unusedCount, useOf } from "./algo";
 
 it("names the events of a trade", () => {
   expect(eventsText({ support: { state: "WTT", origin: null }, resistance: { state: "STRONG", origin: "TOP" } }))
@@ -20,6 +20,17 @@ it("keeps the plan per instrument, with the market's hours", () => {
   expect(planOf(undefined, false)).toEqual({ target_points: 0, stop_points: 0, min_target: 0, option_min: 5, stop_pct: 0, from_time: "09:20", to_time: "15:15" });
   expect(planOf({ target_points: 60, stop_points: 30 }, true)).toEqual({ target_points: 60, stop_points: 30, min_target: 0, option_min: 5, stop_pct: 0, from_time: "09:05", to_time: "23:15" });
 });
+it("keeps the rules per instrument", () => {
+  const shared = { exit_on_event: true }, own = { NIFTY: { never_today: [] } };
+  expect([rulesFor(own, shared, "NIFTY"), rulesFor(own, shared, "SENSEX"), rulesFor({}, {}, "GOLD")]).toEqual([{ ...DEFAULT_RULES, never_today: [] }, { ...DEFAULT_RULES, ...shared }, DEFAULT_RULES]);
+});
+it("puts in the starting setups of the three indices", () => {
+  const x = withStarts({ algoRulesOf: { NIFTY: { use_day: true }, GOLD: { across: 2 } }, algoPoints: { NIFTY: { stop_points: 30, target_points: 60, from_time: "10:00", option_min: 9 } } });
+  const start = { ...DEFAULT_RULES, exit_on_event: true };
+  expect([x.algoRulesOf.NIFTY, x.algoRulesOf.SENSEX, x.algoRulesOf.BANKNIFTY, x.algoRulesOf.GOLD]).toEqual([{ ...start, never_today: [] }, start, { ...start, never_today: [] }, { across: 2 }]);
+  expect(planOf(x.algoPoints.NIFTY, false)).toEqual({ target_points: 0, stop_points: 0, stop_pct: 0, min_target: 0, option_min: 9, from_time: "10:00", to_time: "15:15" });
+  expect([startRules("SENSEX"), startRules("GOLD")]).toEqual([start, DEFAULT_RULES]);
+});
 it("does not check the option chain strikes at first", () => { expect(DEFAULT_RULES.use_chain).toBe(false); });
 it("keeps the smallest of the target sizes ticked earlier", () => {
   expect([[60, 90], [30], []].map((target_sizes) => planOf({ target_sizes }, false).min_target)).toEqual([60, 30, 0]);
@@ -39,6 +50,18 @@ it("says when no trade is possible", () => {
   expect(problem(only(["S_WTT"]), plan)).toContain("one support and one resistance");
   expect([problem(only(["S_WTT", "R_WTT"]), plan), problem({ ...only(["S_WTT"]), check: "side" }, plan), problem({ ...only(["S_WTT"]), check: "guard" }, plan)]).toEqual([null, null, null]);
   expect([problem({ ...only([]), use_new: true }, plan), problem({ ...only([]), use_old: true }, plan)]).toEqual([null, null]);
+});
+it("offers the events that speak against the trade", () => {
+  const ids = (r: object, side: "S" | "R") => againstEvents({ ...DEFAULT_RULES, ...r }, side).map((e) => e.id);
+  expect(ids({}, "S").sort()).toEqual(["S_BOTTOM_SHIFT", "S_BOTTOM_STRONG", "S_BOTTOM_WTT", "S_STRONG", "S_TOP_WTT", "S_WTT"]);
+  expect(ids({}, "R").sort()).toEqual(["R_BOTTOM_WTB", "R_STRONG", "R_TOP_SHIFT", "R_TOP_STRONG", "R_TOP_WTB", "R_WTB"]);
+  const moved = moveEvent(DEFAULT_EVENTS, "S_WTT", "unused");
+  expect([ids(moved, "S").includes("S_WTT"), ids({ ...moved, never_today: ["S_WTT"] }, "S").includes("S_WTT")]).toEqual([false, true]);       // a ticked one can still be unticked
+  expect(DEFAULT_RULES.friendly.every((id) => canBeFriendly(ALGO_EVENTS.find((e) => e.id === id)!))).toBe(true);
+  const runs = ["S_BOTTOM_STRONG", "S_BOTTOM_WTT", "R_TOP_STRONG", "R_TOP_WTB"];
+  expect([...DEFAULT_RULES.decreasing, ...runs].sort()).toEqual([...ids({}, "S"), ...ids({}, "R")].sort());                    // all but Bull Run and Blood Bath
+  expect([toggled(["S_WTT"], "S_WTT"), toggled([], "S_WTT")]).toEqual([[], ["S_WTT"]]);
+  expect(losingControl({ id: "S_WTT", side: "S", state: "WTT", origin: null })).toBe("its WTT % is decreasing");
 });
 it("says what became of an order", () => {
   expect((["WAITING", "OPEN", "SOLD", "CANCELLED"] as const).map((status) => orderGroup({ status }))).toEqual(["waiting", "executed", "executed", "cancelled"]);

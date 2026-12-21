@@ -7,7 +7,8 @@ import { api, qs, useConfig } from "../lib/api";
 import { indian } from "../lib/format";
 import { DayCalendar } from "../replay/DayCalendar";
 import { OrderList, percent, rupees } from "../components/AlgoOrders";
-import { AlgoPlanForm, EventBoard, useAlgoSettings } from "../components/AlgoSettings";
+import { AgainstRules } from "../components/AgainstRules";
+import { AlgoPlanForm, EventBoard, MoreRules, useAlgoSettings } from "../components/AlgoSettings";
 import { type AlgoTrade, ENOUGH, eventsText, problem, RESULT, signalRows } from "../lib/algo";
 import { type AlgoDay, type AlgoRun, type AlgoSummary, useAlgoRun } from "../lib/algoRun";
 import { hms } from "../replay/replay";
@@ -17,9 +18,10 @@ const REASON = { "OI DOWN": "no buy, OI is shifting to lower strikes", "OI UP": 
   "OI CHANGE DOWN": "no buy, OI change is shifting to lower strikes", "OI CHANGE UP": "no sell, OI change is shifting to higher strikes",
   "RESISTANCE WTT RISING": "no sell, resistance is trying to move to the top (WTT % is increasing)", "SUPPORT WTB RISING": "no buy, support is trying to move to the bottom (WTB % is increasing)",
   "RESISTANCE WTB RISING": "no buy, resistance is trying to move to the bottom (WTB % is increasing)", "SUPPORT WTT RISING": "no sell, support is trying to move to the top (WTT % is increasing)",
-  "DAY BULLISH": "no more sells today, support and resistance were both bullish for too long", "DAY BEARISH": "no more buys today, support and resistance were both bearish for too long",
-  "SUPPORT STILL BULLISH": "no sell, support is bullish and not getting weak",
-  "RESISTANCE STILL BEARISH": "no buy, resistance is bearish and not getting weak",
+  "DAY BULLISH": "no more sells today, support was bullish for too long", "DAY BEARISH": "no more buys today, resistance was bearish for too long",
+  "NEVER TODAY": "over for today, a ticked event has appeared on the other side",
+  "SUPPORT STILL BULLISH": "no sell, support is bullish and not friendly, stable or losing control",
+  "RESISTANCE STILL BEARISH": "no buy, resistance is bearish and not friendly, stable or losing control",
   "ABOVE RESISTANCE": "no buy, the price was not below the resistance strike", "BELOW SUPPORT": "no sell, the price was not above the support strike",
   "SMALL TARGET": "the target was nearer than your smallest size", JUMPED: "the price jumped over the line and was already too far away", "BLOOD BATH": "no buy, one side has shifted from the top (2× Bearish, Blood Bath or 2× Blood Bath)", "BULL RUN": "no sell, one side has shifted from the bottom (2× Bullish, Bull Run or 2× Bull Run)", EVENTS: "the events did not allow this trade",
   "NO TARGET": "there is no next line, or the price had already passed it" } as const;
@@ -194,7 +196,9 @@ export default function AlgoTestPage() {
           </div>
         </div>
       </section>
-      <EventBoard api={alg} />
+      <EventBoard key={`e${symbol}`} api={alg} />
+      <AgainstRules key={`a${symbol}`} api={alg} />
+      <MoreRules key={`m${symbol}`} api={alg} />
       {lost && <p role="alert" className="text-[13px] text-down">{lost}</p>}
       {r && <div key={r.id} ref={results} className="min-h-screen scroll-mt-4 space-y-4">
         <p role="status" className="text-[13.5px] text-muted"><b className="text-ink">{r.symbol}</b> · {r.name} · {r.days.filter((d) => d.state === "done" || d.state === "error").length} of {r.days.length} days{r.state === "stopped" ? " · stopped" : ""}</p>

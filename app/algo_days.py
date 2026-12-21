@@ -129,9 +129,11 @@ class Levels:
     """Support / resistance step by step, for one value of `rise`. With `trend` (minutes) a WTT / WTB also says whether the %
     of its strike is rising, flat or falling compared with that long ago (with the open, when that is later), and each side says
     the same of the strongest strike above its level ("up") and below it ("down"): who is trying to take over? With `shift`
-    (minutes) the levels also say where the OI has moved since then (OIShift)."""
+    (minutes) the levels also say where the OI has moved since then (OIShift). With `hold` (minutes) the event also has "steady":
+    the same three directions (trend, up, down) over that longer time, None until the level has been there for all of it."""
 
-    def __init__(self, cfg, day: Day, rise: int, trend: int = 0, shift: int = 0):
+    def __init__(self, cfg, day: Day, rise: int, trend: int = 0, shift: int = 0, hold: int = 0):
+        self.hold, self.long = hold if trend else 0, {c: deque() for c in "SR"}
         self.shift = OIShift(shift, cfg, float(np.diff(day.strikes).min()) if day.strikes.size > 1 else 0.0) if shift else None
         self.trend, self.past = trend, {c: deque() for c in "SR"}       # side -> (ts, {strike: (OI, volume)}, the highest of both)
         self.win: dict[str, list] = {"S": [], "R": []}                  # the strikes in which the level is looked for now
@@ -154,8 +156,11 @@ class Levels:
         win = window(vals, price, side, self.engine.cfg.depth, self.engine.cfg.across)
         self.win[side], past = win, self.past[side]
         past.append((ts, vals, tuple(max((vals[k][i] for k in win), default=0) for i in (0, 1))))
-        while len(past) > 1 and past[1][0] <= ts - self.trend * 60_000:
-            past.popleft()
+        for kept, minutes in ((past, self.trend), (self.long[side], self.hold)):
+            if kept is not past and minutes:
+                kept.append(past[-1])
+            while len(kept) > 1 and kept[1][0] <= ts - minutes * 60_000:
+                kept.popleft()
 
     def _since(self, side: str, strike: float, ts: int) -> int:
         """When the side's level moved to this strike (a move that did not last is forgotten); 0 = it has not moved."""
@@ -169,11 +174,11 @@ class Levels:
                 self.taken[side] = [taken[-1], (strike, ts)]
         return self.taken[side][-1][1]
 
-    def _rivals(self, side: str, level: float, since: int) -> tuple:
+    def _rivals(self, side: str, level: float, since: int, past: deque) -> tuple:
         """Where the % of the strongest strike above and below the level goes: "rising", "flat", "falling", None = no strike there.
         Compared from the moment the level moved, when that is later: before it the old level was at 100 % by itself. OI and volume
         each have their own strongest strike, as far as the level was picked by them; one that rises is enough."""
-        past, metric = self.past[side], self.engine._lean_metric(self.engine.sides[side])
+        metric = self.engine._lean_metric(self.engine.sides[side])
         then, (_, vals, _) = next((x for x in past if x[0] >= since), past[-1]), past[-1]
         out = []
         for ks in ([k for k in self.win[side] if k > level], [k for k in self.win[side] if k < level]):
@@ -199,12 +204,14 @@ class Levels:
         e = snap["events"][0]                                           # one value of `rise`: one event
         weak = e["challenger"] if e["state"] in ("WTT", "WTB") else None
         since = self._since(side, snap["strike"], ts)
-        return (snap["strike"], e["state"], e["origin"], weak, e["moving"], self._direction(past, weak, e["metric"]) if past and weak is not None else None,
-                *(self._rivals(side, snap["strike"], since) if past else (None, None)))
+        ways = lambda p: (self._direction(p, weak, e["metric"]) if weak is not None else None, *self._rivals(side, snap["strike"], since, p))
+        long, whole = self.long[side], ts - self.hold * 60_000
+        steady = ways(long) if self.hold and long and long[0][0] <= whole and since <= whole else None
+        return (snap["strike"], e["state"], e["origin"], weak, e["moving"], *(ways(past) if past else (None,) * 3), steady)
 
     def _one(self, s: tuple | None, r: tuple | None, shift: tuple | None) -> dict:
         if (s, r, shift) not in self.seen:
-            full = lambda x: x and {"strike": x[0], "events": [dict(zip(("state", "origin", "challenger", "moving", "trend", "up", "down"), x[1:]), rises=None)]}
+            full = lambda x: x and {"strike": x[0], "events": [dict(zip(("state", "origin", "challenger", "moving", "trend", "up", "down", "steady"), x[1:]), rises=None)]}
             self.seen[s, r, shift] = {"support": full(s), "resistance": full(r), "oi_shift": shift and dict(zip(("oi", "change"), shift))}
         return self.seen[s, r, shift]
 
@@ -229,15 +236,15 @@ class AlgoDays:
     def __init__(self, replay: ReplayService, last_expiry):
         self.replay, self.last_expiry = replay, last_expiry
         self.dir = replay.dir.parent / "algo_days"
-        self.memory: OrderedDict[tuple, tuple] = OrderedDict()          # (key, rise, across, trend, shift) -> (Day, levels, its quotes packed)
+        self.memory: OrderedDict[tuple, tuple] = OrderedDict()          # (key, rise, across, trend, shift, hold) -> (Day, levels, its quotes packed)
         self.gate = asyncio.Semaphore(PARALLEL)
 
     async def stream(self, key: tuple, rise: int, progress: Callable[[int, int], None], across: int = 1, trend: int = 0,
-                     shift: int = 0) -> AsyncIterator[tuple[Day, np.ndarray, list, bool]]:
+                     shift: int = 0, hold: int = 0) -> AsyncIterator[tuple[Day, np.ndarray, list, bool]]:
         """Yields (day, prices, levels, live): the next seconds and the levels of the steps that begin in them.
         across: strikes past the price in which support and resistance are looked for (SRConfig.across).
-        trend: minutes over which the % of a WTT / WTB is compared, 0 = not (Levels). shift: the same for the OI (OIShift)."""
-        kept = (key, rise, across, trend, shift)
+        trend: minutes over which the % of a WTT / WTB is compared, 0 = not (Levels). shift: the same for the OI (OIShift). hold: the longer time for "steady"."""
+        kept = (key, rise, across, trend, shift, hold)
         hit = self.memory.get(kept)
         if hit:
             self.memory.move_to_end(kept)
@@ -254,7 +261,7 @@ class AlgoDays:
         try:
             async for day, steps in pieces:                             # `steps`: so far filled
                 if maker is None:
-                    maker = await asyncio.to_thread(Levels, replace(self.replay.core.sr.cfg, across=across), day, rise, trend, shift)
+                    maker = await asyncio.to_thread(Levels, replace(self.replay.core.sr.cfg, across=across), day, rise, trend, shift, hold)
                 new = await asyncio.to_thread(maker.steps, done, steps)
                 a, b = done * SR_STEP_S, min(steps * SR_STEP_S, day.price.size)
                 done = steps

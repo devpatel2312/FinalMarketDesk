@@ -13,7 +13,7 @@ export interface AlgoTrade extends AlgoTouch {
   /** the option bought for it; null = none could be bought */
   option?: OptionResult | null;
 }
-export interface AlgoNote extends AlgoTouch { time: number; reason: "EVENTS" | "BLOOD BATH" | "BULL RUN" | "NO TARGET" | "SMALL TARGET" | "OI DOWN" | "OI UP" | "OI CHANGE DOWN" | "OI CHANGE UP" | "RESISTANCE WTT RISING" | "RESISTANCE WTB RISING" | "SUPPORT WTT RISING" | "SUPPORT WTB RISING" | "DAY BULLISH" | "DAY BEARISH" | "SUPPORT STILL BULLISH" | "RESISTANCE STILL BEARISH" | "JUMPED" | "ABOVE RESISTANCE" | "BELOW SUPPORT" }
+export interface AlgoNote extends AlgoTouch { time: number; reason: "EVENTS" | "BLOOD BATH" | "BULL RUN" | "NO TARGET" | "SMALL TARGET" | "OI DOWN" | "OI UP" | "OI CHANGE DOWN" | "OI CHANGE UP" | "RESISTANCE WTT RISING" | "RESISTANCE WTB RISING" | "SUPPORT WTT RISING" | "SUPPORT WTB RISING" | "DAY BULLISH" | "DAY BEARISH" | "NEVER TODAY" | "SUPPORT STILL BULLISH" | "RESISTANCE STILL BEARISH" | "JUMPED" | "ABOVE RESISTANCE" | "BELOW SUPPORT" }
 
 /** Bought at the ask, sold (or worth now) at the bid. money: for one lot. */
 export interface OptionResult { id: number; strike: number; type: "CE" | "PE"; paid: number; sold: number; pct: number; money: number }
@@ -21,7 +21,7 @@ export interface AlgoOrder { id: number; strike: number; type: "CE" | "PE"; pric
   status: "WAITING" | "OPEN" | "SOLD" | "CANCELLED"; reason: string | null; ended: number | null; bought: number | null; paid: number | null; sold: number | null; pct: number | null; money: number | null }
 export type OrderGroup = "waiting" | "executed" | "cancelled";
 export const orderGroup = (o: Pick<AlgoOrder, "status">): OrderGroup => (o.status === "WAITING" ? "waiting" : o.status === "CANCELLED" ? "cancelled" : "executed");
-const WHY: Record<string, string> = { "DAY BULLISH": "no more sells today", "DAY BEARISH": "no more buys today", "NO LINE": "the price moved on to other lines", "PRICE CHANGED": "the option's price changed", "BETTER OPTION": "another strike is better now",
+const WHY: Record<string, string> = { "DAY BULLISH": "no more sells today", "DAY BEARISH": "no more buys today", "NEVER TODAY": "this direction is over for today", "NO LINE": "the price moved on to other lines", "PRICE CHANGED": "the option's price changed", "BETTER OPTION": "another strike is better now",
   "NO OPTION": "no option to buy", "OTHER TRADE": "another trade began", "TIME OVER": "the trading time is over", "DAY END": "the market closed", JUMPED: "the price jumped over the line",
   "SMALL TARGET": "the target is too near", "NO TARGET": "there is no next line", "ABOVE RESISTANCE": "the price is not below the resistance strike", "BELOW SUPPORT": "the price is not above the support strike" };
 /** Every other reason says that the events or the OI do not fit any more. */
@@ -66,6 +66,18 @@ export function moveEvent(l: EventLists, id: EventId, to: Use): EventLists {
   return out;
 }
 
+// ---------------------------------------------------------------- the other side against the trade
+export const toggled = (l: EventId[], id: EventId) => (l.includes(id) ? l.filter((x) => x !== id) : [...l, id]);
+/** The events of a side that speak against the trade at the other one: bullish support, bearish resistance. A ticked one stays in view. */
+export const againstEvents = (r: AlgoRules, side: "S" | "R") => ALGO_EVENTS.filter((e) => e.side === side && (useOf(r, e.id) === (side === "S" ? "bullish" : "bearish") || r.never_today.includes(e.id)));
+/** giving_way() on the server knows no weakness of a level that is trying to move the other way. */
+export const canBeFriendly = (e: AlgoEvent) => e.state !== (e.side === "S" ? "WTB" : "WTT");
+/** The % that pulls the level against the trade, in words. */
+export const pull = (e: AlgoEvent) => (e.state === "WTT" || e.state === "WTB" ? `its ${e.state} %` : e.side === "S" ? "the strongest higher strike's %" : "the strongest lower strike's %");
+/** When such an event loses control, in words. */
+export const losingControl = (e: AlgoEvent) => (e.state === "WTT" || e.state === "WTB" ? `its ${e.state} % is decreasing`
+  : e.side === "S" ? "a lower strike's % is increasing, no higher one's" : "a higher strike's % is increasing, no lower one's");
+
 // ---------------------------------------------------------------- settings
 /** Kept per instrument: points and market hours differ. */
 export interface AlgoPlan { target_points: number; stop_points: number;
@@ -88,11 +100,32 @@ export interface AlgoRules extends EventLists {
   use_trend: boolean; trend_minutes: number;
   /** only the trades that fit where CE and PE OI have moved since so many minutes ago */
   oi_shift: "off" | "oi" | "change" | "both"; shift_minutes: number;
-  /** no more sells today once both events were bullish for so many minutes in total; no more buys once both were bearish */
+  /** no more sells today once support was bullish for so many minutes in total; no more buys once resistance was bearish */
   use_day: boolean; day_minutes: number;
+  /** once one of these was on the other side today, that direction is over for the day */
+  never_today: EventId[];
+  /** traded against while they lose control, or (use_stable) are stable for trend_minutes */
+  friendly: EventId[]; use_stable: boolean;
+  /** traded against only while the % that pulls the level against the trade is decreasing, or (or_stable) as high as stable_minutes ago; goes before friendly */
+  decreasing: EventId[]; or_stable: boolean; stable_minutes: number;
   /** strikes past the price where the events' support and resistance strikes are looked for; 1 = as in the option chain */
   across: number }
-export const DEFAULT_RULES: AlgoRules = { check: "both", exit_on_event: false, turn_wait: 0, use_new: false, new_minutes: 5, use_old: false, old_minutes: 30, use_chain: false, use_trend: true, trend_minutes: 30, oi_shift: "off", shift_minutes: 30, use_day: false, day_minutes: 30, across: 1, ...DEFAULT_EVENTS };
+export const DEFAULT_RULES: AlgoRules = { check: "both", exit_on_event: false, turn_wait: 0, use_new: false, new_minutes: 5, use_old: false, old_minutes: 30, use_chain: false, use_trend: true, trend_minutes: 30, oi_shift: "off", shift_minutes: 30, use_day: false, day_minutes: 30, never_today: ["S_BOTTOM_STRONG", "S_BOTTOM_WTT", "R_TOP_STRONG", "R_TOP_WTB"], friendly: ["S_STRONG", "S_WTT", "S_BOTTOM_SHIFT", "S_BOTTOM_STRONG", "R_STRONG", "R_WTB", "R_TOP_SHIFT", "R_TOP_STRONG"], use_stable: true, decreasing: ["S_STRONG", "S_WTT", "S_BOTTOM_SHIFT", "S_TOP_WTT", "R_STRONG", "R_WTB", "R_TOP_SHIFT", "R_BOTTOM_WTB"], or_stable: true, stable_minutes: 60, across: 1, ...DEFAULT_EVENTS };
+/** What the three indices start with: no stop loss, a trade closes at its target or when its event turns. The rest is as in DEFAULT_RULES:
+ *  Bull Run and Blood Bath end a direction for the day (not for NIFTY and BANKNIFTY, where that stopped the good trades), against the
+ *  other events it trades only while their % is decreasing or stable. */
+const START: { rules: Partial<AlgoRules>; plan: Partial<AlgoPlan> } = { rules: { exit_on_event: true, turn_wait: 0 }, plan: { target_points: 0, stop_points: 0, stop_pct: 0, min_target: 0 } };
+export const STARTS: Record<string, typeof START> = { NIFTY: { ...START, rules: { ...START.rules, never_today: [] } }, SENSEX: START, BANKNIFTY: { ...START, rules: { ...START.rules, never_today: [] } } };
+export const startRules = (symbol: string): AlgoRules => ({ ...DEFAULT_RULES, ...STARTS[symbol]?.rules });
+type Saved = { algoRulesOf?: Record<string, Partial<AlgoRules>>; algoPoints?: Record<string, Partial<AlgoPlan>> };
+/** Puts these setups in place of what is saved for the three; their times and the cheapest option stay. */
+export function withStarts({ algoRulesOf, algoPoints }: Saved): Required<Saved> {
+  const all = Object.keys(STARTS);
+  return { algoRulesOf: { ...algoRulesOf, ...Object.fromEntries(all.map((s) => [s, startRules(s)])) },
+    algoPoints: { ...algoPoints, ...Object.fromEntries(all.map((s) => [s, { ...algoPoints?.[s], ...STARTS[s].plan }])) } };
+}
+/** The rules of one instrument: its own, or until it has some those that were shared by all instruments. */
+export const rulesFor = (own: Record<string, Partial<AlgoRules>>, shared: Partial<AlgoRules>, symbol: string): AlgoRules => ({ ...DEFAULT_RULES, ...(own[symbol] ?? shared) });
 /** `target_sizes`: the ticked sizes this setting was before; the smallest one is kept. */
 export const planOf = (saved: Partial<AlgoPlan & { target_sizes: number[] }> | undefined, mcx: boolean): AlgoPlan => ({
   target_points: saved?.target_points ?? 0, stop_points: saved?.stop_points ?? 0, stop_pct: saved?.stop_pct ?? 0,

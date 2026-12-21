@@ -97,7 +97,7 @@ def rig(tmp_path, monkeypatch):
     return rp, src, Last()
 
 
-CFG = algo.clean({"check": "side", "target_points": 25, "stop_points": 15})
+CFG = algo.clean({"check": "side", "never_today": [], "target_points": 25, "stop_points": 15})
 
 
 def feed(d, prices, levels, job=None):
@@ -335,6 +335,25 @@ def test_the_percentage_of_a_wtt_strike_is_compared_with_the_past():
     assert {e["state"] for e in got[1:]} == {"WTT"} and got[-1]["challenger"] == 24050
     assert [got[m]["trend"] for m in (4, 5, 14, 15, 24, 25)] == ["flat", "rising", "rising", "flat", "flat", "falling"]
     assert {e["trend"] for e in run(0, path)} == {None} and run(10, [80] * 5 + [80.9] * 5)[-1]["trend"] == "flat"
+
+
+def test_steady_compares_with_the_longer_time_once_the_level_is_that_old():
+    """Support 24,000 (24,050 from minute 40 on); the strike above it goes from 80 % to 85 % at minute 5."""
+    strikes = [23900.0, 23950.0, 24000.0, 24050.0, 24100.0]
+    d = types.SimpleNamespace(symbol="NIFTY", date=DAY, expiry=EXP, strikes=np.array(strikes), n=10)
+
+    def run(hold):
+        maker, out = algo_days.Levels(SRConfig(), d, 5, 10, 0, hold), []
+        for m in range(65):
+            top, other = (24050, 24000) if m >= 40 else (24000, 24050)
+            puts = {k: (1000, 1000) if k == top else ((800, 800) if m < 5 else (850, 850)) if k == other else (100, 100) for k in strikes}
+            out.append(maker.at(T0 + m * MIN, 24030.0, {k: (1000, 1000) if k == 24100 else (100, 100) for k in strikes}, puts)["support"]["events"][0])
+        return out
+    got = run(20)
+    assert got[19]["steady"] is None and [got[m]["steady"][0] for m in (20, 24, 25, 39)] == ["rising", "rising", "flat", "flat"]
+    assert [got[m]["trend"] for m in (20, 25)] == ["flat", "flat"] and got[25]["steady"][1] == "flat"           # the strike above, as well
+    assert got[45]["steady"] is got[60]["steady"] is None and got[61]["steady"][2] == "flat"                    # the level moved at minute 41
+    assert {e["steady"] for e in run(0)} == {None}
 
 
 def test_the_strongest_strikes_above_and_below_are_followed():

@@ -39,7 +39,7 @@ def levels(state="STRONG", origin="BOTTOM"):
 def run(minutes, lv=(levels(),), **kw):
     """One price per minute; lines at 24,990 and 25,050."""
     prices = [float(p) for p in minutes for _ in range(60)]
-    r = algo.Run(T0, algo.clean({"from_time": "09:15", "option_min": 0, **kw.pop("cfg", {})}), 25020, 10, True, ao.Desk(market(prices, **kw), kw.pop("least", 0)))
+    r = algo.Run(T0, algo.clean({"from_time": "09:15", "option_min": 0, "never_today": [], **kw.pop("cfg", {})}), 25020, 10, True, ao.Desk(market(prices, **kw), kw.pop("least", 0)))
     r.feed(prices, [lv[min(m, len(lv) - 1)] for m in range(len(minutes)) for _ in range(6)])
     return r
 

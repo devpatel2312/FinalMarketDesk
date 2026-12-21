@@ -10,14 +10,14 @@
                The age of an event that was there at the open counts from the open.
                  check = "both"  a BUY with both events in the bullish list, a SELL with both in the bearish list. The own
                                  side (BUY: support, SELL: resistance) must always agree. When the other one does not, it must
-                                 be giving way, see giving_way():
-                                   its event          SELL, support is bullish           BUY, resistance is bearish
-                                   Strong             a lower strike gains, no higher    a higher strike gains, no lower
-                                   WTT / WTB          the WTT % is not rising            the WTB % is not rising
-                                   just shifted       from the bottom: no higher strike  from the top: no lower strike gains, the
-                                                      gains, the old one does not fade   old one does not fade
-                                   shifted + Strong   like Strong                        like Strong
-                                   any other          no trade                           no trade
+                                 be one of the friendly events and (see giving_way()), for a SELL against a bullish support:
+                                   losing control     Strong, shifted: a lower strike gains, no higher one. WTT: the WTT % is falling.
+                                   stable (use_stable) for trend_minutes: the event is at least so old, no higher strike gains and
+                                                      the lower one does not fade; WTT: the WTT % is not rising.
+                                 An event of the `decreasing` list instead only while the % that would move it against the trade
+                                 falls: the strongest strike above the support, or the WTT %. With or_stable
+                                 also when that % is the same as stable_minutes ago, the level did not move since and it does not rise.
+                                 A BUY against a bearish resistance is the mirror image (WTB, higher <-> lower).
                                  "gains": the % of the strongest strike there is higher than trend_minutes ago (than when the
                                  level moved, if that is later).
                  check = "side"  a BUY looks at the support event only, a SELL at the resistance event only.
@@ -35,8 +35,10 @@
                  CE up (away from the price) -> BUY only, CE down (to the price) -> SELL only.
                  CE and PE both up -> BUY only, both down -> SELL only, both to the price (CE down, PE up) -> both.
                  CE stable: PE up -> BUY only, PE down -> SELL only. Both stable -> both.
-               With use_day a direction can be over for the whole day: once support and resistance have both been in the bullish list
-               for day_minutes in total since the open, no SELL until the close; both in the bearish list: no BUY.
+               For the whole day (the other side is the support for a SELL, the resistance for a BUY):
+                 never_today  no more trades of this direction once one of these events was in the list of the other side today.
+                 use_day      no more SELL once the support was bullish for day_minutes in total today, no more BUY once the
+                              resistance was bearish for so long.
    2. LINES    The 18 lines around the last expiry's closing price: each is further out than the one before
                by 30, 60, 90, 120, 180, 270, 300, 360, 450 (30, 90, 180 ... 1860 from the close). A line below the price is a
                support, a line above it a resistance:
@@ -82,13 +84,19 @@ from ..sr_events import RISES, direction, state_for
 ID = "expiry_lines"
 NAME = "Events + last expiry lines"
 ABOUT = ("When the support and resistance events are bullish it waits for price to come down to a last expiry line and buys. "
-         "When they are bearish it waits for price to come up to a line and sells. When only the other side disagrees, it must be giving way.")
+         "When they are bearish it waits for price to come up to a line and sells. When only the other side disagrees, it must be stable or losing control.")
 
 # every event as "S_WTT", "R_TOP_STRONG", ...: side, where the level came from, state
 EVENTS = {f"{side}_{origin + '_' if origin else ''}{state}": direction(side, state, origin)
           for side in "SR" for origin in (None, "TOP", "BOTTOM") for state in ("SHIFT", "STRONG", "WTT", "WTB") if origin or state != "SHIFT"}
+# against these a trade is possible while they lose control or are stable (check = "both")
+FRIENDLY = ("S_STRONG", "S_WTT", "S_BOTTOM_SHIFT", "S_BOTTOM_STRONG", "R_STRONG", "R_WTB", "R_TOP_SHIFT", "R_TOP_STRONG")
+# Bull Run and 2x Bull Run of the support end the sells of the day, Blood Bath and 2x Blood Bath of the resistance the buys
+RUNS = ("S_BOTTOM_STRONG", "S_BOTTOM_WTT", "R_TOP_STRONG", "R_TOP_WTB")
+# against these only while the % that pulls the level against the trade is falling: all that are not one of the RUNS
+DECREASING = ("S_STRONG", "S_WTT", "S_BOTTOM_SHIFT", "S_TOP_WTT", "R_STRONG", "R_WTB", "R_TOP_SHIFT", "R_BOTTOM_WTB")
 DEFAULTS = {"check": "both", "bullish": [k for k, d in EVENTS.items() if d > 0], "bearish": [k for k, d in EVENTS.items() if d < 0],
-            "from_time": "09:20", "to_time": "15:15", "use_new": False, "new_minutes": 5, "use_old": False, "old_minutes": 30, "target_points": 0, "stop_points": 0, "stop_pct": 0, "min_target": 0, "option_min": 5, "use_chain": False, "use_trend": True, "trend_minutes": 30, "oi_shift": "off", "shift_minutes": 30, "use_day": False, "day_minutes": 30,
+            "from_time": "09:20", "to_time": "15:15", "use_new": False, "new_minutes": 5, "use_old": False, "old_minutes": 30, "target_points": 0, "stop_points": 0, "stop_pct": 0, "min_target": 0, "option_min": 5, "use_chain": False, "use_trend": True, "trend_minutes": 30, "oi_shift": "off", "shift_minutes": 30, "use_day": False, "day_minutes": 30, "never_today": [*RUNS], "friendly": [*FRIENDLY], "decreasing": [*DECREASING], "or_stable": True, "stable_minutes": 60, "use_stable": True,
             "exit_on_event": False, "turn_wait": 0, "rise": 5,
             "across": 1}                    # strikes past the price where support / resistance may be; 1 = as in the option chain
 
@@ -107,7 +115,7 @@ def clean(given: dict) -> dict:
         raise ValueError("check must be both, side or guard")
     if cfg["oi_shift"] not in OI_SHIFT:
         raise ValueError(f"oi_shift must be one of {list(OI_SHIFT)}")
-    for k in ("bullish", "bearish"):
+    for k in ("bullish", "bearish", "never_today", "friendly", "decreasing"):
         if not isinstance(cfg[k], list) or not all(isinstance(x, str) and x in EVENTS for x in cfg[k]):
             raise ValueError(f"{k}: unknown event")
     if set(cfg["bullish"]) & set(cfg["bearish"]):
@@ -117,10 +125,10 @@ def clean(given: dict) -> dict:
             raise ValueError(f"{k} must be HH:MM")
     if cfg["from_time"] >= cfg["to_time"]:
         raise ValueError("the start time must be before the end time")
-    for k, low, high in (("target_points", 0, 100_000), ("stop_points", 0, 100_000), ("stop_pct", 0, 1000), ("min_target", 0, 100_000), ("option_min", 0, 100_000), ("turn_wait", 0, 600), ("trend_minutes", 1, 600), ("shift_minutes", 1, 600), ("day_minutes", 1, 600), ("new_minutes", 1, 600), ("old_minutes", 1, 600), ("rise", RISES[0], RISES[-1]), ("across", 1, 10)):
+    for k, low, high in (("target_points", 0, 100_000), ("stop_points", 0, 100_000), ("stop_pct", 0, 1000), ("min_target", 0, 100_000), ("option_min", 0, 100_000), ("turn_wait", 0, 600), ("trend_minutes", 1, 600), ("stable_minutes", 1, 600), ("shift_minutes", 1, 600), ("day_minutes", 1, 600), ("new_minutes", 1, 600), ("old_minutes", 1, 600), ("rise", RISES[0], RISES[-1]), ("across", 1, 10)):
         if isinstance(cfg[k], bool) or not isinstance(cfg[k], (int, float)) or not low <= cfg[k] <= high:
             raise ValueError(f"{k}: not a valid number")
-    return cfg | {"rise": int(cfg["rise"]), "across": int(cfg["across"]), "exit_on_event": bool(cfg["exit_on_event"]), "use_new": bool(cfg["use_new"]), "use_old": bool(cfg["use_old"]), "use_chain": bool(cfg["use_chain"]), "use_trend": bool(cfg["use_trend"]), "use_day": bool(cfg["use_day"]), "trend_minutes": int(cfg["trend_minutes"]), "shift_minutes": int(cfg["shift_minutes"])}
+    return cfg | {"rise": int(cfg["rise"]), "across": int(cfg["across"]), "exit_on_event": bool(cfg["exit_on_event"]), "use_new": bool(cfg["use_new"]), "use_old": bool(cfg["use_old"]), "use_chain": bool(cfg["use_chain"]), "use_trend": bool(cfg["use_trend"]), "use_day": bool(cfg["use_day"]), "use_stable": bool(cfg["use_stable"]), "or_stable": bool(cfg["or_stable"]), "trend_minutes": int(cfg["trend_minutes"]), "stable_minutes": int(cfg["stable_minutes"]), "shift_minutes": int(cfg["shift_minutes"])}
 
 
 # ------------------------------------------------------------------------------
@@ -155,8 +163,8 @@ def read(levels: dict | None, cfg: dict, ages: Ages, s: int) -> dict | None:
         if now is None:
             return None
         key = f"{code}_{now['origin'] + '_' if now['origin'] else ''}{now['state']}"
-        out[code] = {"event": {"state": now["state"], "origin": now["origin"]},
-                     "strike": float(side["strike"]), "since": ages.since(code, side["strike"], now, s), "own": 0, "trend": now.get("trend"), "up": now.get("up"), "down": now.get("down"),
+        out[code] = {"event": {"state": now["state"], "origin": now["origin"]}, "key": key, "moving": now["moving"],
+                     "strike": float(side["strike"]), "since": ages.since(code, side["strike"], now, s), "own": 0, "trend": now.get("trend"), "steady": now.get("steady") or (None,) * 3, "up": now.get("up"), "down": now.get("down"),
                      "dir": 0 if now["moving"] else 1 if key in cfg["bullish"] else -1 if key in cfg["bearish"] else 0}
         if (cfg["use_new"] or cfg["use_old"]) and not now["moving"] and not out[code]["dir"]:
             out[code]["own"] = EVENTS[key]                   # counts while it is new or old enough, see way_of()
@@ -192,19 +200,24 @@ def preferred(ce: int, pe: int) -> int:
     return 0 if ce < 0 < pe else ce or pe
 
 
-def giving_way(side: dict, way: int) -> bool:
-    """The event of this side speaks against the trade. Is the level weak enough to trade all the same? `ahead`: the strikes in the
-    direction of the trade (SELL: below the level), `behind`: those that would move the level against it."""
+def giving_way(side: dict, way: int, cfg: dict, s: int) -> bool:
+    """The event of this side speaks against the trade. Is it a friendly one that loses control, or is stable? `ahead`: the strikes
+    in the direction of the trade (SELL: below the level), `behind`: those that would move the level against it."""
+    state, only = side["event"]["state"], side["key"] in cfg["decreasing"]
+    if not only and side["key"] not in cfg["friendly"]:
+        return False
+    moving = state in ("WTT", "WTB")
+    if moving and state != RISING[way]:
+        return False
+    if only:                                                     # what pulls the level against the trade: the WTT / WTB % or the strike behind
+        i = 0 if moving else 1 if way == SELL else 2
+        pull = (side["trend"], side["up"], side["down"])[i]
+        return pull == "falling" or cfg["or_stable"] and pull != "rising" and side["steady"][i] == "flat"
+    stable = cfg["use_stable"] and s - side["since"] >= cfg["trend_minutes"] * 60
+    if moving:
+        return side["trend"] == "falling" or stable and side["trend"] == "flat"
     ahead, behind = (side["down"], side["up"]) if way == SELL else (side["up"], side["down"])
-    origin, state = side["event"]["origin"], side["event"]["state"]
-    came = "BOTTOM" if way == SELL else "TOP"                # where a level that moved against the trade came from
-    if state == "STRONG" and origin in (None, came):
-        return ahead == "rising" and behind != "rising"
-    if state == RISING[way] and origin is None:
-        return side["trend"] != "rising"
-    if state == "SHIFT" and origin == came:                  # the old level is on the side `ahead`: while it fades, the new one gets strong
-        return ahead != "falling" and behind != "rising"
-    return False
+    return behind != "rising" and (ahead == "rising" or stable and ahead != "falling")
 
 
 def refused(now: dict, way: int, price: float, cfg: dict, s: int) -> str | None:
@@ -215,7 +228,7 @@ def refused(now: dict, way: int, price: float, cfg: dict, s: int) -> str | None:
     if cfg["check"] == "both" and (says := way_of(other, cfg, s)) != way:
         if not says:
             return "EVENTS"
-        if not giving_way(other, way):
+        if not giving_way(other, way, cfg, s):
             return "RESISTANCE STILL BEARISH" if way == BUY else "SUPPORT STILL BULLISH"
     if cfg["check"] == "guard" and -way in (strong(own["event"]), strong(other["event"])):
         return "BLOOD BATH" if way == BUY else "BULL RUN"
@@ -260,7 +273,8 @@ class Run:
         self.last: tuple[int, float] | None = None   # (second, price) of the newest price
         self.used: set = set()                       # lines that wait for a candle to close on the other side again
         self.now, self.at, self.ages = None, -1, Ages()
-        self.both = {BUY: 0, SELL: 0}                # seconds since the open in which both events were bullish / bearish
+        self.against = {BUY: 0, SELL: 0}             # seconds since the open in which the other side spoke against this trade
+        self.over: set = set()                       # directions that a never_today event has ended
 
     def ms(self, s: int) -> int:
         return self.start + s * 1000
@@ -291,8 +305,12 @@ class Run:
             fresh = i != self.at
             if fresh:
                 self.at, self.now = i, read(self.levels[i], cfg, self.ages, s)
-                if self.now and (d := self.now["S"]["dir"]) and d == self.now["R"]["dir"]:
-                    self.both[d] += self.level_step
+                for way, code in ((SELL, "S"), (BUY, "R")) if self.now else ():
+                    other = self.now[code]
+                    if other["dir"] == -way:
+                        self.against[way] += self.level_step
+                    if other["key"] in cfg["never_today"] and not other["moving"]:
+                        self.over.add(way)
             now, trade = self.now, self.trade
 
             # ---- THE OPEN TRADE
@@ -325,7 +343,9 @@ class Run:
         cfg = self.cfg
         if no := refused(self.now, way, price, cfg, s):
             return no
-        if cfg["use_day"] and self.both[-way] >= cfg["day_minutes"] * 60:
+        if way in self.over:
+            return "NEVER TODAY"
+        if cfg["use_day"] and self.against[way] >= cfg["day_minutes"] * 60:
             return "DAY BEARISH" if way == BUY else "DAY BULLISH"
         if not cfg["target_points"] and (goal is None or (goal - price) * way <= 0):
             return "NO TARGET"

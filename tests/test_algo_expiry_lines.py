@@ -36,7 +36,7 @@ def day(minutes, *lv, close=CLOSE):
 
 
 def go(d, **cfg):
-    return algo.run(d, algo.clean({"from_time": "09:15", **cfg}))
+    return algo.run(d, algo.clean({"from_time": "09:15", "never_today": [], "decreasing": [], **cfg}))
 
 
 def brief(r):
@@ -74,34 +74,43 @@ def test_both_events_must_agree_or_only_the_own_side():
     assert go(day([25000, 24989], levels(BEAR, BULL)), check="side")["trades"] == []
 
 
-def test_when_the_sides_disagree_the_one_against_the_trade_must_give_way():
+def test_when_the_sides_disagree_the_other_one_must_be_stable_or_lose_control():
     """Every case, for SELL against a bullish support; BUY against a bearish resistance is its mirror image."""
     flip = {"WTT": "WTB", "TOP": "BOTTOM", "BOTTOM": "TOP", "STRONG": "STRONG", "SHIFT": "SHIFT", None: None}
     ways = ("rising", "flat", "falling")
 
-    def trades(way, against, origin, state, up, down, trend=None):
+    def trades(way, origin, state, up=None, down=None, trend=None, age=6, steady=None, **cfg):
+        """The event is there from the open and `age` minutes old at the touch; stable: 5 minutes."""
         lv = levels(BULL, BULL) if way == "BUY" else levels(BEAR, BEAR)
+        against = "resistance" if way == "BUY" else "support"
         if way == "BUY":
-            origin, state, up, down = flip[origin], flip[state], down, up
+            origin, state, up, down, steady = flip[origin], flip[state], down, up, steady and (steady[0], steady[2], steady[1])
         e = side(state, origin, strike=lv[against]["strike"])
-        e["events"][0].update(up=up, down=down, trend=trend)
-        code = f"{against[0].upper()}_{origin + '_' if origin else ''}{state}"
-        lists = {"bullish": ["S_BOTTOM_STRONG", "R_BOTTOM_STRONG"], "bearish": ["S_TOP_STRONG", "R_TOP_STRONG"]}
-        mine = "bearish" if way == "BUY" else "bullish"
-        if code not in lists[mine]:
-            lists[mine].append(code)
-        r = go(day([25000, 24989] if way == "BUY" else [25000, 25051], {**lv, against: e}), use_trend=False, **lists)
+        e["events"][0].update(up=up, down=down, trend=trend, steady=steady)
+        r = go(day([25000] * age + [24989 if way == "BUY" else 25051], {**lv, against: e}), use_trend=False, trend_minutes=5, **cfg)
         assert r["trades"] or why(r)[0][2] == f"{against.upper()} STILL {'BEARISH' if way == 'BUY' else 'BULLISH'}"
         return len(r["trades"]) == 1
-    for way, against in (("SELL", "support"), ("BUY", "resistance")):
-        ask = lambda *a, **kw: trades(way, against, *a, **kw)
-        for up in (*ways, None):
-            for down in (*ways, None):
-                for origin in (None, "BOTTOM"):                                                           # 1 and 4
-                    assert ask(origin, "STRONG", up, down) == (down == "rising" and up != "rising")
-                assert ask("BOTTOM", "SHIFT", up, down) == (up != "rising" and down != "falling")         # 3
-                assert not ask("BOTTOM", "WTT", up, down, trend="falling") and not ask("TOP", "WTT", up, down, trend="falling")      # 5 and 6
-        assert [ask(None, "WTT", "flat", "flat", trend=t) for t in ways] == [False, True, True]           # 2
+    for way in ("SELL", "BUY"):
+        ask = lambda *a, **kw: trades(way, *a, **kw)
+        for origin, state in ((None, "STRONG"), ("BOTTOM", "STRONG"), ("BOTTOM", "SHIFT")):
+            for up in ways:
+                for down in ways:
+                    losing, stable = down == "rising" and up != "rising", up != "rising" and down != "falling"
+                    assert ask(origin, state, up, down) == (losing or stable)
+                    assert ask(origin, state, up, down, age=4) == ask(origin, state, up, down, use_stable=False) == losing       # not long enough
+        wtt = lambda **kw: [ask(None, "WTT", trend=x, **kw) for x in ways]
+        assert (wtt(), wtt(age=4), wtt(use_stable=False)) == ([False, True, True], [False, False, True], [False, False, True])
+        # "decreasing" goes before friendly: the strike that pulls the level against the trade, or the WTT %, must fall
+        every = [k for k in algo.EVENTS]
+        assert [ask(None, "STRONG", up, down, decreasing=every) for up in ways for down in ways] == [False] * 6 + [True] * 3
+        assert wtt(decreasing=every) == [False, False, True] and ask("TOP", "WTT", trend="falling", decreasing=every)
+        # ... or be the same as an hour ago (steady: WTT %, strike above, strike below) and not rise now
+        assert [ask(None, "STRONG", up, "rising", decreasing=every, steady=(None, x, "rising")) for x in ways for up in ways] == [False, False, True, False, True, True, False, False, True]
+        assert [ask(None, "WTT", trend=x, decreasing=every, steady=("flat", None, None)) for x in ways] == [False, True, True]
+        assert not ask(None, "STRONG", "flat", decreasing=every, steady=(None, "flat", None), or_stable=False)
+        # only the friendly events
+        assert not ask("BOTTOM", "WTT", trend="falling") and ask("BOTTOM", "WTT", trend="falling", friendly=["S_BOTTOM_WTT", "R_TOP_WTB"])
+        assert not ask(None, "STRONG", "flat", "rising", friendly=["S_WTT", "R_WTB"])
 
 
 def test_the_own_side_must_agree():
@@ -255,18 +264,35 @@ def test_no_trade_while_the_percentage_of_a_wtt_or_wtb_is_rising():
         algo.clean({"trend_minutes": 0})
 
 
-def test_a_direction_can_be_over_for_the_whole_day():
-    bull, bear, mixed = levels(), levels(BEAR, BEAR), levels(BULL, BEAR)
+def test_a_direction_is_over_once_the_other_side_was_against_it_for_long():
+    bull, bear = levels(), levels(BEAR, BEAR)
     path = [25000] * 5 + [25051, 24988]                                                                       # bearish again when the line is touched
     sell = lambda *lv, **kw: go(day(path, *lv, bear), use_day=True, **kw)
     assert why(sell(bull, bull, bull, day_minutes=3))[0] == ("SELL", 25050, "DAY BULLISH")
     assert why(sell(bull, bear, bull, bear, bull, day_minutes=3))[0] == ("SELL", 25050, "DAY BULLISH")         # added together
-    assert len(sell(bull, bull, bull, day_minutes=4)["trades"]) == 1 and len(sell(mixed, mixed, mixed, mixed, day_minutes=1)["trades"]) == 1
+    assert why(sell(*[levels(BULL, BEAR)] * 3, day_minutes=3))[0][2] == "DAY BULLISH"                         # only the support counts
+    assert len(sell(bull, bull, bull, day_minutes=4)["trades"]) == len(sell(*[levels(BEAR, BULL)] * 4, day_minutes=1)["trades"]) == 1
     assert len(go(day(path, bull, bull, bull, bear), day_minutes=1)["trades"]) == 1                           # off at first
     r = go(day([25000] * 5 + [24989, 25052], bear, bear, bear, bull), use_day=True, day_minutes=3)
     assert why(r)[0] == ("BUY", 24990, "DAY BEARISH")
     with pytest.raises(ValueError):
         algo.clean({"day_minutes": 0})
+
+
+def test_an_event_of_the_other_side_can_end_a_direction_for_the_day():
+    bull, bear, path = levels(), levels(BEAR, BEAR), [25000] * 5 + [25051, 24988]
+    sell = lambda first, *events: go(day(path, first, bear), never_today=list(events))
+    assert why(sell(bull, "S_WTT", "S_BOTTOM_STRONG"))[0] == ("SELL", 25050, "NEVER TODAY")                    # it was there for one minute only
+    assert len(sell(bull, "S_WTT")["trades"]) == len(sell(bull, "R_BOTTOM_STRONG")["trades"]) == len(sell(bull)["trades"]) == 1
+    assert len(sell(levels({**BULL, "moving": True}, BEAR), "S_BOTTOM_STRONG")["trades"]) == 1                # not in the events list yet
+    r = go(day([25000] * 5 + [24989, 25052], bear, bull), never_today=["R_TOP_STRONG"])
+    assert why(r)[0] == ("BUY", 24990, "NEVER TODAY")
+    # at first: Bull Run and 2x Bull Run of the support, Blood Bath and 2x Blood Bath of the resistance
+    first = algo.DEFAULTS["never_today"]
+    assert [algo.strong({"origin": k.split("_")[1], "state": k.split("_")[2]}) for k in first] == [1, 1, -1, -1]
+    assert why(sell(bull, *first))[0][2] == "NEVER TODAY" and len(sell(levels({"state": "WTT"}, BEAR), *first)["trades"]) == 1
+    with pytest.raises(ValueError):
+        algo.clean({"never_today": ["X"]})
 
 
 def test_lines_are_used_one_by_one_and_again_after_a_candle_closed_back():
@@ -362,7 +388,7 @@ def test_runner_reports_every_day_and_survives_a_bad_one():
 
     svc = AlgoTests(Replay(), None)
 
-    async def stream(key, rise, progress, across, trend, shift):
+    async def stream(key, rise, progress, across, trend, shift, hold):
         if key[1] == "2026-12-10":
             raise RuntimeError("no data")
         d = day([25000] * 6 + [24989, 25052])
