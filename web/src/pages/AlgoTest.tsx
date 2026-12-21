@@ -22,7 +22,7 @@ const REASON = { "OI DOWN": "no buy, OI is shifting to lower strikes", "OI UP": 
   "NEVER TODAY": "over for today, a ticked event has appeared on the other side",
   "SUPPORT STILL BULLISH": "no sell, support is bullish and not friendly, stable or losing control",
   "RESISTANCE STILL BEARISH": "no buy, resistance is bearish and not friendly, stable or losing control",
-  "ABOVE RESISTANCE": "no buy, the price was not below the resistance strike", "BELOW SUPPORT": "no sell, the price was not above the support strike",
+  "ABOVE RESISTANCE": "no buy, the price was not below the resistance limit", "BELOW SUPPORT": "no sell, the price was not above the support limit",
   "SMALL TARGET": "the target was nearer than your smallest size", JUMPED: "the price jumped over the line and was already too far away", "BLOOD BATH": "no buy, one side has shifted from the top (2× Bearish, Blood Bath or 2× Blood Bath)", "BULL RUN": "no sell, one side has shifted from the bottom (2× Bullish, Bull Run or 2× Bull Run)", EVENTS: "the events did not allow this trade",
   "NO TARGET": "there is no next line, or the price had already passed it" } as const;
 const dayName = (d: string) => new Date(`${d}T00:00:00Z`).toLocaleDateString("en-IN", { weekday: "short", day: "2-digit", month: "short", timeZone: "UTC" });

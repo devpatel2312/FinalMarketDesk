@@ -21,7 +21,7 @@ it("keeps the plan per instrument, with the market's hours", () => {
   expect(planOf({ target_points: 60, stop_points: 30 }, true)).toEqual({ target_points: 60, stop_points: 30, min_target: 0, option_min: 5, stop_pct: 0, from_time: "09:05", to_time: "23:15" });
 });
 it("keeps the rules per instrument", () => {
-  const shared = { exit_on_event: true }, own = { NIFTY: { never_today: [] } };
+  const shared = { exit_on_event: false }, own = { NIFTY: { never_today: [] } };
   expect([rulesFor(own, shared, "NIFTY"), rulesFor(own, shared, "SENSEX"), rulesFor({}, {}, "GOLD")]).toEqual([{ ...DEFAULT_RULES, never_today: [] }, { ...DEFAULT_RULES, ...shared }, DEFAULT_RULES]);
 });
 it("puts in the starting setups of the three indices", () => {
@@ -31,7 +31,11 @@ it("puts in the starting setups of the three indices", () => {
   expect(planOf(x.algoPoints.NIFTY, false)).toEqual({ target_points: 0, stop_points: 0, stop_pct: 0, min_target: 0, option_min: 9, from_time: "10:00", to_time: "15:15" });
   expect([startRules("SENSEX"), startRules("GOLD")]).toEqual([start, DEFAULT_RULES]);
 });
-it("does not check the option chain strikes at first", () => { expect(DEFAULT_RULES.use_chain).toBe(false); });
+it("closes at the target or when the event turns, for every instrument", () => {
+  expect(["NIFTY", "SENSEX", "GOLD"].map((s) => [startRules(s).exit_on_event, startRules(s).turn_wait])).toEqual([[true, 0], [true, 0], [true, 0]]);
+  expect([planOf(undefined, false).stop_points, planOf(undefined, true).stop_pct]).toEqual([0, 0]);
+});
+it("checks the option chain strikes at first", () => { expect(["NIFTY", "SENSEX", "GOLD"].map((s) => startRules(s).use_chain)).toEqual([true, true, true]); });
 it("keeps the smallest of the target sizes ticked earlier", () => {
   expect([[60, 90], [30], []].map((target_sizes) => planOf({ target_sizes }, false).min_target)).toEqual([60, 30, 0]);
   expect(planOf({ target_sizes: [60], min_target: 0 }, false).min_target).toBe(0);

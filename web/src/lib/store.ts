@@ -51,14 +51,20 @@ export const usePrefs = create<Prefs>()(
       set: (p) => set(p),
     }),
     {
-      name: "prefs", version: 11,
+      name: "prefs", version: 15,
       // v5: reduce the built-in Default preset to Volume, OI and LTP. Preserve custom selections.
       // v6: Delta Wtd OI and Custom Delta are added once to saved columns (they can be removed again).
       // v7: Bull Run and Blood Bath end a direction of the algo for the day; an empty list saved before that is dropped once.
       // v8, v9: the starting setups of NIFTY, SENSEX and BANKNIFTY are put in once (they can be changed again).
       migrate: (state: any, version: number) => {
         if (version < 7 && state?.algoRules?.never_today?.length === 0) delete state.algoRules.never_today;
-        for (const r of [state?.algoRules, ...Object.values(state?.algoRulesOf ?? {})] as any[]) if (r && version < 10) delete r.or_stable;      // v10: on for all, with one hour
+        for (const r of [state?.algoRules, ...Object.values(state?.algoRulesOf ?? {})] as any[]) {
+          if (r && version < 10) delete r.or_stable;      // v10: on for all, with one hour
+          if (r && version < 12) delete r.use_chain;      // v12: the option chain check is on for all
+          if (r && version < 15) delete r.exit_on_event;  // v15: target or event turned for all, no fixed stop loss
+        }
+        if (version < 15) for (const p of Object.values(state?.algoPoints ?? {}) as any[]) if (p) p.stop_points = p.stop_pct = 0;
+        for (const s of ["NIFTY", "SENSEX", "BANKNIFTY"]) if (version < 14 && state?.algoRulesOf?.[s]) state.algoRulesOf[s].oi_shift = "off";      // v14: v13 had put it on
         for (const s of ["NIFTY", "BANKNIFTY"]) if (version < 11 && state?.algoRulesOf?.[s]) state.algoRulesOf[s].never_today = [];      // v11: no whole-day stop for these two
         const cols: string[] = state?.columns ?? DEFAULT_CALL_COLUMNS;
         const same = OLD_DEFAULTS.some((old) => cols.length === old.length && cols.every((c, i) => c === old[i]));

@@ -12,7 +12,7 @@ import { Segmented } from "./ui";
 export function useAlgoSettings(symbol: string, mcx: boolean) {
   const p = usePrefs();
   const rules = rulesFor(p.algoRulesOf, p.algoRules, symbol), plan = planOf(p.algoPoints[symbol], mcx);
-  return { symbol, rules, plan, start: startRules(symbol), settings: { ...rules, ...plan, rise: p.srRise },
+  return { symbol, rules, plan, start: startRules(symbol), settings: { ...rules, ...plan, rise: p.srRise, weakness: p.weaknessBase },
     setRules: (x: Partial<AlgoRules>) => p.set({ algoRulesOf: { ...p.algoRulesOf, [symbol]: { ...rules, ...x } } }),
     setPlan: (x: Partial<AlgoPlan>) => p.set({ algoPoints: { ...p.algoPoints, [symbol]: { ...plan, ...x } } }) };
 }
@@ -172,7 +172,13 @@ export function MoreRules({ api }: { api: AlgoApi }) {
       </fieldset>
       <fieldset><legend className="sr-only">Option chain strikes</legend>
         <label className="flex items-start gap-2 text-[13.5px]"><input type="checkbox" className="mt-1" checked={rules.use_chain} onChange={(e) => setRules({ use_chain: e.target.checked })} />
-          <span>Also check the option chain strikes<span className="block text-[12px] text-muted">{rules.use_chain ? "Buy only below the resistance strike. Sell only above the support strike." : "Off: only the last expiry lines are support and resistance"}</span></span></label>
+          <span>Also check the option chain strikes<span className="block text-[12px] text-muted">{rules.use_chain ? "Buy only below the resistance strike, sell only above the support strike. The limit moves while a WTT / WTB % is increasing:" : "Off: only the last expiry lines are support and resistance"}</span></span></label>
+        {rules.use_chain && <ul className="ml-6 mt-1.5 list-disc space-y-0.5 pl-4 text-[12px] text-muted">
+          <li>Resistance WTT: no buy above the average of resistance, WTT and expected top</li>
+          <li>Resistance WTB: no buy above the lower of WTB and expected top</li>
+          <li>Support WTB: no sell below the average of support, WTB and expected bottom</li>
+          <li>Support WTT: no sell below the higher of WTT and expected bottom</li>
+        </ul>}
       </fieldset>
       </div>
     </details>

@@ -115,7 +115,7 @@ class AlgoTests:
         try:
             self._set(run, day, state="loading")
             pieces = self.days.stream(key, run["settings"]["rise"], lambda n, of: self._set(run, day, progress=[n, of]), run["settings"]["across"],
-                                      run["settings"]["trend_minutes"] if run["settings"]["use_trend"] or run["settings"]["check"] == "both" else 0,
+                                      run["settings"]["trend_minutes"] if run["settings"]["use_trend"] or run["settings"]["use_chain"] or run["settings"]["check"] == "both" else 0,
                                       run["settings"]["shift_minutes"] if run["settings"]["oi_shift"] != "off" else 0,
                                       run["settings"]["stable_minutes"] if run["settings"]["check"] == "both" and run["settings"]["or_stable"] else 0)
             async with aclosing(pieces):

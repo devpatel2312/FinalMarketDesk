@@ -207,11 +207,11 @@ class Levels:
         ways = lambda p: (self._direction(p, weak, e["metric"]) if weak is not None else None, *self._rivals(side, snap["strike"], since, p))
         long, whole = self.long[side], ts - self.hold * 60_000
         steady = ways(long) if self.hold and long and long[0][0] <= whole and since <= whole else None
-        return (snap["strike"], e["state"], e["origin"], weak, e["moving"], *(ways(past) if past else (None,) * 3), steady)
+        return (snap["strike"], e["state"], e["origin"], weak, e["moving"], *(ways(past) if past else (None,) * 3), steady, e["pct"] if weak is not None else None)
 
     def _one(self, s: tuple | None, r: tuple | None, shift: tuple | None) -> dict:
         if (s, r, shift) not in self.seen:
-            full = lambda x: x and {"strike": x[0], "events": [dict(zip(("state", "origin", "challenger", "moving", "trend", "up", "down", "steady"), x[1:]), rises=None)]}
+            full = lambda x: x and {"strike": x[0], "events": [dict(zip(("state", "origin", "challenger", "moving", "trend", "up", "down", "steady", "pct"), x[1:]), rises=None)]}
             self.seen[s, r, shift] = {"support": full(s), "resistance": full(r), "oi_shift": shift and dict(zip(("oi", "change"), shift))}
         return self.seen[s, r, shift]
 

@@ -45,8 +45,12 @@
                  Price comes down to a line -> BUY,  target the next line above
                  Price comes up to a line   -> SELL, target the next line below
                These lines are the only support and resistance that is traded.
-   3. STRIKES  Only with use_chain (off at first): the option chain's support and resistance strikes must fit too.
-                 BUY   only when the price is below the resistance strike, SELL only when it is above the support strike.
+   3. STRIKES  Only with use_chain (on at first): the option chain's support and resistance strikes must fit too.
+                 BUY   only below a limit from the resistance, SELL only above one from the support, see limit():
+                   resistance WTT, its % rising    the average of resistance, WTT strike and expected top
+                   resistance WTB, its % rising    the lowest of WTB strike and expected top
+                   any other                       the resistance strike
+                 The support is the mirror image (WTT <-> WTB, highest, expected bottom).
 
  EVERY TRADE
    - target_points / stop_points: your own distances from the entry. 0 = the next line / no stop.
@@ -96,8 +100,8 @@ RUNS = ("S_BOTTOM_STRONG", "S_BOTTOM_WTT", "R_TOP_STRONG", "R_TOP_WTB")
 # against these only while the % that pulls the level against the trade is falling: all that are not one of the RUNS
 DECREASING = ("S_STRONG", "S_WTT", "S_BOTTOM_SHIFT", "S_TOP_WTT", "R_STRONG", "R_WTB", "R_TOP_SHIFT", "R_BOTTOM_WTB")
 DEFAULTS = {"check": "both", "bullish": [k for k, d in EVENTS.items() if d > 0], "bearish": [k for k, d in EVENTS.items() if d < 0],
-            "from_time": "09:20", "to_time": "15:15", "use_new": False, "new_minutes": 5, "use_old": False, "old_minutes": 30, "target_points": 0, "stop_points": 0, "stop_pct": 0, "min_target": 0, "option_min": 5, "use_chain": False, "use_trend": True, "trend_minutes": 30, "oi_shift": "off", "shift_minutes": 30, "use_day": False, "day_minutes": 30, "never_today": [*RUNS], "friendly": [*FRIENDLY], "decreasing": [*DECREASING], "or_stable": True, "stable_minutes": 60, "use_stable": True,
-            "exit_on_event": False, "turn_wait": 0, "rise": 5,
+            "from_time": "09:20", "to_time": "15:15", "use_new": False, "new_minutes": 5, "use_old": False, "old_minutes": 30, "target_points": 0, "stop_points": 0, "stop_pct": 0, "min_target": 0, "option_min": 5, "use_chain": True, "weakness": 40, "use_trend": True, "trend_minutes": 30, "oi_shift": "off", "shift_minutes": 30, "use_day": False, "day_minutes": 30, "never_today": [*RUNS], "friendly": [*FRIENDLY], "decreasing": [*DECREASING], "or_stable": True, "stable_minutes": 60, "use_stable": True,
+            "exit_on_event": True, "turn_wait": 0, "rise": 5,
             "across": 1}                    # strikes past the price where support / resistance may be; 1 = as in the option chain
 
 EXPIRY_GAPS = (30, 60, 90, 120, 180, 270, 300, 360, 450)      # from line to line, the first from the close; the same as on the chart
@@ -125,7 +129,7 @@ def clean(given: dict) -> dict:
             raise ValueError(f"{k} must be HH:MM")
     if cfg["from_time"] >= cfg["to_time"]:
         raise ValueError("the start time must be before the end time")
-    for k, low, high in (("target_points", 0, 100_000), ("stop_points", 0, 100_000), ("stop_pct", 0, 1000), ("min_target", 0, 100_000), ("option_min", 0, 100_000), ("turn_wait", 0, 600), ("trend_minutes", 1, 600), ("stable_minutes", 1, 600), ("shift_minutes", 1, 600), ("day_minutes", 1, 600), ("new_minutes", 1, 600), ("old_minutes", 1, 600), ("rise", RISES[0], RISES[-1]), ("across", 1, 10)):
+    for k, low, high in (("target_points", 0, 100_000), ("stop_points", 0, 100_000), ("stop_pct", 0, 1000), ("min_target", 0, 100_000), ("option_min", 0, 100_000), ("turn_wait", 0, 600), ("trend_minutes", 1, 600), ("weakness", 0, 75), ("stable_minutes", 1, 600), ("shift_minutes", 1, 600), ("day_minutes", 1, 600), ("new_minutes", 1, 600), ("old_minutes", 1, 600), ("rise", RISES[0], RISES[-1]), ("across", 1, 10)):
         if isinstance(cfg[k], bool) or not isinstance(cfg[k], (int, float)) or not low <= cfg[k] <= high:
             raise ValueError(f"{k}: not a valid number")
     return cfg | {"rise": int(cfg["rise"]), "across": int(cfg["across"]), "exit_on_event": bool(cfg["exit_on_event"]), "use_new": bool(cfg["use_new"]), "use_old": bool(cfg["use_old"]), "use_chain": bool(cfg["use_chain"]), "use_trend": bool(cfg["use_trend"]), "use_day": bool(cfg["use_day"]), "use_stable": bool(cfg["use_stable"]), "or_stable": bool(cfg["or_stable"]), "trend_minutes": int(cfg["trend_minutes"]), "stable_minutes": int(cfg["stable_minutes"]), "shift_minutes": int(cfg["shift_minutes"])}
@@ -163,7 +167,7 @@ def read(levels: dict | None, cfg: dict, ages: Ages, s: int) -> dict | None:
         if now is None:
             return None
         key = f"{code}_{now['origin'] + '_' if now['origin'] else ''}{now['state']}"
-        out[code] = {"event": {"state": now["state"], "origin": now["origin"]}, "key": key, "moving": now["moving"],
+        out[code] = {"event": {"state": now["state"], "origin": now["origin"]}, "key": key, "challenger": now.get("challenger"), "pct": now.get("pct"), "moving": now["moving"],
                      "strike": float(side["strike"]), "since": ages.since(code, side["strike"], now, s), "own": 0, "trend": now.get("trend"), "steady": now.get("steady") or (None,) * 3, "up": now.get("up"), "down": now.get("down"),
                      "dir": 0 if now["moving"] else 1 if key in cfg["bullish"] else -1 if key in cfg["bearish"] else 0}
         if (cfg["use_new"] or cfg["use_old"]) and not now["moving"] and not out[code]["dir"]:
@@ -220,6 +224,22 @@ def giving_way(side: dict, way: int, cfg: dict, s: int) -> bool:
     return behind != "rising" and (ahead == "rising" or stable and ahead != "falling")
 
 
+def expected(side: dict, cfg: dict) -> float:
+    """Expected top (resistance) or bottom (support), as on the chart: expectedPrice() in web/src/orderflow/srLines.ts."""
+    return round(side["strike"] + max(0.0, side["pct"] - cfg["weakness"]) * (side["challenger"] - side["strike"]) * 0.016, 2)
+
+
+def limit(side: dict, cfg: dict) -> float:
+    """use_chain: no BUY at or above it (side = resistance), no SELL at or below it (side = support)."""
+    level, state = side["strike"], side["event"]["state"]
+    if side["moving"] or state not in ("WTT", "WTB") or side["trend"] != "rising" or side["challenger"] is None or side["pct"] is None:
+        return level
+    weak, end = side["challenger"], expected(side, cfg)
+    if state == ("WTT" if side["key"][0] == "R" else "WTB"):         # it is moving out of the way: there is more room
+        return round((level + weak + end) / 3, 2)
+    return min(weak, end) if state == "WTB" else max(weak, end)      # it is coming closer
+
+
 def refused(now: dict, way: int, price: float, cfg: dict, s: int) -> str | None:
     """Why a touched line is not traded, or None."""
     own, other = (now["S"], now["R"]) if way == BUY else (now["R"], now["S"])
@@ -239,9 +259,9 @@ def refused(now: dict, way: int, price: float, cfg: dict, s: int) -> str | None:
     for kind in OI_SHIFT[cfg["oi_shift"]]:
         if now["shift"] and preferred(*now["shift"][kind]) == -way:
             return f"{'OI' if kind == 'oi' else 'OI CHANGE'} {'DOWN' if way == BUY else 'UP'}"
-    if cfg["use_chain"] and way == BUY and price >= now["R"]["strike"]:
+    if cfg["use_chain"] and way == BUY and price >= limit(now["R"], cfg):
         return "ABOVE RESISTANCE"
-    if cfg["use_chain"] and way == SELL and price <= now["S"]["strike"]:
+    if cfg["use_chain"] and way == SELL and price <= limit(now["S"], cfg):
         return "BELOW SUPPORT"
     return None
 

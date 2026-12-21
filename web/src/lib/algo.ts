@@ -23,7 +23,7 @@ export type OrderGroup = "waiting" | "executed" | "cancelled";
 export const orderGroup = (o: Pick<AlgoOrder, "status">): OrderGroup => (o.status === "WAITING" ? "waiting" : o.status === "CANCELLED" ? "cancelled" : "executed");
 const WHY: Record<string, string> = { "DAY BULLISH": "no more sells today", "DAY BEARISH": "no more buys today", "NEVER TODAY": "this direction is over for today", "NO LINE": "the price moved on to other lines", "PRICE CHANGED": "the option's price changed", "BETTER OPTION": "another strike is better now",
   "NO OPTION": "no option to buy", "OTHER TRADE": "another trade began", "TIME OVER": "the trading time is over", "DAY END": "the market closed", JUMPED: "the price jumped over the line",
-  "SMALL TARGET": "the target is too near", "NO TARGET": "there is no next line", "ABOVE RESISTANCE": "the price is not below the resistance strike", "BELOW SUPPORT": "the price is not above the support strike" };
+  "SMALL TARGET": "the target is too near", "NO TARGET": "there is no next line", "ABOVE RESISTANCE": "the price is not below the resistance limit", "BELOW SUPPORT": "the price is not above the support limit" };
 /** Every other reason says that the events or the OI do not fit any more. */
 export const CANCELLED = (reason: string | null) => WHY[reason ?? ""] ?? (reason?.startsWith("OI") ? "the OI shift changed" : "the events changed");
 
@@ -94,7 +94,7 @@ export interface AlgoRules extends EventLists {
   check: "both" | "side" | "guard"; exit_on_event: boolean;
   /** minutes a losing trade waits for its entry price after the event turned; 0 = close at once */
   turn_wait: number; use_new: boolean; new_minutes: number; use_old: boolean; old_minutes: number;
-  /** buy only below the option chain's resistance strike, sell only above its support strike */
+  /** buy only below a limit from the option chain's resistance, sell only above one from its support (limit() on the server) */
   use_chain: boolean;
   /** no trade while the % of a WTT / WTB strike is higher than so many minutes ago (which ones: RISING on the server) */
   use_trend: boolean; trend_minutes: number;
@@ -110,7 +110,7 @@ export interface AlgoRules extends EventLists {
   decreasing: EventId[]; or_stable: boolean; stable_minutes: number;
   /** strikes past the price where the events' support and resistance strikes are looked for; 1 = as in the option chain */
   across: number }
-export const DEFAULT_RULES: AlgoRules = { check: "both", exit_on_event: false, turn_wait: 0, use_new: false, new_minutes: 5, use_old: false, old_minutes: 30, use_chain: false, use_trend: true, trend_minutes: 30, oi_shift: "off", shift_minutes: 30, use_day: false, day_minutes: 30, never_today: ["S_BOTTOM_STRONG", "S_BOTTOM_WTT", "R_TOP_STRONG", "R_TOP_WTB"], friendly: ["S_STRONG", "S_WTT", "S_BOTTOM_SHIFT", "S_BOTTOM_STRONG", "R_STRONG", "R_WTB", "R_TOP_SHIFT", "R_TOP_STRONG"], use_stable: true, decreasing: ["S_STRONG", "S_WTT", "S_BOTTOM_SHIFT", "S_TOP_WTT", "R_STRONG", "R_WTB", "R_TOP_SHIFT", "R_BOTTOM_WTB"], or_stable: true, stable_minutes: 60, across: 1, ...DEFAULT_EVENTS };
+export const DEFAULT_RULES: AlgoRules = { check: "both", exit_on_event: true, turn_wait: 0, use_new: false, new_minutes: 5, use_old: false, old_minutes: 30, use_chain: true, use_trend: true, trend_minutes: 30, oi_shift: "off", shift_minutes: 30, use_day: false, day_minutes: 30, never_today: ["S_BOTTOM_STRONG", "S_BOTTOM_WTT", "R_TOP_STRONG", "R_TOP_WTB"], friendly: ["S_STRONG", "S_WTT", "S_BOTTOM_SHIFT", "S_BOTTOM_STRONG", "R_STRONG", "R_WTB", "R_TOP_SHIFT", "R_TOP_STRONG"], use_stable: true, decreasing: ["S_STRONG", "S_WTT", "S_BOTTOM_SHIFT", "S_TOP_WTT", "R_STRONG", "R_WTB", "R_TOP_SHIFT", "R_BOTTOM_WTB"], or_stable: true, stable_minutes: 60, across: 1, ...DEFAULT_EVENTS };
 /** What the three indices start with: no stop loss, a trade closes at its target or when its event turns. The rest is as in DEFAULT_RULES:
  *  Bull Run and Blood Bath end a direction for the day (not for NIFTY and BANKNIFTY, where that stopped the good trades), against the
  *  other events it trades only while their % is decreasing or stable. */

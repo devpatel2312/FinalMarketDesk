@@ -36,7 +36,7 @@ def day(minutes, *lv, close=CLOSE):
 
 
 def go(d, **cfg):
-    return algo.run(d, algo.clean({"from_time": "09:15", "never_today": [], "decreasing": [], **cfg}))
+    return algo.run(d, algo.clean({"from_time": "09:15", "never_today": [], "decreasing": [], "use_chain": False, "exit_on_event": False, **cfg}))
 
 
 def brief(r):
@@ -337,7 +337,32 @@ def test_the_option_chain_strikes_are_checked_only_when_asked():
     assert [first(buy(24800.0, x)) for x in (24800.0, 24989.0, 24990.0, 25100.0, 26000.0)] == ["ABOVE RESISTANCE"] * 2 + ["BUY"] * 3
     assert [first(sell(x, 26000.0)) for x in (25300.0, 25051.0, 25050.0, 24900.0, 24000.0)] == ["BELOW SUPPORT"] * 2 + ["SELL"] * 3
     assert first(buy(25300.0, 25400.0)) == "BUY" and first(sell(24000.0, 24500.0)) == "SELL"                  # the other strike is not asked
-    assert first(buy(24800.0, 24800.0, on=False)) == "BUY" and algo.DEFAULTS["use_chain"] is False
+    assert first(buy(24800.0, 24800.0, on=False)) == "BUY" and algo.DEFAULTS["use_chain"] is True
+
+
+def test_the_limit_follows_a_wtt_or_wtb_that_is_growing():
+    """Resistance 25,100, WTT 25,200 at 75 %: 56 points up, expected top 25,156. Support is the mirror image."""
+    cfg = algo.clean({"use_chain": True})
+
+    def limit(code, state, other, trend, pct=75.0, **more):
+        name = {"R": "resistance", "S": "support"}[code]
+        lv = levels({"state": "STRONG"}, {"state": "STRONG"})
+        lv[name] = side(state, more.get("origin"), more.get("moving", False), strike=25100.0, challenger=other)
+        lv[name]["events"][0].update(trend=trend, pct=pct)
+        return algo.limit(algo.read(lv, cfg, algo.Ages(), 0)[code], cfg)
+    assert limit("R", "WTT", 25200, "rising") == limit("R", "WTT", 25200, "rising", origin="TOP") == 25152.0      # (25,100 + 25,200 + 25,156) / 3
+    assert limit("S", "WTB", 25000, "rising") == 25048.0
+    assert limit("R", "WTB", 25000, "rising") == 25000 and limit("S", "WTT", 25200, "rising") == 25200            # the line nearest to the price
+    assert {limit(c, s, o, x) for c in "RS" for s, o in (("WTT", 25200), ("WTB", 25000)) for x in ("falling", "flat", None)} == {25100.0}
+    assert limit("R", "STRONG", 25200, None) == limit("R", "SHIFT", 25200, "rising", moving=True, origin="BOTTOM") == 25100.0
+    assert limit("R", "WTT", 25200, "rising", pct=30.0) == round((25100 + 25200 + 25100) / 3, 2)                  # too small for an expected top
+    # in a trade: a buy at 25,110 is above the resistance, but below the limit
+    def buy(trend):
+        lv = levels({**BULL, "strike": 24900.0}, {"state": "WTT", "strike": 25100.0, "challenger": 25200.0})
+        lv["resistance"]["events"][0].update(trend=trend, pct=75.0)
+        r = go(day([25140, 25109, 25200], lv), use_chain=True)
+        return why(r)[0][2] if r["notes"] else r["trades"][0]["action"]
+    assert [buy(x) for x in ("rising", "falling")] == ["BUY", "ABOVE RESISTANCE"]
 
 
 def test_a_not_used_event_counts_while_it_is_new():
