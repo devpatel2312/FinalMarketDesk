@@ -44,7 +44,13 @@
                support, a line above it a resistance:
                  Price comes down to a line -> BUY,  target the next line above
                  Price comes up to a line   -> SELL, target the next line below
-               These lines are the only support and resistance that is traded.
+               `lines` says which lines are traded, one or more of LINES (at first only "expiry", those above):
+                 level      the support and the resistance strike of the option chain
+                 weak       their WTT / WTB strikes
+                 expected   expected bottom / top, see expected(); a strong level is used as it is
+                 average    the average of the three; a strong level is used as it is
+               The support's lines are for a BUY, the resistance's for a SELL. They move with the events. The target is the next chosen
+               line in the direction of the trade: an expiry line or one of the other side, at least GOAL_GAP away.
    3. STRIKES  Only with use_chain (on at first): the option chain's support and resistance strikes must fit too.
                  BUY   only below a limit from the resistance, SELL only above one from the support, see limit():
                    resistance WTT, its % rising    the average of resistance, WTT strike and expected top
@@ -87,7 +93,7 @@ from ..sr_events import RISES, direction, state_for
 
 ID = "expiry_lines"
 NAME = "Events + last expiry lines"
-ABOUT = ("When the support and resistance events are bullish it waits for price to come down to a last expiry line and buys. "
+ABOUT = ("When the support and resistance events are bullish it waits for price to come down to one of the chosen lines and buys. "
          "When they are bearish it waits for price to come up to a line and sells. When only the other side disagrees, it must be stable or losing control.")
 
 # every event as "S_WTT", "R_TOP_STRONG", ...: side, where the level came from, state
@@ -100,13 +106,15 @@ RUNS = ("S_BOTTOM_STRONG", "S_BOTTOM_WTT", "R_TOP_STRONG", "R_TOP_WTB")
 # against these only while the % that pulls the level against the trade is falling: all that are not one of the RUNS
 DECREASING = ("S_STRONG", "S_WTT", "S_BOTTOM_SHIFT", "S_TOP_WTT", "R_STRONG", "R_WTB", "R_TOP_SHIFT", "R_BOTTOM_WTB")
 DEFAULTS = {"check": "both", "bullish": [k for k, d in EVENTS.items() if d > 0], "bearish": [k for k, d in EVENTS.items() if d < 0],
-            "from_time": "09:20", "to_time": "15:15", "use_new": False, "new_minutes": 5, "use_old": False, "old_minutes": 30, "target_points": 0, "stop_points": 0, "stop_pct": 0, "min_target": 0, "option_min": 5, "use_chain": True, "weakness": 40, "use_trend": True, "trend_minutes": 30, "oi_shift": "off", "shift_minutes": 30, "use_day": False, "day_minutes": 30, "never_today": [*RUNS], "friendly": [*FRIENDLY], "decreasing": [*DECREASING], "or_stable": True, "stable_minutes": 60, "use_stable": True,
+            "from_time": "09:20", "to_time": "15:15", "use_new": False, "new_minutes": 5, "use_old": False, "old_minutes": 30, "target_points": 0, "stop_points": 0, "stop_pct": 0, "min_target": 0, "option_min": 5, "lines": ["expiry"], "use_chain": True, "weakness": 40, "use_trend": True, "trend_minutes": 30, "oi_shift": "off", "shift_minutes": 30, "use_day": False, "day_minutes": 30, "never_today": [*RUNS], "friendly": [*FRIENDLY], "decreasing": [*DECREASING], "or_stable": True, "stable_minutes": 60, "use_stable": True,
             "exit_on_event": True, "turn_wait": 0, "rise": 5,
             "across": 1}                    # strikes past the price where support / resistance may be; 1 = as in the option chain
 
 EXPIRY_GAPS = (30, 60, 90, 120, 180, 270, 300, 360, 450)      # from line to line, the first from the close; the same as on the chart
 EXPIRY_STEPS = tuple(accumulate(EXPIRY_GAPS))                 # (web/src/orderflow/srLines.ts): 30, 90, 180, 300, 480, 750, 1050, 1410, 1860
 BUY, SELL = 1, -1
+LINES = ("expiry", "level", "weak", "expected", "average")
+GOAL_GAP = 0.001                              # of the price: a line of the option chain that is nearer is no target (NIFTY 26 points)
 OI_SHIFT = {"off": (), "oi": ("oi",), "change": ("change",), "both": ("oi", "change")}
 RISING = {BUY: "WTB", SELL: "WTT"}             # not traded while the % of this state rises, on either side
 TOO_FAR = {True: 0.00025, False: 0.001}       # of the price. Index: 21 points of SENSEX, 6 of NIFTY; others move in bigger steps
@@ -124,6 +132,8 @@ def clean(given: dict) -> dict:
             raise ValueError(f"{k}: unknown event")
     if set(cfg["bullish"]) & set(cfg["bearish"]):
         raise ValueError("an event cannot be bullish and bearish")
+    if not isinstance(cfg["lines"], list) or not cfg["lines"] or not all(isinstance(x, str) and x in LINES for x in cfg["lines"]):
+        raise ValueError(f"lines: choose one or more of {list(LINES)}")
     for k in ("from_time", "to_time"):
         if not isinstance(cfg[k], str) or not re.fullmatch(r"([01]\d|2[0-3]):[0-5]\d", cfg[k]):
             raise ValueError(f"{k} must be HH:MM")
@@ -240,6 +250,23 @@ def limit(side: dict, cfg: dict) -> float:
     return min(weak, end) if state == "WTB" else max(weak, end)      # it is coming closer
 
 
+def chain_lines(now: dict, cfg: dict) -> list[tuple[int, float, tuple, str]]:
+    """The chosen lines of the option chain: (BUY / SELL, line, which one it is, kind). None of a side whose shift may not last."""
+    out = []
+    for way, code in ((BUY, "S"), (SELL, "R")):
+        side, seen = now[code], set()
+        if side["moving"]:
+            continue
+        level, weak = side["strike"], side["challenger"] if side["event"]["state"] in ("WTT", "WTB") and side["pct"] is not None else None
+        end = level if weak is None else expected(side, cfg)
+        at = {"level": level, "weak": weak, "expected": end, "average": level if weak is None else round((level + weak + end) / 3, 2)}
+        for kind, line in at.items():
+            if kind in cfg["lines"] and line is not None and line not in seen:
+                seen.add(line)
+                out.append((way, line, (kind, level, None if kind == "level" else weak), kind))
+    return out
+
+
 def refused(now: dict, way: int, price: float, cfg: dict, s: int) -> str | None:
     """Why a touched line is not traded, or None."""
     own, other = (now["S"], now["R"]) if way == BUY else (now["R"], now["S"])
@@ -281,7 +308,9 @@ class Run:
 
     def __init__(self, start: int, cfg: dict, expiry_close: float | None, level_step: int, index: bool = True, desk: Desk | None = None):
         self.start, self.cfg, self.level_step = start, cfg, level_step
-        self.lines = expiry_lines(expiry_close)
+        self.fixed = [(way, line, goal, line, "expiry") for way, line, goal in expiry_lines(expiry_close)] if "expiry" in cfg["lines"] else []
+        self.moves = any(k != "expiry" for k in cfg["lines"])
+        self.lines = self.fixed                      # (BUY / SELL, line, next line, which one it is, kind)
         self.desk = desk                             # the option orders that go with the trades
         self.too_far = TOO_FAR[index]
         self.first, self.until = second_of(start, cfg["from_time"]), second_of(start, cfg["to_time"])
@@ -319,12 +348,15 @@ class Run:
             was = self.last[1] if self.last else None
             # ---- a 1-minute candle closed: which lines can be touched again?
             if self.used and s // 60 != self.last[0] // 60:
-                self.used = {(way, line) for way, line in self.used if not (was - line) * way > 0}
+                at = {(way, key): line for way, line, _, key, _ in self.lines}
+                self.used = {x for x in self.used if x in at and not (was - at[x]) * x[0] > 0}
             self.last = (s, price)
             i = min(s // self.level_step, len(self.levels) - 1)
             fresh = i != self.at
             if fresh:
                 self.at, self.now = i, read(self.levels[i], cfg, self.ages, s)
+                if self.moves:
+                    self.lines = self._lines()
                 for way, code in ((SELL, "S"), (BUY, "R")) if self.now else ():
                     other = self.now[code]
                     if other["dir"] == -way:
@@ -358,6 +390,15 @@ class Run:
                 self._plan(s, price)
         self.seconds += len(prices)
 
+    def _lines(self) -> list:
+        """The expiry lines and those of the option chain as they are now, each with its next line."""
+        chain, out = chain_lines(self.now, self.cfg) if self.now else [], []
+        for way, line, goal, key, kind in self.fixed + [(way, line, None, key, kind) for way, line, key, kind in chain]:
+            ends = [x for w, x, *_ in chain if w == -way] + ([x for w, x, *_ in self.fixed if w == way] if kind != "expiry" else [])
+            ends = [x for x in ends if (x - line) * way >= GOAL_GAP * line] + ([goal] if goal else [])
+            out.append((way, line, min(ends, key=lambda x: (x - line) * way, default=None), key, kind))
+        return out
+
     def _refused(self, way: int, price: float, goal: float | None, s: int) -> str | None:
         """Why there is no trade at this price, or None."""
         cfg = self.cfg
@@ -381,7 +422,7 @@ class Run:
         elif s >= self.first and self.now:
             wants = {}
             for way in (BUY, SELL):
-                near = min((x for x in self.lines if x[0] == way and (price - x[1]) * way > 0 and x[:2] not in self.used),
+                near = min((x for x in self.lines if x[0] == way and (price - x[1]) * way > 0 and (way, x[3]) not in self.used),
                            key=lambda x: (price - x[1]) * way, default=None)
                 if near:
                     no = self._refused(way, near[1], near[2], s)
@@ -390,13 +431,13 @@ class Run:
 
     def _touch(self, s: int, was: float, price: float) -> None:
         cfg, now, why = self.cfg, self.now, None
-        for way, line, goal in self.lines:
-            if not (was - line) * way > 0 >= (price - line) * way or (way, line) in self.used:
+        for way, line, goal, key, kind in self.lines:
+            if not (was - line) * way > 0 >= (price - line) * way or (way, key) in self.used:
                 continue
-            self.used.add((way, line))
+            self.used.add((way, key))
             if self.trade:
                 continue
-            facts = {"action": "BUY" if way == BUY else "SELL", "line": line,
+            facts = {"action": "BUY" if way == BUY else "SELL", "line": line, "kind": kind,
                      "support": now["S"]["event"], "resistance": now["R"]["event"]}
             no = self._refused(way, price, goal, s)
             if not no and abs(price - line) > self.too_far * price:

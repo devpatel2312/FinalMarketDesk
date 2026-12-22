@@ -1,5 +1,5 @@
-import { AlertTriangle, Inbox, RefreshCw, X } from "lucide-react";
-import { type ReactNode, useEffect, useRef } from "react";
+import { AlertTriangle, ChevronDown, Inbox, RefreshCw, X } from "lucide-react";
+import { type ReactNode, useEffect, useRef, useState } from "react";
 import { createPortal } from "react-dom";
 
 export function Skeleton({ className = "", rows = 0 }: { className?: string; rows?: number }) {
@@ -48,6 +48,31 @@ export function Segmented<T extends string>({ value, options, onChange, label }:
           {o.label}
         </button>
       ))}
+    </div>
+  );
+}
+
+/** A picklist from which several can be chosen. */
+export function MultiSelect<T extends string>({ value, options, onChange, label, empty }:
+  { value: T[]; options: readonly { id: T; name: string; hint?: string }[]; onChange: (v: T[]) => void; label: string; empty: string }) {
+  const [open, setOpen] = useState(false);
+  const box = useRef<HTMLDivElement>(null);
+  useEffect(() => {
+    if (!open) return;
+    const away = (e: Event) => { if (!box.current?.contains(e.target as Node)) setOpen(false); };
+    const key = (e: KeyboardEvent) => { if (e.key === "Escape") setOpen(false); };
+    document.addEventListener("pointerdown", away); document.addEventListener("focusin", away); document.addEventListener("keydown", key);
+    return () => { document.removeEventListener("pointerdown", away); document.removeEventListener("focusin", away); document.removeEventListener("keydown", key); };
+  }, [open]);
+  const names = options.filter((o) => value.includes(o.id)).map((o) => o.name);
+  return (
+    <div ref={box} className="relative">
+      <button type="button" aria-label={label} aria-expanded={open} onClick={() => setOpen(!open)} className="field flex w-full items-center gap-2 text-left font-semibold">
+        <span className={`min-w-0 flex-1 ${names.length ? "" : "text-down"}`}>{names.join(", ") || empty}</span><ChevronDown className="h-4 w-4 shrink-0 text-muted" aria-hidden /></button>
+      {open && <div role="group" aria-label={label} className="absolute inset-x-0 top-full z-20 mt-1 rounded-xl border border-line bg-surface p-1.5 shadow-2xl">{options.map((o) => (
+        <label key={o.id} className="flex cursor-pointer items-start gap-2.5 rounded-lg px-2.5 py-2 text-[13.5px] hover:bg-raised">
+          <input type="checkbox" className="mt-1" checked={value.includes(o.id)} onChange={(e) => onChange(options.filter((x) => (x.id === o.id ? e.target.checked : value.includes(x.id))).map((x) => x.id))} />
+          <span className="font-semibold">{o.name}{o.hint && <span className="block text-[12px] font-normal text-muted">{o.hint}</span>}</span></label>))}</div>}
     </div>
   );
 }

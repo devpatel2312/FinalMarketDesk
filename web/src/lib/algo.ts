@@ -3,8 +3,22 @@ import type { SREvent } from "./sr";
 import { describe } from "./srEvents";
 
 type Ev = Pick<SREvent, "state" | "origin">;
+/** The lines that can be traded (LINES in app/algos/expiry_lines.py). */
+export const LINE_KINDS = [
+  { id: "expiry", name: "Last expiry lines", hint: "18 fixed lines around the last expiry close" },
+  { id: "level", name: "Support / Resistance", hint: "The support and resistance strikes of the option chain" },
+  { id: "weak", name: "WTT / WTB lines", hint: "The WTT or WTB strike of support and resistance" },
+  { id: "expected", name: "Expected top / bottom", hint: "As on the order-flow chart. A strong level is used as it is" },
+  { id: "average", name: "Average of the three above", hint: "Of support or resistance, its WTT / WTB and expected line" }] as const;
+export type LineKind = (typeof LINE_KINDS)[number]["id"];
+/** "Support line" of a trade by the kind of line that was touched. */
+export function lineText(t: Pick<AlgoTouch, "action" | "kind"> & Partial<AlgoTouch>): string {
+  const buy = t.action === "BUY", ev = buy ? t.support : t.resistance;
+  return t.kind === "level" ? (buy ? "Support strike" : "Resistance strike") : t.kind === "weak" ? `${buy ? "Support" : "Resistance"} ${ev?.state ?? "WTT / WTB"} line`
+    : t.kind === "expected" ? (buy ? "Expected bottom" : "Expected top") : t.kind === "average" ? (buy ? "Support average" : "Resistance average") : `${buy ? "Support" : "Resistance"} line`;
+}
 /** A touched line, and the events at that moment. */
-export interface AlgoTouch { action: "BUY" | "SELL"; line: number; support: Ev; resistance: Ev }
+export interface AlgoTouch { action: "BUY" | "SELL"; line: number; kind?: LineKind; support: Ev; resistance: Ev }
 export interface AlgoTrade extends AlgoTouch {
   entry_time: number; entry: number; target: number; stop: number | null;
   exit_time: number; exit: number; result: "TARGET" | "STOP" | "EVENT" | "DAY END" | "OPEN"; points: number; best: number; worst: number;
@@ -90,6 +104,8 @@ export interface AlgoPlan { target_points: number; stop_points: number;
 export const STOPS = [{ pct: 0, label: "Points" }, { pct: 50, label: "Half of the target" }, { pct: 10, label: "10% of the target" }];
 export const MIN_TARGETS = [0, 30, 40, 50, 60, 90];
 export interface AlgoRules extends EventLists {
+  /** the lines that are support and resistance */
+  lines: LineKind[];
   /** both: the own side agrees, and the other one too or it is giving way (giving_way on the server) */
   check: "both" | "side" | "guard"; exit_on_event: boolean;
   /** minutes a losing trade waits for its entry price after the event turned; 0 = close at once */
@@ -110,7 +126,7 @@ export interface AlgoRules extends EventLists {
   decreasing: EventId[]; or_stable: boolean; stable_minutes: number;
   /** strikes past the price where the events' support and resistance strikes are looked for; 1 = as in the option chain */
   across: number }
-export const DEFAULT_RULES: AlgoRules = { check: "both", exit_on_event: true, turn_wait: 0, use_new: false, new_minutes: 5, use_old: false, old_minutes: 30, use_chain: true, use_trend: true, trend_minutes: 30, oi_shift: "off", shift_minutes: 30, use_day: false, day_minutes: 30, never_today: ["S_BOTTOM_STRONG", "S_BOTTOM_WTT", "R_TOP_STRONG", "R_TOP_WTB"], friendly: ["S_STRONG", "S_WTT", "S_BOTTOM_SHIFT", "S_BOTTOM_STRONG", "R_STRONG", "R_WTB", "R_TOP_SHIFT", "R_TOP_STRONG"], use_stable: true, decreasing: ["S_STRONG", "S_WTT", "S_BOTTOM_SHIFT", "S_TOP_WTT", "R_STRONG", "R_WTB", "R_TOP_SHIFT", "R_BOTTOM_WTB"], or_stable: true, stable_minutes: 60, across: 1, ...DEFAULT_EVENTS };
+export const DEFAULT_RULES: AlgoRules = { lines: ["expiry"], check: "both", exit_on_event: true, turn_wait: 0, use_new: false, new_minutes: 5, use_old: false, old_minutes: 30, use_chain: true, use_trend: true, trend_minutes: 30, oi_shift: "off", shift_minutes: 30, use_day: false, day_minutes: 30, never_today: ["S_BOTTOM_STRONG", "S_BOTTOM_WTT", "R_TOP_STRONG", "R_TOP_WTB"], friendly: ["S_STRONG", "S_WTT", "S_BOTTOM_SHIFT", "S_BOTTOM_STRONG", "R_STRONG", "R_WTB", "R_TOP_SHIFT", "R_TOP_STRONG"], use_stable: true, decreasing: ["S_STRONG", "S_WTT", "S_BOTTOM_SHIFT", "S_TOP_WTT", "R_STRONG", "R_WTB", "R_TOP_SHIFT", "R_BOTTOM_WTB"], or_stable: true, stable_minutes: 60, across: 1, ...DEFAULT_EVENTS };
 /** What the three indices start with: no stop loss, a trade closes at its target or when its event turns. The rest is as in DEFAULT_RULES:
  *  Bull Run and Blood Bath end a direction for the day (not for NIFTY and BANKNIFTY, where that stopped the good trades), against the
  *  other events it trades only while their % is decreasing or stable. */
@@ -140,6 +156,7 @@ export function unusedCount(r: AlgoRules): string | null {
 }
 /** What stops a test from making sense, or null. */
 export function problem(rules: AlgoRules, plan: AlgoPlan): string | null {
+  if (!rules.lines.length) return "Choose at least one line for support and resistance.";
   if (plan.from_time >= plan.to_time) return "The start time must be before the end time.";
   if (plan.target_points && plan.target_points < plan.min_target)
     return `No trade is possible: your own target is ${plan.target_points} points, but you trade only ${plan.min_target} or more.`;

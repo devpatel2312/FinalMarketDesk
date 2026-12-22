@@ -2,11 +2,11 @@
  *  AlgoPlanForm: times, target and stop of one instrument. MoreRules: the seldom used ones. EventBoard: drag the events between bullish, not used and bearish. */
 import { ArrowDown, ArrowUp, GripVertical, Minus, RotateCcw } from "lucide-react";
 import { useState } from "react";
-import { ALGO_EVENTS, type AlgoEvent, type AlgoPlan, type AlgoRules, DEFAULT_EVENTS, MIN_TARGETS, moveEvent, planOf, rulesFor, startRules, STOPS, unusedCount, type Use, useOf } from "../lib/algo";
+import { ALGO_EVENTS, type AlgoEvent, type AlgoPlan, type AlgoRules, DEFAULT_EVENTS, LINE_KINDS, MIN_TARGETS, moveEvent, planOf, rulesFor, startRules, STOPS, unusedCount, type Use, useOf } from "../lib/algo";
 import { describe } from "../lib/srEvents";
 import { usePrefs } from "../lib/store";
 import { EventChip } from "./sr/LevelCard";
-import { Segmented } from "./ui";
+import { MultiSelect, Segmented } from "./ui";
 
 /** Rules and plan of this instrument, with their setters. */
 export function useAlgoSettings(symbol: string, mcx: boolean) {
@@ -32,13 +32,17 @@ export function Points({ label, hint, value, unit = "points", min = 0, max = 100
 }
 
 export function AlgoPlanForm({ symbol, api }: { symbol: string; api: AlgoApi }) {
-  const { plan, setPlan } = api;
+  const { plan, setPlan, rules, setRules } = api;
   const time = (k: "from_time" | "to_time", label: string) => (
     <label className="block text-[13px] text-muted">{label}
       <input type="time" value={plan[k]} aria-label={label} className="field num mt-1 block w-32" onChange={(e) => e.target.value && setPlan({ [k]: e.target.value })} /></label>
   );
   return (
     <div className="space-y-4" data-testid="algo-settings">
+      <fieldset><legend className="mb-2 text-[13.5px] font-semibold">Support and resistance lines for {symbol}</legend>
+        <div className="max-w-[460px]"><MultiSelect key={symbol} label="Support and resistance lines" empty="Choose at least one" options={LINE_KINDS} value={rules.lines} onChange={(lines) => setRules({ lines })} /></div>
+        <p className="mt-1.5 text-[12px] text-muted">Buys and sells start at these lines. {rules.lines.some((k) => k !== "expiry") && "The option chain lines move during the day: those of support are for buys, those of resistance for sells. The target is the next chosen line."}</p>
+      </fieldset>
       <fieldset><legend className="mb-2 text-[13.5px] font-semibold">Trading time for {symbol}</legend>
         <div className="flex flex-wrap items-end gap-x-5 gap-y-3">{time("from_time", "From")}{time("to_time", "To")}</div>
         <p className="mt-1.5 text-[12px] text-muted">New trades start only between these times. An open trade runs on to its target or stop loss.</p>
@@ -61,7 +65,7 @@ export function AlgoPlanForm({ symbol, api }: { symbol: string; api: AlgoApi }) 
               <input type="radio" name="min-target" checked={on} onChange={() => setPlan({ min_target: n })} /> <span>{n ? `${n} or more` : "Any"}</span></label>); })}</div>
           <p className="mt-1 text-[12px]">{plan.min_target ? `No trade when the target is nearer than ${plan.min_target} points.` : "Every target is traded."}</p>
         </div>
-        {!plan.stop_points && !plan.stop_pct && <p className="mt-2 text-[12.5px] font-semibold text-ink">No stop loss: a losing trade stays open until its target or the end of the day.</p>}
+        {!plan.stop_points && !plan.stop_pct && <p className="mt-2 text-[12.5px] font-semibold text-ink">No stop loss in points: a trade closes at its target, {rules.exit_on_event && "when its event turns "}or at the end of the day.</p>}
       </fieldset>
     </div>
   );
@@ -168,11 +172,11 @@ export function MoreRules({ api }: { api: AlgoApi }) {
         <label className="block text-[13px] text-muted">Look past the price by
           <span className="mt-1 flex items-center gap-2"><select className="field num w-28" aria-label="Look past the price by" value={rules.across} onChange={(e) => setRules({ across: Number(e.target.value) })}>
             {[1, 2, 3, 4, 5].map((n) => <option key={n}>{n}</option>)}</select> {rules.across === 1 ? "strike (as in the option chain)" : "strikes"}</span></label>
-        <p className="mt-1.5 text-[12px] text-muted">The events (Strong, WTT, WTB, shifts) come from these strikes. Trades start at the last expiry lines. Support is the highest PE strike from {rules.across} above the price downward. Resistance is the highest CE strike from {rules.across} below the price upward.{rules.across > 1 && " The option chain still uses 1, so its levels can differ."}</p>
+        <p className="mt-1.5 text-[12px] text-muted">The events (Strong, WTT, WTB, shifts) come from these strikes. Support is the highest PE strike from {rules.across} above the price downward. Resistance is the highest CE strike from {rules.across} below the price upward.{rules.across > 1 && " The option chain still uses 1, so its levels can differ."}</p>
       </fieldset>
       <fieldset><legend className="sr-only">Option chain strikes</legend>
         <label className="flex items-start gap-2 text-[13.5px]"><input type="checkbox" className="mt-1" checked={rules.use_chain} onChange={(e) => setRules({ use_chain: e.target.checked })} />
-          <span>Also check the option chain strikes<span className="block text-[12px] text-muted">{rules.use_chain ? "Buy only below the resistance strike, sell only above the support strike. The limit moves while a WTT / WTB % is increasing:" : "Off: only the last expiry lines are support and resistance"}</span></span></label>
+          <span>Also check the option chain strikes<span className="block text-[12px] text-muted">{rules.use_chain ? "Buy only below the resistance strike, sell only above the support strike. The limit moves while a WTT / WTB % is increasing:" : "Off: the price may be anywhere"}</span></span></label>
         {rules.use_chain && <ul className="ml-6 mt-1.5 list-disc space-y-0.5 pl-4 text-[12px] text-muted">
           <li>Resistance WTT: no buy above the average of resistance, WTT and expected top</li>
           <li>Resistance WTB: no buy above the lower of WTB and expected top</li>

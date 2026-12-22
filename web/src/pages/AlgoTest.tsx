@@ -9,7 +9,7 @@ import { DayCalendar } from "../replay/DayCalendar";
 import { OrderList, percent, rupees } from "../components/AlgoOrders";
 import { AgainstRules } from "../components/AgainstRules";
 import { AlgoPlanForm, EventBoard, MoreRules, useAlgoSettings } from "../components/AlgoSettings";
-import { type AlgoTrade, ENOUGH, eventsText, problem, RESULT, signalRows } from "../lib/algo";
+import { type AlgoTrade, ENOUGH, eventsText, lineText, problem, RESULT, signalRows } from "../lib/algo";
 import { type AlgoDay, type AlgoRun, type AlgoSummary, useAlgoRun } from "../lib/algoRun";
 import { hms } from "../replay/replay";
 
@@ -113,7 +113,7 @@ const DayReport = memo(function DayReport({ d, symbol }: { d: AlgoDay; symbol: s
               <tbody>{rows.map((t) => (
                 <tr key={t.entry_time} className={`border-t border-line ${t.result === "OPEN" ? "bg-accent/10" : ""}`}>
                   <td className={`py-2 pr-3 font-bold ${t.action === "SELL" ? "text-down" : "text-up"}`}>{t.action === "SELL" ? "Sell" : "Buy"}</td>
-                  <td className="max-w-[300px] py-1.5 pr-3">{t.action === "BUY" ? "Support" : "Resistance"} line <span className="num">{num(t.line)}</span><span className="block text-[11.5px] leading-snug text-muted">{eventsText(t)}</span></td>
+                  <td className="max-w-[300px] py-1.5 pr-3">{lineText(t)} <span className="num">{num(t.line)}</span><span className="block text-[11.5px] leading-snug text-muted">{eventsText(t)}</span></td>
                   <td className="pr-3">{time(t.entry_time)} <b className="num">{num(t.entry)}</b></td>
                   <td className="num pr-3 text-right">{num(t.target)}</td>
                   <td className="num pr-3 text-right">{t.stop === null ? "—" : num(t.stop)}</td>
@@ -129,8 +129,8 @@ const DayReport = memo(function DayReport({ d, symbol }: { d: AlgoDay; symbol: s
         )}
         {!!d.orders?.length && <OrderList orders={d.orders} open={d.open?.option ?? null} time={time} />}
         {!!d.notes?.length && <details className="mt-2 text-muted"><summary className="cursor-pointer">{d.notes.length} touch{d.notes.length > 1 ? "es" : ""} without a trade</summary>
-          {d.notes.map((n) => <p key={`${n.time}${n.line}${n.action}`} className="mt-1.5">{time(n.time)} {n.action === "BUY" ? "Support" : "Resistance"} line <span className="num">{num(n.line)}</span>: {REASON[n.reason]}. <span className="text-[12px]">{eventsText(n)}</span></p>)}</details>}
-        {d.state === "done" && !rows.length && !d.notes?.length && <p className="text-muted">Price did not touch a last expiry line during the trading time.</p>}
+          {d.notes.map((n) => <p key={`${n.time}${n.line}${n.action}`} className="mt-1.5">{time(n.time)} {lineText(n)} <span className="num">{num(n.line)}</span>: {REASON[n.reason]}. <span className="text-[12px]">{eventsText(n)}</span></p>)}</details>}
+        {d.state === "done" && !rows.length && !d.notes?.length && <p className="text-muted">Price did not touch a chosen line during the trading time.</p>}
         {!!d.ignored && <p className="mt-2 text-[12.5px] text-muted">{d.ignored} seconds of wrong index prices were left out: the index jumped while its options did not move.</p>}
         {d.complete === false && d.state === "done" && <p className="mt-2 text-[12.5px] text-muted">This session had only just ended when it was loaded.</p>}
       </div>}

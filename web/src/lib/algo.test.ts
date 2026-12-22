@@ -1,5 +1,5 @@
 import { expect, it } from "vitest";
-import { againstEvents, ALGO_EVENTS, canBeFriendly, losingControl, toggled, DEFAULT_EVENTS, DEFAULT_RULES, eventsText, moveEvent, planOf, CANCELLED, orderGroup, problem, rulesFor, signalRows, startRules, withStarts, type AlgoTrade, unusedCount, useOf } from "./algo";
+import { againstEvents, ALGO_EVENTS, canBeFriendly, lineText, losingControl, toggled, DEFAULT_EVENTS, DEFAULT_RULES, eventsText, moveEvent, planOf, CANCELLED, orderGroup, problem, rulesFor, signalRows, startRules, withStarts, type AlgoTrade, unusedCount, useOf } from "./algo";
 
 it("names the events of a trade", () => {
   expect(eventsText({ support: { state: "WTT", origin: null }, resistance: { state: "STRONG", origin: "TOP" } }))
@@ -34,6 +34,13 @@ it("puts in the starting setups of the three indices", () => {
 it("closes at the target or when the event turns, for every instrument", () => {
   expect(["NIFTY", "SENSEX", "GOLD"].map((s) => [startRules(s).exit_on_event, startRules(s).turn_wait])).toEqual([[true, 0], [true, 0], [true, 0]]);
   expect([planOf(undefined, false).stop_points, planOf(undefined, true).stop_pct]).toEqual([0, 0]);
+});
+it("trades the last expiry lines at first and names the others", () => {
+  expect([startRules("NIFTY").lines, startRules("GOLD").lines]).toEqual([["expiry"], ["expiry"]]);
+  expect(problem({ ...DEFAULT_RULES, lines: [] }, planOf(undefined, false))).toContain("at least one line");
+  const t = { support: { state: "WTB", origin: null }, resistance: { state: "WTT", origin: null } } as const;
+  expect(([["BUY", undefined], ["BUY", "weak"], ["SELL", "weak"], ["SELL", "expected"], ["BUY", "average"], ["SELL", "level"]] as const).map(([action, kind]) => lineText({ ...t, action, kind })))
+    .toEqual(["Support line", "Support WTB line", "Resistance WTT line", "Expected top", "Support average", "Resistance strike"]);
 });
 it("checks the option chain strikes at first", () => { expect(["NIFTY", "SENSEX", "GOLD"].map((s) => startRules(s).use_chain)).toEqual([true, true, true]); });
 it("keeps the smallest of the target sizes ticked earlier", () => {

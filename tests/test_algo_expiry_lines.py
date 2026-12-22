@@ -365,6 +365,34 @@ def test_the_limit_follows_a_wtt_or_wtb_that_is_growing():
     assert [buy(x) for x in ("rising", "falling")] == ["BUY", "ABOVE RESISTANCE"]
 
 
+def test_the_lines_can_be_chosen():
+    """Support 24,900 with WTB 24,800 at 75 %: expected bottom 24,844, average 24,848. Resistance 25,100 strong."""
+    sup, res = {**BULL, "strike": 24900.0}, {**BULL, "strike": 25100.0}
+    lv = levels({**sup, "state": "WTB", "origin": None, "challenger": 24800.0}, res)
+    lv["support"]["events"][0].update(pct=75.0, trend="falling")
+    now = lambda x: algo.read(x, algo.clean({}), algo.Ages(), 0)
+    of = lambda x, *kinds: [(way, line, kind) for way, line, _, kind in algo.chain_lines(now(x), algo.clean({"lines": list(kinds)}))]
+    assert of(lv, "level", "weak", "expected", "average") == [(1, 24900, "level"), (1, 24800, "weak"), (1, 24844, "expected"), (1, 24848, "average"), (-1, 25100, "level")]
+    assert of(lv, "weak") == [(1, 24800, "weak")] and of(lv, "average") == [(1, 24848, "average"), (-1, 25100, "average")] and of(lv, "expiry") == []
+    assert of(levels({**sup, "moving": True}, res), "level") == [(-1, 25100, "level")]
+    # traded: the support strike, up to the resistance strike or the next expiry line (24,930 is nearer)
+    strong, path = levels(sup, res), [24950, 24899, 25101]
+    assert brief(go(day(path, strong), lines=["level"])) == [("BUY", 24900, 24899, 25100, 25101, "TARGET", 202)]
+    both = go(day([24950, 24929, 24991], strong), lines=["expiry", "level"])["trades"]
+    assert [(t["line"], t["target"], t["kind"]) for t in both][0] == (24930, 24990, "expiry")
+    assert brief(go(day([24920, 24899, 24931], strong), lines=["expiry", "level"]))[0][1:4] == (24900, 24899, 24930)
+    assert go(day(path, strong), lines=["weak"])["trades"] == []
+    bear = levels({**BEAR, "strike": 24900.0}, {**BEAR, "strike": 25100.0})
+    assert brief(go(day([25050, 25101, 24899], bear), lines=["level"])) == [("SELL", 25100, 25101, 24900, 24899, "TARGET", 202)]
+    # a line that moves over the price is not touched, and it is used once until a candle closed back
+    assert go(day([24950, 24950, 24950], strong, levels({**sup, "strike": 25000.0}, res)), lines=["level"])["trades"] == []
+    r = go(day([24950, 24899, 24880, 24899, 24950, 24899], strong), lines=["level"], stop_points=15)
+    assert [(t["entry_time"] - T0) // 60000 for t in r["trades"]] == [1, 5]
+    for bad in ([], "level", ["x"]):
+        with pytest.raises(ValueError):
+            algo.clean({"lines": bad})
+
+
 def test_a_not_used_event_counts_while_it_is_new():
     off = {"bullish": [k for k in algo.DEFAULTS["bullish"] if k != "S_BOTTOM_STRONG"], "target_points": 200}
     before = levels({"state": "WTB"}, BULL)

@@ -63,6 +63,13 @@ class Quotes:
         return q
 
 
+FOLLOW = 0.0002               # of the price: a line that moves by less is still the same one (NIFTY 5 points)
+
+
+def same_line(order: dict, line: float | None) -> bool:
+    return line is not None and abs(order["line"] - line) <= FOLLOW * line
+
+
 class Desk:
     def __init__(self, day, least: float):
         self.quotes, self.start, self.lot, self.least = day.quotes, day.start, day.lot, least
@@ -108,9 +115,11 @@ class Desk:
         for way in (1, -1):
             line, goal, no = wants.get(way) or (None, None, "NO LINE")
             o = self.waiting.get(way)
-            if o and o["line"] != line:
+            if o and not same_line(o, line):
                 self._cancel(way, s, "NO LINE")
                 o = None
+            elif o:
+                o["line"] = line                                    # the lines of the option chain move a little all the time
             if no:
                 if o and s - self.refused.setdefault(way, s) >= GRACE_S:
                     self._cancel(way, s, no)
@@ -148,11 +157,11 @@ class Desk:
 
     def touched(self, s: int, way: int, line: float, why: str) -> None:
         """The line was reached and the algo does not trade."""
-        if (o := self.waiting.get(way)) and o["line"] == line:
+        if (o := self.waiting.get(way)) and same_line(o, line):
             self._cancel(way, s, why)
 
     def buy(self, s: int, price: float, way: int, line: float, goal: float) -> None:
-        if (o := self.waiting.get(way)) is None or o["line"] != line:
+        if (o := self.waiting.get(way)) is None or not same_line(o, line):
             self._cancel(way, s, "NO LINE")
             self._order(s, price, way, line, goal)                  # allowed only now: ordered and bought at once
             o = self.waiting.get(way)
