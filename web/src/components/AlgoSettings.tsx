@@ -48,15 +48,19 @@ export function AlgoPlanForm({ symbol, api }: { symbol: string; api: AlgoApi }) 
         <p className="mt-1.5 text-[12px] text-muted">New trades start only between these times. An open trade runs on to its target or stop loss.</p>
       </fieldset>
       <fieldset><legend className="mb-2 text-[13.5px] font-semibold">Target and stop loss for {symbol}</legend>
+        <div className="mb-3 text-[13px] text-muted">Target and stop loss in
+          <div className="mt-1.5"><Segmented label="Target and stop loss in" value={plan.exit_on} onChange={(exit_on) => setPlan({ exit_on })}
+            options={[{ value: "option", label: "Option price" }, { value: "index", label: "Index points" }]} /></div>
+          <p className="mt-1 text-[12px]">{plan.exit_on === "option" ? "Points of the option bought, from the price paid. The trade ends when the option's bid reaches them." : "Points of the index from the entry."}</p></div>
         <div className="flex flex-wrap gap-x-6 gap-y-3">
-          <Points key={`t${symbol}`} label="Target" value={plan.target_points} hint="0 = the next line" onChange={(n) => setPlan({ target_points: n })} />
-          {!plan.stop_pct && <Points key={`s${symbol}`} label="Stop loss" value={plan.stop_points} hint="0 = no stop loss" onChange={(n) => setPlan({ stop_points: n })} />}
+          <Points key={`t${symbol}`} label="Target" unit={plan.exit_on === "option" ? "option points" : "points"} value={plan.target_points} hint="0 = the next line of the index" onChange={(n) => setPlan({ target_points: n })} />
+          {!plan.stop_pct && <Points key={`s${symbol}`} label="Stop loss" unit={plan.exit_on === "option" ? "option points" : "points"} value={plan.stop_points} hint="0 = no stop loss" onChange={(n) => setPlan({ stop_points: n })} />}
         </div>
         <div role="radiogroup" aria-label="Stop loss as" className="mt-3 text-[13px] text-muted">Stop loss as
           <div className="mt-1.5 flex flex-wrap gap-2">{STOPS.map(({ pct, label }) => { const on = plan.stop_pct === pct; return (
             <label key={pct} className={`flex cursor-pointer items-center gap-2 rounded-lg border px-3 py-1.5 text-[13.5px] ${on ? "border-accent bg-accent/10 font-semibold text-ink" : "border-line"}`}>
               <input type="radio" name="stop-as" checked={on} onChange={() => setPlan({ stop_pct: pct })} /> <span>{label}</span></label>); })}</div>
-          {plan.stop_pct > 0 && <p className="mt-1 text-[12px]">A target {plan.target_points || 60} points away gives a stop loss of {(plan.target_points || 60) * plan.stop_pct / 100} points.</p>}
+          {plan.stop_pct > 0 && <p className="mt-1 text-[12px]">{plan.exit_on === "option" ? `A target ${plan.target_points || 40} option points above the price paid gives a stop loss ${(plan.target_points || 40) * plan.stop_pct / 100} points below it. With target 0: of the option's expected gain at the next line.` : `A target ${plan.target_points || 60} points away gives a stop loss of ${(plan.target_points || 60) * plan.stop_pct / 100} points.`}</p>}
         </div>
         <div className="mt-3"><Points key={`o${symbol}`} label="Cheapest option to buy" unit="₹" value={plan.option_min} hint="Each trade buys the CE or PE with the highest calculated return. Cheaper options are skipped." onChange={(n) => setPlan({ option_min: n })} /></div>
         <div role="radiogroup" aria-label="Smallest target to trade" className="mt-3 text-[13px] text-muted">Trade only these target sizes (points)

@@ -16,6 +16,8 @@ const Compare = lazy(() => import("./pages/Compare"));
 const OrderFlow = lazy(() => import("./pages/OrderFlow"));
 const HistoryChain = lazy(() => import("./pages/History").then((m) => ({ default: m.HistoryChain })));
 const HistoryFlow = lazy(() => import("./pages/History").then((m) => ({ default: m.HistoryFlow })));
+const TrueDataChain = lazy(() => import("./pages/History").then((m) => ({ default: m.TrueDataChain })));
+const TrueDataFlow = lazy(() => import("./pages/History").then((m) => ({ default: m.TrueDataFlow })));
 const AlgoTest = lazy(() => import("./pages/AlgoTest"));
 const TrueDataAlgo = lazy(() => import("./pages/AlgoTest").then((m) => ({ default: m.TrueDataAlgoPage })));
 const Arbitrage = lazy(() => import("./pages/Arbitrage"));
@@ -66,6 +68,8 @@ function App() {
             <Route path="/orderflow" element={<OrderFlow />} />
             <Route path="/history/chain" element={<HistoryChain />} />
             <Route path="/history/orderflow" element={<HistoryFlow />} />
+            <Route path="/truedata/chain" element={<TrueDataChain />} />
+            <Route path="/truedata/orderflow" element={<TrueDataFlow />} />
             <Route path="/algo" element={<AlgoTest />} />
             <Route path="/algo-truedata" element={<TrueDataAlgo />} />
             <Route path="/settings" element={<Settings />} />

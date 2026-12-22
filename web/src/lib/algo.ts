@@ -20,7 +20,9 @@ export function lineText(t: Pick<AlgoTouch, "action" | "kind"> & Partial<AlgoTou
 /** A touched line, and the events at that moment. */
 export interface AlgoTouch { action: "BUY" | "SELL"; line: number; kind?: LineKind; support: Ev; resistance: Ev }
 export interface AlgoTrade extends AlgoTouch {
-  entry_time: number; entry: number; target: number; stop: number | null;
+  entry_time: number; entry: number; target: number | null; stop: number | null;
+  /** exit on the option: its target and stop loss (Rs, the option's bid) */
+  opt_target?: number | null; opt_stop?: number | null;
   exit_time: number; exit: number; result: "TARGET" | "STOP" | "EVENT" | "DAY END" | "OPEN"; points: number; best: number; worst: number;
   /** points as a part of the entry price */
   pct: number;
@@ -31,7 +33,9 @@ export interface AlgoNote extends AlgoTouch { time: number; reason: "EVENTS" | "
 
 /** Bought at the ask, sold (or worth now) at the bid. money: for one lot. */
 export interface OptionResult { id: number; strike: number; type: "CE" | "PE"; paid: number; sold: number; pct: number; money: number }
-export interface AlgoOrder { id: number; strike: number; type: "CE" | "PE"; price: number; aim: number; aim_pct: number; line: number; goal: number; placed: number;
+export interface AlgoOrder { id: number; strike: number; type: "CE" | "PE"; price: number; aim: number; aim_pct: number;
+  /** Rs per unit of time value lost by the close; fair price against the ask in % (+ = undervalued) */
+  theta?: number; value_pct?: number; line: number; goal: number; placed: number;
   status: "WAITING" | "OPEN" | "SOLD" | "CANCELLED"; reason: string | null; ended: number | null; bought: number | null; paid: number | null; sold: number | null; pct: number | null; money: number | null }
 export type OrderGroup = "waiting" | "executed" | "cancelled";
 export const orderGroup = (o: Pick<AlgoOrder, "status">): OrderGroup => (o.status === "WAITING" ? "waiting" : o.status === "CANCELLED" ? "cancelled" : "executed");
@@ -100,7 +104,9 @@ export interface AlgoPlan { target_points: number; stop_points: number;
   /** traded only when the target is at least so many points away; 0 = every target */
   min_target: number;
   /** cheaper options are not bought, in Rs */
-  option_min: number }
+  option_min: number;
+  /** target and stop loss in points of the option bought, or of the index */
+  exit_on: "option" | "index" }
 export const STOPS = [{ pct: 0, label: "Points" }, { pct: 50, label: "Half of the target" }, { pct: 10, label: "10% of the target" }];
 export const MIN_TARGETS = [0, 30, 40, 50, 60, 90];
 export interface AlgoRules extends EventLists {
@@ -146,7 +152,7 @@ export const rulesFor = (own: Record<string, Partial<AlgoRules>>, shared: Partia
 export const planOf = (saved: Partial<AlgoPlan & { target_sizes: number[] }> | undefined, mcx: boolean): AlgoPlan => ({
   target_points: saved?.target_points ?? 0, stop_points: saved?.stop_points ?? 0, stop_pct: saved?.stop_pct ?? 0,
   min_target: saved?.min_target ?? (saved?.target_sizes?.length ? Math.min(...saved.target_sizes) : 0),
-  option_min: saved?.option_min ?? 5,
+  option_min: saved?.option_min ?? 5, exit_on: saved?.exit_on ?? "option",
   from_time: saved?.from_time ?? (mcx ? "09:05" : "09:20"), to_time: saved?.to_time ?? (mcx ? "23:15" : "15:15") });
 
 /** When the events of the "Not used" list count after all, or null. */

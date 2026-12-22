@@ -13,6 +13,7 @@ from fastapi import HTTPException
 
 from app import truedata as td
 from app.algo_test import AlgoTests
+from app.orderflow.backfill import Trades
 from app.algos import expiry_lines as algo
 from app.settings import IST
 from app.sr_engine import SRConfig
@@ -44,6 +45,13 @@ class Fake:
         self.asked.append((request.url.path, q["symbol"]))
         a = datetime.strptime(q["from"], "%y%m%dT%H:%M:%S").replace(tzinfo=IST)
         d, sym = a.date(), q["symbol"]
+        if request.url.path == "/getticks" and sym != "NIFTY 50" and self.ticks:          # an option: price, volume, OI, bid and ask
+            e, k = datetime.strptime(sym[5:11], "%y%m%d").date(), float(sym[11:-2])
+            if e not in EXPIRIES or e < d:
+                return httpx.Response(200, text="No data exists for this symbol")
+            rows = [f"{(a + timedelta(seconds=s)).strftime('%Y-%m-%dT%H:%M:%S')},{10 + s / 6000:.2f},{65 * (10 if k in (25900, 26100) else 1)},{(100_000 if (k == 25900 and sym.endswith('PE')) or (k == 26100 and sym.endswith('CE')) else 20_000) + s},{9.95 + s / 6000:.2f},65,{10.05 + s / 6000:.2f},65"
+                    for s in range(0, 375 * 60, 30)]
+            return httpx.Response(200, text="timestamp,ltp,volume,oi,bid,bidqty,ask,askqty\n" + "\n".join(rows))
         if request.url.path == "/getticks":
             if not self.ticks:
                 return httpx.Response(200, text="No data exists for this symbol\n")
@@ -175,3 +183,85 @@ def test_requests_keep_to_truedata_s_limits():
 def test_the_check_never_shows_the_token(tmp_path):
     out = asyncio.run(td.check(client(Fake()), days(Fake(), tmp_path), "NIFTY"))
     assert out[0] == {"name": "Login", "ok": True, "text": "OK"} and all("T" != x["text"] for x in out)
+
+
+def history(fake: Fake, tmp_path):
+    from app.orderflow.config import load_settings
+    from app.td_replay import TDReplayService
+    core = SimpleNamespace(s=SimpleNamespace(data_dir=tmp_path), sr=SimpleNamespace(cfg=SRConfig()))
+    return TDReplayService(core, SimpleNamespace(s=load_settings()), days(fake, tmp_path))
+
+
+@pytest.mark.parametrize("ticks", [True, False])
+def test_the_historical_chain_and_chart_come_from_truedata(tmp_path, ticks):
+    svc = history(Fake(ticks=ticks), tmp_path)
+    old = td.date
+    td.date = SimpleNamespace(today=lambda: date(2026, 12, 20), fromisoformat=date.fromisoformat)
+    try:
+        key = svc.key("nifty", DAY.isoformat(), "2026-12-30", "5")
+        assert key == ("NIFTY", DAY.isoformat(), "current", "5")                                               # only the nearest expiry
+
+        async def go():
+            svc.load(key)
+            while svc.state[key]["state"] == "running":
+                await asyncio.sleep(0.02)
+            return svc.state[key]
+        assert asyncio.run(go())["state"] == "done", svc.state[key]
+    finally:
+        td.date = old
+    ds = svc.get(key)
+    t = ds.start + 2 * 3600_000
+    row = next(r for r in svc.chain(ds, t)["rows"] if r["strike"] == 25900)
+    assert ds.expiry == date(2026, 12, 16) and row["pe"]["oi"] > 0 and row["pe"]["iv"] > 0 and ("bid" in row["pe"]) == ticks
+    assert svc.levels(ds, t)["support"]["strike"] == 25900 and svc.levels(ds, t)["resistance"]["strike"] == 26100
+    at = svc.flow_at(ds, "5m", t)
+    assert at["stats"]["day"]["buy"] > 0 and svc.flow_base(ds, "5m")["candles"]
+    assert svc.futures and asyncio.run(svc.futures(ds, t))["market_open"] is False
+    with pytest.raises(HTTPException):
+        svc._rt("NIFTY")                                                                                       # Nubra is never asked
+
+
+def test_the_live_feed_is_read_like_truedata_sends_it():
+    from app.td_live import Feed
+    f = Feed("me", "secret")
+    f._message({"success": True, "message": "TrueData Real Time Data Service", "maxsymbols": 40})
+    f._message({"success": True, "message": "symbols added", "symbollist": [
+        ["NIFTY26121625900PE", "7", "2026-12-15T10:00:00", "12.5", "65", "12", "1000", "10", "13", "9", "11", "50000", "40000", "0", "12.4", "65", "12.6", "130"]]})
+    f._message({"bidask": ["7", "2026-12-15T10:00:01", "12.45", "65", "12.55", "65"]})
+    f._message({"trade": ["7", "2026-12-15T10:00:02", "12.55", "130", "12", "1130", "10", "13", "9", "11", "50100", "40000", "0", "", "5"]})
+    f._message({"trade": ["99", "2026-12-15T10:00:02", "1", "1", "1", "1", "1", "1", "1", "1", "1", "1", "0", "", "5"]})      # not ours
+    trades, quotes = f.take()
+    t = int(datetime(2026, 12, 15, 10, 0, 2, tzinfo=IST).timestamp() * 1000)
+    assert f.max == 40 and trades == {"NIFTY26121625900PE": [(t, 12.55, 130.0, 12.45, 12.55, 50100.0)]}           # bought at the ask
+    assert quotes["NIFTY26121625900PE"]["volume"] == 1130 and f.take()[0] == {}
+
+
+def test_a_live_session_goes_on_second_by_second(tmp_path):
+    svc = history(Fake(), tmp_path)
+    old = td.date
+    td.date = SimpleNamespace(today=lambda: date(2026, 12, 20), fromisoformat=date.fromisoformat)
+    try:
+        key = svc.key("NIFTY", DAY.isoformat(), "current", "5")
+
+        async def go():
+            svc.load(key)
+            while svc.state[key]["state"] == "running":
+                await asyncio.sleep(0.02)
+        asyncio.run(go())
+    finally:
+        td.date = old
+    ds = svc.get(key)
+    o = next(o for o in ds.opts if o.inst.strike == 25900 and o.inst.opt.value == "PE")
+    s0 = ds.sec(ds.end) - 600                                                    # as if the session were at s0
+    n = o.trades.t.size
+    o.trades = Trades(*(getattr(o.trades, f)[o.trades.t < ds.start + s0 * 1000] for f in ("t", "units", "price", "side", "delta", "spot")),
+                      o.trades.oi_t, o.trades.oi, ds.start + s0 * 1000)
+    now = ds.start + (s0 + 3) * 1000
+    got = [(now - 1000, 14.0, 650.0, 13.0, 14.0, 60_000.0), (now - 500, 13.0, 65.0, 13.0, 14.0, 60_100.0)]
+    svc._live_leg(o, got, {"ltp": 13.0, "bid": 12.9, "ask": 13.1, "oi": 60_100.0}, s0, s0 + 3, 25960.0, 0.065, now)
+    assert o.trades.t.size <= n and list(o.trades.side[-2:]) == [1, -1] and list(o.trades.units[-2:]) == [650, 65]   # at the ask, at the bid
+    assert o.grid["oi"][s0 + 3] == 60_100 and o.grid["bid"][s0 + 1] == np.float32(12.9)
+    assert o.grid["volume"][s0 + 3] == o.grid["volume"][s0] + 715
+    before = len(ds.derived["sr"])
+    svc._level_step(ds, (before - 1) * 10)
+    assert len(ds.derived["sr"]) == before + 1 and ds.derived["sr"][-1]["support"]["strike"]

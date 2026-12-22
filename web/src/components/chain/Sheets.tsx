@@ -43,7 +43,7 @@ export function StrikePanel({ chain, strike, onClose }: { chain: Chain; strike: 
   const leg = row?.[side];
   const rp = useReplay();
   const past = useQuery({ queryKey: ["replay-option", rp?.key, rp?.t, strike, side], enabled: !!rp && strike !== null, placeholderData: (prev) => prev,
-    queryFn: () => api<{ points: [number, number | null][]; bid: number | null; ask: number | null }>(`/api/replay/option?${rp!.q({ strike, side })}`) });
+    queryFn: () => api<{ points: [number, number | null][]; bid: number | null; ask: number | null }>(`${rp!.api}/option?${rp!.q({ strike, side })}`) });
   const depth = useQuery({ queryKey: ["depth", leg?.id], enabled: !!leg && !rp, refetchInterval: 2000,
     queryFn: () => api(`/api/depth/snapshot?instrument=${encodeURIComponent(leg!.id)}`) });
   const greekRows = ["ltp", "oi", "iv", "delta", "gamma", "theta", "vega"];

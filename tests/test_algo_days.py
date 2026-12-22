@@ -97,7 +97,7 @@ def rig(tmp_path, monkeypatch):
     return rp, src, Last()
 
 
-CFG = algo.clean({"check": "side", "never_today": [], "use_chain": False, "exit_on_event": False, "target_points": 25, "stop_points": 15})
+CFG = algo.clean({"check": "side", "never_today": [], "use_chain": False, "exit_on_event": False, "exit_on": "index", "target_points": 25, "stop_points": 15})
 
 
 def feed(d, prices, levels, job=None):

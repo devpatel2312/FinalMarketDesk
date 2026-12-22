@@ -17,7 +17,7 @@ export function useFuturesSummary(symbol: string) {
   const rp = useReplay();
   return useQuery({
     queryKey: ["futures-summary", symbol, rp?.key, rp?.t],
-    queryFn: () => api<FuturesSummary>(rp ? `/api/replay/futures?${rp.q()}` : `/api/futures/summary?symbol=${encodeURIComponent(symbol)}`),
+    queryFn: () => api<FuturesSummary>(rp ? `${rp.api}/futures?${rp.q()}` : `/api/futures/summary?symbol=${encodeURIComponent(symbol)}`),
     placeholderData: (prev) => (rp && prev?.symbol === symbol ? prev : undefined),
     // mounted only after the Futures button is clicked: one request, then only on Refresh
     enabled: !!symbol, retry: 0, staleTime: 0, gcTime: 0, refetchOnWindowFocus: false, refetchOnReconnect: false,

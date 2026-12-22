@@ -17,8 +17,8 @@ it("moves an event between the lists, never into two", () => {
   expect(moveEvent(l, "something dropped from elsewhere", "bullish")).toEqual(l);
 });
 it("keeps the plan per instrument, with the market's hours", () => {
-  expect(planOf(undefined, false)).toEqual({ target_points: 0, stop_points: 0, min_target: 0, option_min: 5, stop_pct: 0, from_time: "09:20", to_time: "15:15" });
-  expect(planOf({ target_points: 60, stop_points: 30 }, true)).toEqual({ target_points: 60, stop_points: 30, min_target: 0, option_min: 5, stop_pct: 0, from_time: "09:05", to_time: "23:15" });
+  expect(planOf(undefined, false)).toEqual({ target_points: 0, stop_points: 0, min_target: 0, option_min: 5, stop_pct: 0, exit_on: "option", from_time: "09:20", to_time: "15:15" });
+  expect(planOf({ target_points: 60, stop_points: 30 }, true)).toEqual({ target_points: 60, stop_points: 30, min_target: 0, option_min: 5, stop_pct: 0, exit_on: "option", from_time: "09:05", to_time: "23:15" });
 });
 it("keeps the rules per instrument", () => {
   const shared = { exit_on_event: false }, own = { NIFTY: { never_today: [] } };
@@ -28,7 +28,7 @@ it("puts in the starting setups of the three indices", () => {
   const x = withStarts({ algoRulesOf: { NIFTY: { use_day: true }, GOLD: { across: 2 } }, algoPoints: { NIFTY: { stop_points: 30, target_points: 60, from_time: "10:00", option_min: 9 } } });
   const start = { ...DEFAULT_RULES, exit_on_event: true };
   expect([x.algoRulesOf.NIFTY, x.algoRulesOf.SENSEX, x.algoRulesOf.BANKNIFTY, x.algoRulesOf.GOLD]).toEqual([{ ...start, never_today: [] }, start, { ...start, never_today: [] }, { across: 2 }]);
-  expect(planOf(x.algoPoints.NIFTY, false)).toEqual({ target_points: 0, stop_points: 0, stop_pct: 0, min_target: 0, option_min: 9, from_time: "10:00", to_time: "15:15" });
+  expect(planOf(x.algoPoints.NIFTY, false)).toEqual({ target_points: 0, stop_points: 0, stop_pct: 0, min_target: 0, option_min: 9, exit_on: "option", from_time: "10:00", to_time: "15:15" });
   expect([startRules("SENSEX"), startRules("GOLD")]).toEqual([start, DEFAULT_RULES]);
 });
 it("closes at the target or when the event turns, for every instrument", () => {

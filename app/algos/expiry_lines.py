@@ -59,7 +59,10 @@
                  The support is the mirror image (WTT <-> WTB, highest, expected bottom).
 
  EVERY TRADE
-   - target_points / stop_points: your own distances from the entry. 0 = the next line / no stop.
+   - exit_on: "option" (at first): target_points / stop_points are points of the option bought, from the price paid; the trade
+     ends when the option's bid reaches them. "index": they are points of the index from the entry. Without option prices (no
+     desk) they are always the index's.
+   - target_points / stop_points: your own distances from the entry. 0 = the next line (of the index) / no stop.
      The outermost line has no next line: it is traded only with your own target points.
    - stop_pct: the stop as a part of the distance to the target (50 = half of it) instead of stop_points. 0 = stop_points.
    - min_target: traded only when the target is at least so many points away from the entry. 0 = every target.
@@ -106,7 +109,7 @@ RUNS = ("S_BOTTOM_STRONG", "S_BOTTOM_WTT", "R_TOP_STRONG", "R_TOP_WTB")
 # against these only while the % that pulls the level against the trade is falling: all that are not one of the RUNS
 DECREASING = ("S_STRONG", "S_WTT", "S_BOTTOM_SHIFT", "S_TOP_WTT", "R_STRONG", "R_WTB", "R_TOP_SHIFT", "R_BOTTOM_WTB")
 DEFAULTS = {"check": "both", "bullish": [k for k, d in EVENTS.items() if d > 0], "bearish": [k for k, d in EVENTS.items() if d < 0],
-            "from_time": "09:20", "to_time": "15:15", "use_new": False, "new_minutes": 5, "use_old": False, "old_minutes": 30, "target_points": 0, "stop_points": 0, "stop_pct": 0, "min_target": 0, "option_min": 5, "lines": ["expiry"], "use_chain": True, "weakness": 40, "use_trend": True, "trend_minutes": 30, "oi_shift": "off", "shift_minutes": 30, "use_day": False, "day_minutes": 30, "never_today": [*RUNS], "friendly": [*FRIENDLY], "decreasing": [*DECREASING], "or_stable": True, "stable_minutes": 60, "use_stable": True,
+            "from_time": "09:20", "to_time": "15:15", "use_new": False, "new_minutes": 5, "use_old": False, "old_minutes": 30, "target_points": 0, "stop_points": 0, "stop_pct": 0, "min_target": 0, "exit_on": "option", "option_min": 5, "lines": ["expiry"], "use_chain": True, "weakness": 40, "use_trend": True, "trend_minutes": 30, "oi_shift": "off", "shift_minutes": 30, "use_day": False, "day_minutes": 30, "never_today": [*RUNS], "friendly": [*FRIENDLY], "decreasing": [*DECREASING], "or_stable": True, "stable_minutes": 60, "use_stable": True,
             "exit_on_event": True, "turn_wait": 0, "rise": 5,
             "across": 1}                    # strikes past the price where support / resistance may be; 1 = as in the option chain
 
@@ -125,6 +128,8 @@ def clean(given: dict) -> dict:
     cfg = DEFAULTS | {k: v for k, v in (given or {}).items() if k in DEFAULTS}
     if cfg["check"] not in ("both", "side", "guard"):
         raise ValueError("check must be both, side or guard")
+    if cfg["exit_on"] not in ("option", "index"):
+        raise ValueError("exit_on must be option or index")
     if cfg["oi_shift"] not in OI_SHIFT:
         raise ValueError(f"oi_shift must be one of {list(OI_SHIFT)}")
     for k in ("bullish", "bearish", "never_today", "friendly", "decreasing"):
@@ -370,7 +375,12 @@ class Run:
                 way = trade["way"]
                 move = round((price - trade["entry"]) * way, 2)
                 trade["best"], trade["worst"] = max(trade["best"], move), min(trade["worst"], move)
-                if (price - trade["target"]) * way >= 0:
+                bid = self.desk.bid(s) if self.desk and "opt_target" in trade else None
+                if bid is not None and trade["opt_target"] is not None and bid >= trade["opt_target"]:
+                    self._close(s, price, "TARGET")
+                elif bid is not None and trade["opt_stop"] is not None and bid <= trade["opt_stop"]:
+                    self._close(s, price, "STOP")
+                elif trade["target"] is not None and (price - trade["target"]) * way >= 0:
                     self._close(s, price, "TARGET")
                 elif trade["stop"] is not None and (price - trade["stop"]) * way <= 0:
                     self._close(s, price, "STOP")
@@ -413,6 +423,9 @@ class Run:
         return "SMALL TARGET" if round(cfg["target_points"] or (goal - price) * way, 2) < cfg["min_target"] else None
 
     def _target(self, way: int, price: float, goal: float | None) -> float:
+        """The index's target. On the option (exit_on) the own points are the option's: the index aims at its next line."""
+        if self.cfg["exit_on"] == "option" and self.desk and goal is not None:
+            return goal
         return round(price + way * self.cfg["target_points"], 2) if self.cfg["target_points"] else goal
 
     def _plan(self, s: int, price: float) -> None:
@@ -454,8 +467,21 @@ class Run:
                               "stop": round(price - way * stop, 2) if stop else None}
                 if self.desk:
                     self.desk.buy(s, price, way, line, target)
+                    if cfg["exit_on"] == "option" and self.desk.held:
+                        self._option_exits(goal)
         if why and not self.trade:
             self.notes.append(why)
+
+    def _option_exits(self, goal: float | None) -> None:
+        """Target and stop loss on the option bought: its own points from the price paid (0 = the index's next line, no stop)."""
+        cfg, t, o = self.cfg, self.trade, self.desk.held
+        paid = o["paid"]
+        aim = paid + cfg["target_points"] if cfg["target_points"] else o["aim"] if o["aim"] > paid else None
+        stop = (aim - paid) * cfg["stop_pct"] / 100 if cfg["stop_pct"] and aim else cfg["stop_points"]
+        t["opt_target"] = round(aim, 2) if cfg["target_points"] else None
+        t["opt_stop"] = round(max(paid - stop, 0.05), 2) if stop else None
+        t["target"] = goal if not cfg["target_points"] else None         # the index's next line, or only the option's target
+        t["stop"] = None
 
     def finish(self) -> None:
         if self.trade:

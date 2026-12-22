@@ -16,6 +16,8 @@ export const APPS = [
   { to: "/arbitrage", name: "Arbitrage Trading", icon: ArrowLeftRight },
   { to: "/algo", name: "Algo Testing", icon: FlaskConical },
   { to: "/algo-truedata", name: "TrueData Algo", icon: FlaskConical },
+  { to: "/truedata/chain", name: "TrueData Chain", icon: LayoutGrid },
+  { to: "/truedata/orderflow", name: "TrueData Flow", icon: Activity },
   { to: "/settings", name: "Settings", icon: Settings },
 ] as const;
 

@@ -185,9 +185,9 @@ export function Desk({ symbol, symbols, onPick, pinFromChain, strikeParam, missi
 
   // ---- historical view: the whole session once, then only the moment shown
   const day = useQuery({ queryKey: ["replay-flow", rp?.key, tf], enabled: !!rp, staleTime: Infinity,
-    queryFn: () => api<{ bucket: number; candles: ChartCandle[]; profiles: CandleProfile[] }>(`/api/replay/flow?${rp!.q({ tf })}`) });
+    queryFn: () => api<{ bucket: number; candles: ChartCandle[]; profiles: CandleProfile[] }>(`${rp!.api}/flow?${rp!.q({ tf })}`) });
   const past = useQuery({ queryKey: ["replay-at", rp?.key, tf, rp?.t], enabled: !!rp, placeholderData: (prev) => prev,
-    queryFn: () => api<Clock & { candle: ChartCandle | null; profile: CandleProfile | null; stats: Stats; sr: SRCurrent | null }>(`/api/replay/flow/at?${rp!.q({ tf })}`)
+    queryFn: () => api<Clock & { candle: ChartCandle | null; profile: CandleProfile | null; stats: Stats; sr: SRCurrent | null }>(`${rp!.api}/flow/at?${rp!.q({ tf })}`)
       .then((r) => ({ ...r, tf })) });
   const setClock = rp?.setClock;
   useEffect(() => {
@@ -238,8 +238,8 @@ export function Desk({ symbol, symbols, onPick, pinFromChain, strikeParam, missi
   const sr = useSR(symbol, srExpiry, basis, srOn && !!srExpiry && !rp);
   const levels = rp ? past.data?.sr : sr.data;
   const lines = useMemo(() => (srOn ? shownOnly(srLines(levels, weaknessBase, srRise), shown) : []), [srOn, shown, levels, weaknessBase, srRise]);
-  const lastExpiry = useQuery({ queryKey: ["last-expiry", symbol, rp?.info.date], enabled: shown.expiry && !!symbol, staleTime: 600_000, refetchInterval: rp ? false : 900_000, retry: 1,
-    queryFn: () => api<{ expiry: string; close: number }>(`/api/last-expiry?${qs({ symbol, date: rp?.info.date })}`) });
+  const lastExpiry = useQuery({ queryKey: ["last-expiry", rp?.source, symbol, rp?.info.date], enabled: shown.expiry && !!symbol, staleTime: 600_000, refetchInterval: rp ? false : 900_000, retry: 1,
+    queryFn: () => api<{ expiry: string; close: number }>(`${rp?.source === "truedata" ? "/api/tdreplay" : "/api"}/last-expiry?${qs({ symbol, date: rp?.info.date })}`) });
   const around = useMemo(() => (shown.expiry ? expiryLines(lastExpiry.data?.close) : []), [shown.expiry, lastExpiry.data?.close]);
 
   const bf = sum.status?.backfill ?? null;
@@ -329,7 +329,7 @@ export function Desk({ symbol, symbols, onPick, pinFromChain, strikeParam, missi
           hint={line === "delta" ? "Buy − sell since the open (lots × |delta|), for the chart's expiry and strikes." : "Premium bought − premium sold since the open, for the chart's expiry and strikes."}
           id={["flow", line, symbol, filter?.join(",") ?? "", bfSeq, rp?.key, rp?.t]}
           live={rp || !stats?.day || sum.state !== "LIVE" ? null : { t: Date.now(), v: line === "delta" ? stats.day.delta : stats.day.buy_val - stats.day.sell_val }}
-          load={() => api<{ points: [number, number, number][] }>(rp ? `/api/replay/flow-line?${rp.q()}` : `/api/orderflow/day-line/${encodeURIComponent(symbol)}?${qs({ expiries: filter?.join(",") })}`)
+          load={() => api<{ points: [number, number, number][] }>(rp ? `${rp.api}/flow-line?${rp.q()}` : `/api/orderflow/day-line/${encodeURIComponent(symbol)}?${qs({ expiries: filter?.join(",") })}`)
             .then((x) => ({ points: x.points.map((p): Point => [p[0], line === "delta" ? p[1] : p[2]]) }))} />
       )}
 

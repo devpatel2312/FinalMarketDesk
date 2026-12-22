@@ -76,7 +76,8 @@ function OpenTrades({ days }: { days: AlgoDay[] }) {
           <div className="min-w-0 flex-1">
             <div className="text-[12.5px] text-muted">{dayName(d.date)} · open since <span className="num">{hms(t.entry_time)}</span></div>
             <div className="text-[15px] font-semibold"><span className={t.action === "SELL" ? "text-down" : "text-up"}>{t.action === "SELL" ? "Sell" : "Buy"}</span> <span className="num">{num(t.entry)}</span></div>
-            <div className="text-[12.5px] text-muted">Target <span className="num">{num(t.target)}</span> · Stop <span className="num">{t.stop === null ? "none" : num(t.stop)}</span></div>
+            <div className="text-[12.5px] text-muted">Target <span className="num">{t.target === null ? "—" : num(t.target)}</span> · Stop <span className="num">{t.stop === null ? "none" : num(t.stop)}</span>
+              {(t.opt_target != null || t.opt_stop != null) && <> · option {t.opt_target != null && <>target <span className="num">{num(t.opt_target)}</span></>} {t.opt_stop != null && <>stop <span className="num">{num(t.opt_stop)}</span></>}</>}</div>
           </div>
           <div className="text-right"><div className={`num text-[24px] font-bold ${tone(t.points)}`}>{signed(t.points)} <span className="text-[14px]">{percent(t.pct)}</span></div>
             {t.option && <div className={`num text-[14px] font-semibold ${tone(t.option.pct)}`}>{t.option.strike} {t.option.type} {percent(t.option.pct)} · {rupees(t.option.money)}</div>}
@@ -87,9 +88,10 @@ function OpenTrades({ days }: { days: AlgoDay[] }) {
 }
 
 const DayReport = memo(function DayReport({ d, symbol, td }: { d: AlgoDay; symbol: string; td: boolean }) {
-  const at = (t: number) => `/history/orderflow?${qs({ s: symbol, d: d.date, t })}`;
-  // the chart's historical view is loaded from Nubra: the TrueData page does not open it
-  const time = (t: number) => td ? <span className="num">{hms(t)}</span> : <a className="num text-accent hover:underline" href={at(t)} target="_blank" rel="noopener" title="Open the chart at this moment">{hms(t)}</a>;
+  // the historical views of the same source: the TrueData page opens TrueData's, never Nubra's
+  const at = (page: "orderflow" | "chain", t: number) => `${td ? "/truedata" : "/history"}/${page}?${qs({ s: symbol, d: d.date, t })}`;
+  const time = (t: number) => <span className="whitespace-nowrap"><a className="num text-accent hover:underline" href={at("orderflow", t)} target="_blank" rel="noopener" title="Open the order-flow chart at this moment">{hms(t)}</a>
+    <a className="ml-1 rounded border border-line px-1 text-[11px] font-semibold text-accent hover:bg-raised" href={at("chain", t)} target="_blank" rel="noopener" title="Open the option chain at this moment">Chain</a></span>;
   const rows: AlgoTrade[] = [...(d.trades ?? []), ...(d.open ? [d.open] : [])];
   const state = d.state === "done" ? null : d.state === "stopped" ? <span className="text-muted">Stopped{d.at ? <> at <span className="num">{hms(d.at)}</span></> : null}</span>
     : d.state === "live" ? <span className="font-semibold text-up" role="status">Live · <span className="num">{d.at ? hms(d.at) : ""}</span></span>
@@ -116,8 +118,8 @@ const DayReport = memo(function DayReport({ d, symbol, td }: { d: AlgoDay; symbo
                   <td className={`py-2 pr-3 font-bold ${t.action === "SELL" ? "text-down" : "text-up"}`}>{t.action === "SELL" ? "Sell" : "Buy"}</td>
                   <td className="max-w-[300px] py-1.5 pr-3">{lineText(t)} <span className="num">{num(t.line)}</span><span className="block text-[11.5px] leading-snug text-muted">{eventsText(t)}</span></td>
                   <td className="pr-3">{time(t.entry_time)} <b className="num">{num(t.entry)}</b></td>
-                  <td className="num pr-3 text-right">{num(t.target)}</td>
-                  <td className="num pr-3 text-right">{t.stop === null ? "—" : num(t.stop)}</td>
+                  <td className="num pr-3 text-right">{t.target === null ? "—" : num(t.target)}{t.opt_target != null && <span className="block text-[11.5px] text-muted">option {num(t.opt_target)}</span>}</td>
+                  <td className="num pr-3 text-right">{t.stop === null ? "—" : num(t.stop)}{t.opt_stop != null && <span className="block text-[11.5px] text-muted">option {num(t.opt_stop)}</span>}</td>
                   <td className="pr-3">{t.result === "OPEN" ? <span className="num text-muted">{hms(t.exit_time)}</span> : time(t.exit_time)} <b className="num">{num(t.exit)}</b></td>
                   <td className={`pr-3 ${t.result === "OPEN" ? "font-bold text-accent" : ""}`}>{RESULT[t.result]}</td>
                   <td className="num pr-3 text-right text-muted">{signed(t.best)} / {signed(t.worst)}</td>
@@ -157,6 +159,8 @@ function TrueDataBox({ info, symbol }: { info: TDInfo; symbol: string }) {
       <div className="flex flex-wrap items-center gap-3">
         <b>Data from TrueData only</b>
         <span className="text-muted">About {info.months} months of history. Nubra is never asked on this page.</span>
+        <a className="text-accent hover:underline" href={`/truedata/chain?${qs({ s: symbol })}`} target="_blank" rel="noopener">Option chain (today, live)</a>
+        <a className="text-accent hover:underline" href={`/truedata/orderflow?${qs({ s: symbol })}`} target="_blank" rel="noopener">Order flow (today, live)</a>
         {info.configured && <button type="button" className="btn-ghost ml-auto" disabled={checking} onClick={() => void check()}>{checking ? "Checking…" : "Check TrueData access"}</button>}
       </div>
       {!info.configured && <p role="alert" className="text-down">No TrueData login yet. Add <code>TRUEDATA_USER=</code> and <code>TRUEDATA_PASSWORD=</code> to the <code>.env</code> file, then restart the server.</p>}
@@ -245,7 +249,7 @@ export default function AlgoTestPage({ provider = "nubra" }: { provider?: "nubra
         <Totals s={r.total} running={r.state === "running"} />
         <Signals days={r.days} />
         {r.days.map((d) => <DayReport key={d.date} d={d} symbol={r.symbol} td={td} />)}
-        <p className="text-[12.5px] text-muted">All orders are simulated; nothing is sent to your broker. Points are points of the index or stock itself. {td ? "Options are bought and sold at the close of the last finished minute (TrueData's bars have no bid and ask), one lot each. OI and volume move once a minute." : "Options are bought at the ask and sold at the bid of that second, one lot each."} Brokerage and taxes are not included. Click a time to see that moment on the chart.</p>
+        <p className="text-[12.5px] text-muted">All orders are simulated; nothing is sent to your broker. Points are points of the index or stock itself. {td ? "Options are bought and sold at the close of the last finished minute (TrueData's bars have no bid and ask), one lot each. OI and volume move once a minute." : "Options are bought at the ask and sold at the bid of that second, one lot each."} Brokerage and taxes are not included. Click a time to open the order-flow chart at that moment, or Chain for the option chain.</p>
       </div>}
     </div>
   );

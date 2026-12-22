@@ -356,6 +356,11 @@ class ReplayService:
         return f
 
     def _derive(self, ds: DaySet) -> None:
+        self._derive_flow(ds)
+        ds.derived["sr"], ds.derived["sr_events"] = self._levels(ds)
+
+    def _derive_flow(self, ds: DaySet) -> None:
+        """The order flow of the day and its running totals (everything but the levels)."""
         flow = self._flow(ds)
         flow.add_history_prices(ds.idx_t, ds.idx_p)
         for o in ds.opts:
@@ -374,7 +379,6 @@ class ReplayService:
         ds.derived["day_cum"] = np.cumsum(np.concatenate(cols, axis=1)[:, order], axis=1)
         moved = ds.idx_t[1:][np.diff(ds.idx_p) != 0]
         ds.derived["ticks"] = np.unique(np.concatenate([t, moved, [ds.start, ds.end]]))
-        ds.derived["sr"], ds.derived["sr_events"] = self._levels(ds)
 
     def _levels(self, ds: DaySet) -> tuple[list, list]:
         """Runs the live S/R engine over the session (same strike window around the price as the live feed).
@@ -401,6 +405,7 @@ class ReplayService:
             else:
                 snaps.append(None)
         events.sort(key=lambda r: r["ts"])          # a shift is listed at the time it began
+        ds.derived["sr_engine"] = e                 # a session that goes on (TrueData live) continues with it
         return snaps, events
 
     @staticmethod
@@ -630,8 +635,8 @@ class ReplayService:
                                   "delta": round(bull - bear, 2), "buy_val": round(bv), "sell_val": round(sv)}}}
 
 
-def make_router(svc: ReplayService) -> APIRouter:
-    r = APIRouter(prefix="/api/replay")
+def make_router(svc: ReplayService, prefix: str = "/api/replay") -> APIRouter:
+    r = APIRouter(prefix=prefix)
     S, D, E = Query(..., min_length=1, max_length=40), Query(None, alias="date"), Query("current")
     N = Query("10", alias="strikes")
 

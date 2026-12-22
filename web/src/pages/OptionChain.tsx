@@ -80,7 +80,7 @@ export default function OptionChainPage() {
   const needPrev = p.columns.includes("custom_delta");        // historical view: closing prices of the day before
   const past = useQuery({ queryKey: ["replay-chain", rp?.key, rp?.t, needPrev], enabled: !!rp,
     refetchInterval: (x) => (x.state.data?.prev?.state === "running" ? 1_000 : false), placeholderData: (prev) => prev,
-    queryFn: () => api<Clock & { chain: Chain; sr: SRCurrent | null; prev: { state: string } | null }>(`/api/replay/chain?${rp!.q({ prev: needPrev })}`) });
+    queryFn: () => api<Clock & { chain: Chain; sr: SRCurrent | null; prev: { state: string } | null }>(`${rp!.api}/chain?${rp!.q({ prev: needPrev })}`) });
   const expiry = rp?.info.expiry ?? params.get("e") ?? q.data?.expiry ?? exps.data?.[0] ?? "";
   const expiryList: string[] = rp?.info.expiries ?? exps.data ?? [];
 
@@ -284,7 +284,7 @@ export default function OptionChainPage() {
         <DayLine title={`PE − CE Delta Wtd OI · ${symbol} ${expiry}`} onClose={() => setDiff(null)} fmt={(v) => `${v > 0 ? "+" : ""}${compactIndian(v)}`}
           hint={`Strikes ${fk(diff.lo)} to ${fk(diff.hi)}. Above zero: puts weigh more. Below zero: calls weigh more.`}
           id={["chain", symbol, expiry, diff.lo, diff.hi, rp?.key, rp?.t]} live={rp || diffNow === null || !dataTs ? null : { t: dataTs, v: diffNow }}
-          load={() => api<DayPoints>(rp ? `/api/replay/chain-line?${rp.q(diff)}` : `/api/chain/line?${qs({ symbol, expiry, ...diff })}`)} />
+          load={() => api<DayPoints>(rp ? `${rp.api}/chain-line?${rp.q(diff)}` : `/api/chain/line?${qs({ symbol, expiry, ...diff })}`)} />
       )}
       {chain && strike !== null && (
         <Suspense fallback={null}><StrikePanel chain={chain} strike={strike} onClose={() => setStrike(null)} /></Suspense>

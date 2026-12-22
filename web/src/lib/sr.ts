@@ -91,6 +91,6 @@ export function useSREvents(symbol: string, expiry: string, open: boolean) {
   return useQuery({
     queryKey: ["sr-events", symbol, expiry, rp?.key, rp?.t], enabled: open && !!symbol && !!expiry,
     refetchInterval: (q) => (!open ? false : q.state.data?.history?.state === "running" ? 1_000 : rp ? false : 5_000), placeholderData: (prev) => (rp ? prev : undefined),
-    queryFn: () => api<SREvents>(rp ? `/api/replay/events?${rp.q()}` : `/api/sr/events?${qs({ symbol, expiry })}`),
+    queryFn: () => api<SREvents>(rp ? `${rp.api}/events?${rp.q()}` : `/api/sr/events?${qs({ symbol, expiry })}`),
   });
 }

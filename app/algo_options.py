@@ -3,9 +3,13 @@
 The algo waits for the index (stock, future) at a line and knows the target. This desk only BUYS options: a CE for a BUY, a PE for
 a SELL. For each line the algo would trade now it keeps one waiting order:
 
-  choice     every strike is calculated with Black-76 (the app's own pricing, its IV from the option's bid / ask now): its price when
-             the market is at the line, and HOLD_MIN minutes later at the target. Half the bid / ask spread is paid both times.
-             The strike with the highest return in % is ordered. `option_min`: cheaper options are not bought.
+  choice     every strike is calculated with Black-76 (the app's own pricing): its price when the market is at the line (its own IV,
+             from its bid / ask now), and its price at the target as late as the day's close (a trade may be held that long, so the
+             time value lost by then counts: low theta wins) at its FAIR IV, the median IV of the SMILE strikes of the same side next
+             to it. An option whose IV is below its neighbours' is undervalued and gains that back; a dear one loses it. Half the
+             bid / ask spread is paid both times. The strike with the highest return in % is ordered. `option_min`: cheaper options
+             are not bought. Each order also shows `theta` (Rs per unit lost by the close, the market standing still) and `value_pct`
+             (fair price against the ask, + = undervalued).
   new order  once a minute it is calculated again. The old order is cancelled when the calculated price has moved by more than
              PRICE_MOVED, or when another strike is clearly better (BETTER).
   bought     when the market touches the line and the algo trades: at the option's real ask of that second.
@@ -23,7 +27,7 @@ from .orderflow.pricing.core import black76_price, implied_vol
 from .price_check import option_price
 from .settings import IST
 
-HOLD_MIN = 30                 # minutes from the line to the target, for the time value that is lost
+SMILE = 3                     # strikes on each side whose median IV is an option's fair IV
 PRICE_MOVED = 0.10            # part of the order's price
 BETTER = 1.15                 # times the return of the ordered strike
 CHECK_S = 60                  # a waiting order is calculated again after so many seconds
@@ -72,7 +76,7 @@ def same_line(order: dict, line: float | None) -> bool:
 
 class Desk:
     def __init__(self, day, least: float):
-        self.quotes, self.start, self.lot, self.least = day.quotes, day.start, day.lot, least
+        self.quotes, self.start, self.lot, self.least, self.close = day.quotes, day.start, day.lot, least, day.close
         end = datetime.fromtimestamp(day.close / 1000, IST)
         self.expires = int(end.replace(year=day.expiry.year, month=day.expiry.month, day=day.expiry.day).timestamp() * 1000)
         self.strike = np.array([k for k, _ in day.legs], float)
@@ -95,18 +99,31 @@ class Desk:
         mid = (q[0] + q[1]) / 2
         c, p = self.pairs.T
         fwd = float(option_price(self.strike[c], mid[c][:, None], mid[p][:, None], np.array([price]))[0])
-        years = max(self.expires - self.start - s * 1000, 60_000) / YEAR_MS
-        later = max(years - HOLD_MIN * 60_000 / YEAR_MS, 60_000 / YEAR_MS)
+        now = self.start + s * 1000
+        years = max(self.expires - now, 60_000) / YEAR_MS
+        later = max(years - max(self.close - now, 0) / YEAR_MS, 60_000 / YEAR_MS)      # held until the close, at the latest
         if fwd != fwd:
             return []
         k, half, df = self.strike[idx], (q[1] - q[0])[idx] / 2, np.exp(-RATE * years)
-        iv = implied_vol(mid[idx], fwd, k, years, way == 1, df)
+        call = way == 1
+        iv = implied_vol(mid[idx], fwd, k, years, call, df)
+        order = np.argsort(k)
+        fair = np.full(k.size, np.nan)
+        for j, n in enumerate(order):                                   # the smile of the neighbours
+            near = iv[order[max(0, j - SMILE): j + SMILE + 1]]
+            near = near[np.isfinite(near)]
+            fair[n] = np.median(near) if near.size else iv[n]
+        fair = np.where(np.isfinite(fair), fair, iv)
         with np.errstate(invalid="ignore", divide="ignore"):
-            buy = black76_price(fwd + line - price, k, years, iv, way == 1, df) + half
-            sell = np.maximum(black76_price(fwd + goal - price, k, later, iv, way == 1, df) - half, 0)
+            buy = black76_price(fwd + line - price, k, years, iv, call, df) + half
+            sell = np.maximum(black76_price(fwd + goal - price, k, later, fair, call, df) - half, 0)
             pct = (sell / buy - 1) * 100
-        return [{"leg": int(i), "strike": float(k[n]), "type": "CE" if way == 1 else "PE", "price": round(float(buy[n]), 2),
-                 "aim": round(float(sell[n]), 2), "aim_pct": round(float(pct[n]), 1)}
+            now_px = black76_price(fwd, k, years, iv, call, df)
+            theta = now_px - black76_price(fwd, k, later, iv, call, df)
+            value = (black76_price(fwd, k, years, fair, call, df) / (mid[idx] + half) - 1) * 100
+        return [{"leg": int(i), "strike": float(k[n]), "type": "CE" if call else "PE", "price": round(float(buy[n]), 2),
+                 "aim": round(float(sell[n]), 2), "aim_pct": round(float(pct[n]), 1), "theta": round(float(np.nan_to_num(theta[n])), 2),
+                 "value_pct": round(float(np.nan_to_num(value[n])), 1)}
                 for n, i in enumerate(idx) if np.isfinite(pct[n]) and half[n] >= 0 and buy[n] >= max(self.least, 0.05)]
 
     # ------------------------------------------------------------------------------------- the orders
@@ -173,6 +190,13 @@ class Desk:
             else:
                 self._cancel(way, s, "NO OPTION")
         self.cancel_all(s, "OTHER TRADE")
+
+    def bid(self, s: int) -> float | None:
+        """The held option's bid now: what it would be sold for."""
+        if not self.held:
+            return None
+        b = self.quotes.at(s)[0][self.held["leg"]]
+        return float(b) if b == b else None
 
     def result(self, s: int) -> dict | None:
         """The held option at second s, sold at the bid."""

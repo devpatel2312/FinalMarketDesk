@@ -118,3 +118,37 @@ def test_a_trade_without_a_waiting_order_buys_at_once_and_without_quotes_buys_no
     r.feed([25000.0, 24989.0], [levels()])
     r.finish()
     assert r.view()["orders"] == [] and r.view()["trades"][0]["option"] is None and r.view()["summary"]["option"] is None
+
+
+def test_low_theta_and_undervalued_options_are_preferred():
+    """One call strike (24,950) is quoted at a lower IV than its neighbours: it is undervalued, the others are fair."""
+    cheap = np.array([0.09 if (k, c) == (24950.0, True) else 0.12 for k, c in LEGS])
+    day = market([25000.0, 24990.0], iv=lambda s: cheap)
+    got = {x["strike"]: x for x in ao.Desk(day, 0).returns(0, 25000.0, 1, 24990.0, 25050.0)}
+    assert got[24950]["value_pct"] > 5 and all(abs(x["value_pct"]) < 1 for k, x in got.items() if k not in (24900, 24950, 25000))
+    fair = {x["strike"]: x for x in ao.Desk(market([25000.0, 24990.0]), 0).returns(0, 25000.0, 1, 24990.0, 25050.0)}
+    assert got[24950]["aim_pct"] > fair[24950]["aim_pct"]                                                    # it earns its value back
+    # theta: the time value lost by the close; the strikes near the money lose the most
+    assert all(x["theta"] > 0 for x in fair.values()) and max(fair.values(), key=lambda x: x["theta"])["strike"] in (24950, 25000, 25050)
+    # held until the close: later in the day there is less time value left to lose
+    late = ao.Desk(market([25000.0] * 2), 0)
+    late.start = T0 + 5 * 3600_000
+    assert max(x["theta"] for x in late.returns(0, 25000.0, 1, 24990.0, 25050.0)) < max(x["theta"] for x in fair.values())
+
+
+def test_target_and_stop_loss_are_on_the_option_bought():
+    def first(path, **cfg):
+        r = run(path, cfg=cfg)
+        r.finish()
+        t = r.view()["trades"][0]
+        return t, next(o for o in r.view()["orders"] if o["id"] == t["option"]["id"])
+    t, o = first([25000, 24989, 25000, 25010, 25052], target_points=3)
+    assert t["result"] == "TARGET" and t["opt_target"] == round(o["paid"] + 3, 2) and o["sold"] >= o["paid"] + 3 and t["target"] is None
+    assert t["exit_time"] < T0 + 240_000                                                                     # before the index's line
+    t, o = first([25000, 24989, 24975, 24960], stop_points=4)
+    assert t["result"] == "STOP" and t["opt_stop"] == round(o["paid"] - 4, 2) and o["sold"] <= o["paid"] - 4
+    # in points of the index, as before
+    t, _ = first([25000, 24989, 24975, 24960], stop_points=4, exit_on="index")
+    assert (t["result"], t["stop"], t.get("opt_stop")) == ("STOP", 24985, None)
+    with pytest.raises(ValueError):
+        algo.clean({"exit_on": "x"})

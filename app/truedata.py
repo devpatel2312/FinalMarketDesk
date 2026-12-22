@@ -43,6 +43,7 @@ HISTORY_URL = "https://history.truedata.in"
 MONTHS = 6                     # how far back TrueData keeps history
 PER_SECOND = 8                 # requests; TrueData allows 10 a second and 600 a minute for bars, 5 a second for ticks
 PER_MINUTE = 500
+TICKS_PER_SECOND = 4           # TrueData allows 5 tick requests a second
 AT_ONCE = 6                    # requests on the way at the same time
 STRIKES = 10                   # strikes each side of the day's lowest and highest price
 EXPIRY_AHEAD = 40              # days in which the next expiry of a day is looked for (monthly ones: up to about 35)
@@ -113,6 +114,7 @@ class Client:
         self.lock = asyncio.Lock()
         self.gate = asyncio.Semaphore(AT_ONCE)
         self.requests = 0
+        self.tick_gate, self.next_tick = asyncio.Lock(), 0.0
 
     @property
     def configured(self) -> bool:
@@ -177,8 +179,11 @@ class Client:
     async def bars(self, symbol: str, a: datetime, b: datetime, interval: str = "1min") -> dict[str, list]:
         return await self.get("getbars", symbol=symbol, **{"from": stamp(a), "to": stamp(b)}, interval=interval)
 
-    async def ticks(self, symbol: str, a: datetime, b: datetime) -> dict[str, list]:
-        return await self.get("getticks", symbol=symbol, **{"from": stamp(a), "to": stamp(b)}, bidask=0)
+    async def ticks(self, symbol: str, a: datetime, b: datetime, bidask: bool = False) -> dict[str, list]:
+        async with self.tick_gate:
+            await asyncio.sleep(max(0.0, self.next_tick - time.monotonic()))
+            self.next_tick = max(self.next_tick, time.monotonic()) + 1 / TICKS_PER_SECOND
+        return await self.get("getticks", symbol=symbol, **{"from": stamp(a), "to": stamp(b)}, bidask=int(bidask))
 
 
 # ------------------------------------------------------------------------------------- building a day

@@ -10,11 +10,19 @@ export interface ReplayInfo {
   symbol: string; date: string; start: number; end: number; complete: boolean; expiry: string; choice: string; strikes: string;
   expiries: string[]; options: number;
 }
-interface LoadState extends Partial<ReplayInfo> { state: "running" | "done" | "error"; date: string; done?: number; total?: number; error?: string | null }
+interface LoadState extends Partial<ReplayInfo> { state: "running" | "done" | "error"; date: string; done?: number; total?: number; error?: string | null;
+  /** TrueData: today goes on from the live feed */
+  live?: boolean; feed_error?: string | null }
 export interface Clock { t: number; next_tick: number | null; prev_tick: number | null }
+
+export type Source = "nubra" | "truedata";
+/** where a source's historical view is served and shown */
+export const SOURCES: Record<Source, { api: string; page: string }> = { nubra: { api: "/api/replay", page: "/history" }, truedata: { api: "/api/tdreplay", page: "/truedata" } };
 
 export interface Replay {
   info: ReplayInfo; key: string; t: number;
+  /** where the data comes from: its API ("/api/replay" or "/api/tdreplay") */
+  source: Source; api: string;
   /** query string of the loaded session and moment, plus extras */
   q: (extra?: Record<string, unknown>) => string;
   setClock: (c: Clock | undefined) => void;
@@ -41,22 +49,25 @@ export function skipTo(t: number, minutes: number, dir: 1 | -1, clock: Clock | n
 
 const btn = "raised grid h-[34px] place-items-center px-2.5 text-muted hover:text-ink disabled:opacity-40";
 
-export function ReplayProvider({ kind, children }: { kind: "chain" | "orderflow"; children: ReactNode }) {
+export function ReplayProvider({ kind, children, source = "nubra" }: { kind: "chain" | "orderflow"; children: ReactNode; source?: Source }) {
+  const { api: root, page } = SOURCES[source];
   const [params, setParams] = useSearchParams();
   const s = (params.get("s") ?? "NIFTY").toUpperCase(), d = params.get("d") ?? undefined;
   const e = params.get("e") ?? "current", n = params.get("n") ?? "10";
   const base = useMemo(() => ({ symbol: s, date: d, expiry: e, strikes: n }), [s, d, e, n]);
-  const key = `${s}|${d ?? ""}|${e}|${n}`;
-  const load = useQuery({ queryKey: ["replay-load", key], queryFn: () => api<LoadState>(`/api/replay/load?${qs(base)}`), retry: false,
-    staleTime: 0, gcTime: 0, refetchInterval: (q) => (q.state.data?.state === "running" ? 800 : false) });
+  const key = `${source}|${s}|${d ?? ""}|${e}|${n}`;
+  const load = useQuery({ queryKey: ["replay-load", key], queryFn: () => api<LoadState>(`${root}/load?${qs(base)}`), retry: false,
+    staleTime: 0, gcTime: 0, refetchInterval: (q) => (q.state.data?.state === "running" ? 800 : q.state.data?.live ? 1000 : false) });
+  const live = !!load.data?.live;
+  const [follow, setFollow] = useState(true);              // live: the page stays at the newest second
   const info = load.data?.state === "done" ? (load.data as ReplayInfo) : null;
 
   // the time of day is kept when the date, symbol or expiry changes
   const [sod, setSod] = useState<number | null>(null);            // ms since the session start
   const wanted = useRef(Number(params.get("t")) || 0);
   const first = info && wanted.current >= info.start && wanted.current <= info.end ? wanted.current - info.start : 60_000;
-  const t = info ? Math.min(info.end, info.start + (sod ?? first)) : 0;
-  const setT = useCallback((x: number) => { if (info) setSod(Math.min(info.end, Math.max(info.start, x)) - info.start); }, [info]);
+  const t = info ? (live && follow ? info.end : Math.min(info.end, info.start + (sod ?? first))) : 0;
+  const setT = useCallback((x: number) => { if (info) { setFollow(false); setSod(Math.min(info.end, Math.max(info.start, x)) - info.start); } }, [info]);
   useEffect(() => {                                                // a reload or a copied address opens the same moment
     if (!info) return;
     const u = new URL(window.location.href);
@@ -76,7 +87,7 @@ export function ReplayProvider({ kind, children }: { kind: "chain" | "orderflow"
     const id = setInterval(() => skipRef.current(1), 1000);
     return () => clearInterval(id);
   }, [playing]);
-  useEffect(() => { if (info && t >= info.end) setPlaying(false); }, [info, t]);
+  useEffect(() => { if (info && t >= info.end && !live) setPlaying(false); }, [info, t, live]);
   useEffect(() => {
     const on = (ev: KeyboardEvent) => {
       const el = ev.target as HTMLElement;
@@ -103,7 +114,7 @@ export function ReplayProvider({ kind, children }: { kind: "chain" | "orderflow"
   const by = step ? `${step} min` : "one tick";
   const bar = (
     <section aria-label="Historical playback" className="panel mb-2 flex flex-wrap items-center gap-2 px-3 py-2" style={{ borderColor: "#f59e0b" }}>
-      <span className="rounded-full bg-[#f59e0b]/20 px-2.5 py-1 text-[12px] font-bold text-[#b45309] dark:text-[#fbbf24]">Historical</span>
+      <span className="rounded-full bg-[#f59e0b]/20 px-2.5 py-1 text-[12px] font-bold text-[#b45309] dark:text-[#fbbf24]">{source === "truedata" ? "TrueData · Historical" : "Historical"}</span>
       <input type="date" className="field h-[34px] !py-0" aria-label="Date" max={today} value={info?.date ?? load.data?.date ?? d ?? ""}
         onChange={(ev) => { if (ev.target.value) set({ d: ev.target.value }); }} />
       {info && <>
@@ -118,15 +129,21 @@ export function ReplayProvider({ kind, children }: { kind: "chain" | "orderflow"
         <b className="num w-[82px] text-center text-[17px]">{hms(t)}</b>
         <input type="range" className="min-w-[140px] flex-1" aria-label="Time of day" aria-valuetext={hms(t)} min={info.start} max={info.end} step={1000} value={t}
           onChange={(ev) => { setPlaying(false); setT(Number(ev.target.value)); }} />
-        {!info.complete && (
+        {live && <button type="button" className={`${btn} !flex items-center gap-1.5 text-[12.5px] font-bold ${follow ? "!text-up" : ""}`} aria-pressed={follow}
+          title={follow ? "Showing the newest second of the live feed" : "Go to the newest second and follow it"} onClick={() => setFollow(true)}>
+          <Radio className="h-3.5 w-3.5" aria-hidden /> {follow ? "Live" : "Go live"}</button>}
+        {live && load.data?.feed_error && <span role="alert" className="text-[12.5px] text-down">{load.data.feed_error}</span>}
+        {!info.complete && !live && source === "nubra" && (
           <button type="button" className={`${btn} !flex items-center gap-1.5 text-[12.5px]`} title="This session is still running"
-            onClick={() => { void api(`/api/replay/load?${qs({ ...base, refresh: true })}`).then(() => load.refetch()); }}>
+            onClick={() => { void api(`${root}/load?${qs({ ...base, refresh: true })}`).then(() => load.refetch()); }}>
             <RotateCw className="h-3.5 w-3.5" aria-hidden /> Newer data</button>)}
       </>}
       {!info && !err && <span role="status" className="text-[13px] text-muted">
         {load.data?.total ? <>Loading the session <b className="num text-ink">{load.data.done}/{load.data.total}</b> options…</> : "Loading the session…"}</span>}
-      <Link to={`/${kind}?s=${encodeURIComponent(s)}`} className={`${btn} ml-auto !flex items-center gap-1.5 text-[12.5px] font-semibold`}>
-        <Radio className="h-3.5 w-3.5" aria-hidden /> Live</Link>
+      {source === "nubra" && <Link to={`/${kind}?s=${encodeURIComponent(s)}`} className={`${btn} ml-auto !flex items-center gap-1.5 text-[12.5px] font-semibold`}>
+        <Radio className="h-3.5 w-3.5" aria-hidden /> Live</Link>}
+      {source === "truedata" && <Link to={`${page}/${kind === "chain" ? "orderflow" : "chain"}?${qs({ s, d: info?.date ?? d, n, t })}`} className={`${btn} ml-auto !flex items-center gap-1.5 text-[12.5px] font-semibold`}>
+        {kind === "chain" ? "Order flow" : "Option chain"} at this time</Link>}
     </section>
   );
   if (!info) return (
@@ -138,9 +155,9 @@ export function ReplayProvider({ kind, children }: { kind: "chain" | "orderflow"
     </div>
   );
   const value: Replay = {
-    info, key: `${key}|${info.date}|${info.end}`, t, setClock, set, bar,
+    info, key: `${key}|${info.date}|${info.end}`, t, setClock, set, bar, source, api: root,
     q: (extra = {}) => qs({ ...base, date: info.date, t, ...extra }),
-    to: (page, extra = {}) => `/history/${page}?${qs({ s, d: info.date, e, n, t, ...extra })}`,
+    to: (to, extra = {}) => `${page}/${to}?${qs({ s, d: info.date, e, n, t, ...extra })}`,
   };
   return <Ctx.Provider value={value}>{children}</Ctx.Provider>;
 }

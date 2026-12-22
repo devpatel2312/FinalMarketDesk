@@ -25,7 +25,9 @@ export function OrderList({ orders, open, time }: { orders: AlgoOrder[]; open: O
             <thead className="sticky top-0 bg-surface text-left text-[12px] text-muted"><tr>
               <th className="py-1.5 pr-3">Placed</th><th className="pr-3">Buy</th><th className="pr-3">When price is at</th>
               <th className="pr-3 text-right" title="Calculated price of the option when the market is at the line">Expected buy</th>
-              <th className="pr-3 text-right" title="Calculated price of the option when the market is at the target">Expected at target</th>
+              <th className="pr-3 text-right" title="Calculated price of the option at the target, if that is only reached at the close (time value lost)">Expected at target</th>
+              <th className="pr-3 text-right" title="Time value lost by the close if the market stands still, Rs per unit">Theta to close</th>
+              <th className="pr-3 text-right" title="Fair price (IV of the strikes next to it) against the ask: + = undervalued">Value</th>
               <th className="pr-3">Status</th><th className="pr-3 text-right">Bought</th><th className="pr-3 text-right">Sold</th><th className="text-right">Profit / loss</th></tr></thead>
             <tbody>{rows.map((o) => {
               const r = o.status === "OPEN" && open?.id === o.id ? open : o.pct !== null && o.money !== null && o.sold !== null ? { pct: o.pct, money: o.money, sold: o.sold } : null;
@@ -36,6 +38,8 @@ export function OrderList({ orders, open, time }: { orders: AlgoOrder[]; open: O
                   <td className="num pr-3">{num(o.line)}</td>
                   <td className="num pr-3 text-right">{num(o.price)}</td>
                   <td className="num pr-3 text-right">{num(o.aim)} <span className="text-[12px]">({percent(o.aim_pct, 1)})</span></td>
+                  <td className="num pr-3 text-right">{o.theta == null ? "—" : `−${num(o.theta)}`}</td>
+                  <td className={`num pr-3 text-right ${tone(o.value_pct ?? 0)}`}>{o.value_pct == null ? "—" : percent(o.value_pct, 1)}</td>
                   <td className="pr-3">{o.status === "WAITING" ? "Waiting" : o.status === "OPEN" ? <b className="text-accent">Open</b>
                     : o.status === "SOLD" ? <b>{RESULT[o.reason as keyof typeof RESULT]}</b> : <>Cancelled: {CANCELLED(o.reason)}</>}
                     {o.ended !== null && <span className="text-[12px]"> · {time(o.ended)}</span>}</td>

@@ -305,6 +305,18 @@ def create_app(s: settings_mod.Settings | None = None) -> FastAPI:
     td_days = truedata.TDDays(td, s.data_dir, core.sr.cfg)
     app.include_router(algo_router(AlgoTests(None, None, td_days, truedata.key, max_days=160, at_once=3), "/api/tdalgo"))
 
+    from .td_replay import TDReplayService
+    td_replay = TDReplayService(core, orderflow, td_days)
+    app.include_router(replay_router(td_replay, "/api/tdreplay"))
+
+    @app.get("/api/tdreplay/last-expiry")
+    async def td_last_expiry(symbol: str, day: str = Query(..., alias="date")):
+        u, d, _, _ = truedata.key(symbol, day)
+        d = date.fromisoformat(d)
+        index = truedata.SYMBOLS[u][0]
+        last = await td_days.expiries.last(u, d, lambda x: td_days._close(u, index, x))
+        return {"symbol": u, "expiry": last.isoformat(), "close": await td_days._close(u, index, last)}
+
     @app.get("/api/tdalgo/info")
     async def td_info():
         return {"configured": td.configured, "symbols": list(truedata.SYMBOLS), **truedata.calendar(), "months": truedata.MONTHS}
