@@ -7,8 +7,8 @@ a SELL. For each line the algo would trade now it keeps one waiting order:
              from its bid / ask now), and its price at the target as late as the day's close (a trade may be held that long, so the
              time value lost by then counts: low theta wins) at its FAIR IV, the median IV of the SMILE strikes of the same side next
              to it. An option whose IV is below its neighbours' is undervalued and gains that back; a dear one loses it. Half the
-             bid / ask spread is paid both times. The strike with the highest return in % is ordered. `option_min`: cheaper options
-             are not bought. Each order also shows `theta` (Rs per unit lost by the close, the market standing still) and `value_pct`
+             bid / ask spread is paid both times. The strike with the highest return in % is ordered. Only options priced from `option_min`
+             to `option_max` (0 = no upper limit) are bought. Each order also shows `theta` (Rs per unit lost by the close, the market standing still) and `value_pct`
              (fair price against the ask, + = undervalued).
   new order  once a minute it is calculated again. The old order is cancelled when the calculated price has moved by more than
              PRICE_MOVED, or when another strike is clearly better (BETTER).
@@ -75,8 +75,9 @@ def same_line(order: dict, line: float | None) -> bool:
 
 
 class Desk:
-    def __init__(self, day, least: float):
+    def __init__(self, day, least: float, most: float = 0):
         self.quotes, self.start, self.lot, self.least, self.close = day.quotes, day.start, day.lot, least, day.close
+        self.most = most                                             # the dearest option bought, 0 = no limit
         end = datetime.fromtimestamp(day.close / 1000, IST)
         self.expires = int(end.replace(year=day.expiry.year, month=day.expiry.month, day=day.expiry.day).timestamp() * 1000)
         self.strike = np.array([k for k, _ in day.legs], float)
@@ -124,7 +125,7 @@ class Desk:
         return [{"leg": int(i), "strike": float(k[n]), "type": "CE" if call else "PE", "price": round(float(buy[n]), 2),
                  "aim": round(float(sell[n]), 2), "aim_pct": round(float(pct[n]), 1), "theta": round(float(np.nan_to_num(theta[n])), 2),
                  "value_pct": round(float(np.nan_to_num(value[n])), 1)}
-                for n, i in enumerate(idx) if np.isfinite(pct[n]) and half[n] >= 0 and buy[n] >= max(self.least, 0.05)]
+                for n, i in enumerate(idx) if np.isfinite(pct[n]) and half[n] >= 0 and buy[n] >= max(self.least, 0.05) and (not self.most or buy[n] <= self.most)]
 
     # ------------------------------------------------------------------------------------- the orders
     def plan(self, s: int, price: float, wants: dict) -> None:

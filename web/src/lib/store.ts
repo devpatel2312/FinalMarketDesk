@@ -51,7 +51,7 @@ export const usePrefs = create<Prefs>()(
       set: (p) => set(p),
     }),
     {
-      name: "prefs", version: 15,
+      name: "prefs", version: 18,
       // v5: reduce the built-in Default preset to Volume, OI and LTP. Preserve custom selections.
       // v6: Delta Wtd OI and Custom Delta are added once to saved columns (they can be removed again).
       // v7: Bull Run and Blood Bath end a direction of the algo for the day; an empty list saved before that is dropped once.
@@ -69,7 +69,9 @@ export const usePrefs = create<Prefs>()(
         const cols: string[] = state?.columns ?? DEFAULT_CALL_COLUMNS;
         const same = OLD_DEFAULTS.some((old) => cols.length === old.length && cols.every((c, i) => c === old[i]));
         const { baseline: _b, ...rest } = state ?? {};
-        return { ...rest, ...(version < 9 ? withStarts(rest) : {}), columnPresets: state?.columnPresets ?? [],
+        if (version < 18 && state?.algoRulesOf?.NIFTY) Object.assign(state.algoRulesOf.NIFTY, { use_game: true, game_stop: "strong" });   // v18: game of % on for NIFTY
+        // v16 (chart of accuracy, taken back in v17) dropped the event rules: the starting setups of the three indices come back once
+        return { ...rest, ...(version < 9 || version === 16 ? withStarts(rest) : {}), columnPresets: state?.columnPresets ?? [],
           columns: version >= 6 ? cols : same ? DEFAULT_CALL_COLUMNS : addCalculated(migrateColumns(cols)) };
       },
     },

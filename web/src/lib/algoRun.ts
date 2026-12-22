@@ -3,7 +3,7 @@ import { useEffect, useState } from "react";
 import type { AlgoNote, AlgoOrder, AlgoTrade } from "./algo";
 import { api, ApiError } from "./api";
 
-export interface AlgoSummary { trades: number; wins: number; losses: number; win_pct: number | null; points: number; average: number | null; target: number; stop: number; event: number; day_end: number;
+export interface AlgoSummary { trades: number; wins: number; losses: number; win_pct: number | null; points: number; average: number | null; target: number; stop: number; event: number; trail?: number; day_end: number;
   /** sum of the trades' % */
   pct: number;
   /** the options of all trades, one lot each */

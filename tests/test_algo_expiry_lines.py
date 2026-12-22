@@ -18,9 +18,9 @@ CLOSE = 25020                                        # lines around 25,000: 24,9
 BULL, BEAR = {"state": "STRONG", "origin": "BOTTOM"}, {"state": "STRONG", "origin": "TOP"}
 
 
-def side(state="STRONG", origin=None, moving=False, rises=None, strike=25000.0, challenger=None):
+def side(state="STRONG", origin=None, moving=False, rises=None, strike=25000.0, challenger=None, **more):
     return {"strike": strike, "events": [{"state": state, "origin": origin, "prev": None, "challenger": challenger, "pct": None,
-                                           "metric": "oi", "moving": moving, "rises": rises}]}
+                                           "metric": "oi", "moving": moving, "rises": rises, **more}]}
 
 
 def levels(s=BULL, r=BULL):
@@ -468,3 +468,30 @@ def test_the_number_of_strikes_past_the_price_is_checked():
     for bad in (0, 11, "2", True):
         with pytest.raises(ValueError):
             algo.clean({"across": bad})
+
+
+def test_the_game_of_percentage_can_be_added():
+    """Off at first. On: no buy while a strike below a level is rising; no sell while one above is rising."""
+    down, up = [25000, 24989, 25052], [25000, 25051, 24988]
+    below = levels({**BULL, "down": "rising"}, BULL)
+    assert algo.DEFAULTS["use_game"] is False
+    assert len(go(day(down, below))["trades"]) == 1                                   # off: traded
+    assert go(day(down, below), use_game=True)["trades"] == [] and why(go(day(down, below), use_game=True))[0][2] == "GAME PRESSURE DOWN"
+    above = levels(BEAR, {**BEAR, "up": "rising"})
+    assert why(go(day(up, above), use_game=True))[0][2] == "GAME PRESSURE UP"
+    # the whole-day stop: support shifts down 24,900 -> 24,800, then WTB toward 24,700
+    first, shifted = levels(), levels({**BULL, "strike": 24800.0, "up": "flat"})
+    wtb = levels({"state": "WTB", "origin": None, "challenger": 24700.0, "strike": 24800.0}, BULL)
+    r = go(day([25000, 25000, 25000, 25000, 24989], first, shifted, wtb, levels({**BULL, "strike": 24800.0})), use_game=True, game_stop="day")
+    assert r["trades"] == [] and why(r)[0][2] == "GAME NO BUY TODAY"
+    assert algo.DEFAULTS["game_stop"] == "strong"
+
+
+def test_a_touch_without_a_trade_says_what_would_have_happened():
+    """Refused by the events (both bearish), then the price goes on to the buy's target, 25,050."""
+    r = go(day([25000, 24989, 24980, 25052], levels(BEAR, BEAR)))
+    n = r["notes"][0]
+    assert (n["reason"], n["entry"], n["would_target"]) == ("EVENTS", 24989, 25050)
+    assert (n["would"], n["would_points"], n["worst"]) == ("TARGET", 63, -9)
+    r = go(day([25000, 24989, 24970], levels(BEAR, BEAR)))
+    assert (r["notes"][0]["would"], r["notes"][0]["would_points"], r["notes"][0]["best"]) == ("DAY END", -19, 0)

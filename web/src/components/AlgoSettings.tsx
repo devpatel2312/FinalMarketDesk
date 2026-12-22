@@ -45,7 +45,7 @@ export function AlgoPlanForm({ symbol, api }: { symbol: string; api: AlgoApi }) 
       </fieldset>
       <fieldset><legend className="mb-2 text-[13.5px] font-semibold">Trading time for {symbol}</legend>
         <div className="flex flex-wrap items-end gap-x-5 gap-y-3">{time("from_time", "From")}{time("to_time", "To")}</div>
-        <p className="mt-1.5 text-[12px] text-muted">New trades start only between these times. An open trade runs on to its target or stop loss.</p>
+        <p className="mt-1.5 text-[12px] text-muted">New trades start only between these times. An open trade runs on to its target or stop loss. Morning-only trading: set To to 10:15 (in the 6-month test the morning touches were the best).</p>
       </fieldset>
       <fieldset><legend className="mb-2 text-[13.5px] font-semibold">Target and stop loss for {symbol}</legend>
         <div className="mb-3 text-[13px] text-muted">Target and stop loss in
@@ -62,7 +62,17 @@ export function AlgoPlanForm({ symbol, api }: { symbol: string; api: AlgoApi }) 
               <input type="radio" name="stop-as" checked={on} onChange={() => setPlan({ stop_pct: pct })} /> <span>{label}</span></label>); })}</div>
           {plan.stop_pct > 0 && <p className="mt-1 text-[12px]">{plan.exit_on === "option" ? `A target ${plan.target_points || 40} option points above the price paid gives a stop loss ${(plan.target_points || 40) * plan.stop_pct / 100} points below it. With target 0: of the option's expected gain at the next line.` : `A target ${plan.target_points || 60} points away gives a stop loss of ${(plan.target_points || 60) * plan.stop_pct / 100} points.`}</p>}
         </div>
-        <div className="mt-3"><Points key={`o${symbol}`} label="Cheapest option to buy" unit="₹" value={plan.option_min} hint="Each trade buys the CE or PE with the highest calculated return. Cheaper options are skipped." onChange={(n) => setPlan({ option_min: n })} /></div>
+        <div className="mt-3 text-[13px] text-muted">Trailing stop on the option
+          <div className="flex flex-wrap gap-x-6 gap-y-3">
+            <Points key={`tf${symbol}`} label="Start when up" unit="%" max={1000} value={plan.trail_from} hint="0 = off" onChange={(n) => setPlan({ trail_from: n })} />
+            {plan.trail_from > 0 && <Points key={`tg${symbol}`} label="Then follow below the best by" unit="% points" min={1} max={1000} value={plan.trail_gap} hint="e.g. 10" onChange={(n) => setPlan({ trail_gap: n })} />}
+            <Points key={`sp${symbol}`} label="Safety stop" unit="% below the price paid" max={100} value={plan.safety_pct} hint="0 = none, e.g. 30" onChange={(n) => setPlan({ safety_pct: n })} /></div>
+          <p className="mt-1 text-[12px]">{plan.trail_from > 0 ? `Once the option is ${plan.trail_from}% up, the stop moves to the price paid, then stays ${plan.trail_gap}% below the best price. The next index line is no target then: winners run until the trailing stop${plan.safety_pct ? `, the ${plan.safety_pct}% safety stop` : ""} or the day end.` : plan.safety_pct ? `The option is sold if it falls ${plan.safety_pct}% below the price paid.` : "Off. Tested best: start at 20%, follow by 10, safety stop 30%."} Only with &ldquo;Option price&rdquo; above.</p></div>
+        <div className="mt-3 text-[13px] text-muted">Option price to buy
+          <div className="flex flex-wrap gap-x-6 gap-y-3">
+            <Points key={`o${symbol}`} label="From" unit="₹" value={plan.option_min} hint="Cheaper options are skipped" onChange={(n) => setPlan({ option_min: n })} />
+            <Points key={`x${symbol}`} label="To" unit="₹" value={plan.option_max} hint="0 = no upper limit" onChange={(n) => setPlan({ option_max: n })} /></div>
+          <p className="mt-1 text-[12px]">Each trade buys the CE or PE with the highest calculated return{plan.option_max ? ` priced ₹${plan.option_min}–₹${plan.option_max}` : ` priced ₹${plan.option_min} or more`}.</p></div>
         <div role="radiogroup" aria-label="Smallest target to trade" className="mt-3 text-[13px] text-muted">Trade only these target sizes (points)
           <div className="mt-1.5 flex flex-wrap gap-2">{MIN_TARGETS.map((n) => { const on = plan.min_target === n; return (
             <label key={n} className={`flex cursor-pointer items-center gap-2 rounded-lg border px-3 py-1.5 text-[13.5px] ${on ? "border-accent bg-accent/10 font-semibold text-ink" : "border-line"}`}>
@@ -144,13 +154,19 @@ export function EventBoard({ api }: { api: AlgoApi }) {
 /** Rules that are seldom changed. */
 export function MoreRules({ api }: { api: AlgoApi }) {
   const { rules, setRules } = api;
-  const on = [rules.use_new && "new events", rules.use_old && "older events", rules.use_trend && "no trade while WTT / WTB moves the other way", rules.exit_on_event && "close when the event turns", rules.oi_shift !== "off" && "OI shift", rules.use_chain && "option chain strikes", rules.across > 1 && `${rules.across} strikes past the price`].filter(Boolean);
+  const on = [rules.use_new && "new events", rules.use_old && "older events", rules.use_trend && "no trade while WTT / WTB moves the other way", rules.use_game && "game of percentage", rules.exit_on_event && "close when the event turns", rules.oi_shift !== "off" && "OI shift", rules.use_chain && "option chain strikes", rules.across > 1 && `${rules.across} strikes past the price`].filter(Boolean);
   return (
     <details className="panel px-4 py-3" data-testid="more-rules">
       <summary className="cursor-pointer text-[15px] font-semibold">More rules for {api.symbol} <span className="text-[13px] font-normal text-muted">{on.length ? `On: ${on.join(", ")}` : "All off"}</span></summary>
       <div className="mt-4 space-y-4">
       <label className="flex items-start gap-2 text-[13.5px]"><input type="checkbox" className="mt-1" checked={rules.use_trend} onChange={(e) => setRules({ use_trend: e.target.checked })} />
         <span>No trade while support or resistance is moving the other way<span className="block text-[12px] text-muted">No buy while either one&rsquo;s WTB % is increasing. No sell while either one&rsquo;s WTT % is increasing. Compared with {rules.trend_minutes} minutes ago.</span></span></label>
+      <label className="flex items-start gap-2 text-[13.5px]"><input type="checkbox" className="mt-1" checked={rules.use_game} onChange={(e) => setRules({ use_game: e.target.checked })} />
+        <span>Also use the game of percentage<span className="block text-[12px] text-muted">No buy while the strongest strike below support or resistance is gaining %, no sell while one above is gaining (compared with {rules.trend_minutes} minutes ago). After support shifts down: no buy while the old support&rsquo;s % keeps falling. Support shifted down and later WTB below the new support: buys stop (see below). Sells are the mirror image.</span></span></label>
+      {rules.use_game && <div className="pl-6 text-[13px] text-muted">Stopped buys (or sells) start again
+        <div className="mt-1.5"><Segmented label="Stopped trades start again" value={rules.game_stop} onChange={(game_stop) => setRules({ game_stop })}
+          options={[{ value: "strong", label: "When Strong again" }, { value: "falls", label: "When the % falls" }, { value: "third", label: "Stop only the 3rd time" }, { value: "day", label: "Next day" }]} /></div>
+        <p className="mt-1 text-[12px]">{{ strong: "When support (for sells: resistance) is Strong again: the strike below stopped catching up.", falls: "When that WTB (for sells: WTT) % starts falling.", third: "Only when the same shift and turn happens for the 3rd time that day; then for the rest of the day.", day: "Not again today." }[rules.game_stop]}</p></div>}
       <div className="flex flex-wrap items-center gap-x-5 gap-y-2">
         <label className="flex items-center gap-2 text-[13.5px]"><input type="checkbox" checked={rules.use_new} onChange={(e) => setRules({ use_new: e.target.checked })} /> Use a &ldquo;Not used&rdquo; event when it is new</label>
         {rules.use_new && <Points label="Created in the last" unit="minutes" min={1} max={600} value={rules.new_minutes} hint="It counts by its own signal, then stops counting" onChange={(n) => setRules({ new_minutes: n })} />}

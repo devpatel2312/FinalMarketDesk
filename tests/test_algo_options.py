@@ -64,6 +64,8 @@ def test_the_calculated_prices_are_those_the_market_then_has():
     puts = ao.Desk(day, 0).returns(0, 25000.0, -1, 25050.0, 24990.0)
     assert {x["type"] for x in puts} == {"PE"} and max(x["aim_pct"] for x in puts) > 0
     dear = ao.Desk(day, 100).returns(0, 25000.0, 1, 24990.0, 25050.0)
+    cheap = ao.Desk(day, 0, 40).returns(0, 25000.0, 1, 24990.0, 25050.0)                 # a price range: none above Rs 40
+    assert cheap and all(x["price"] <= 40 for x in cheap) and len(cheap) < len(got)
     assert dear and min(x["price"] for x in dear) >= 100
 
 
@@ -152,3 +154,27 @@ def test_target_and_stop_loss_are_on_the_option_bought():
     assert (t["result"], t["stop"], t.get("opt_stop")) == ("STOP", 24985, None)
     with pytest.raises(ValueError):
         algo.clean({"exit_on": "x"})
+
+
+def test_the_trailing_stop_follows_the_option():
+    """Bought at 24,989 (the line 24,990). The CE gains while the index rises, then gives some back."""
+    def first(path, **cfg):
+        r = run(path, cfg=cfg)
+        r.finish()
+        t = r.view()["trades"][0]
+        return t, next(o for o in r.view()["orders"] if o["id"] == t["option"]["id"])
+    up_down = [25000, 24989, 25010, 25030, 25045, 25020, 25000, 24990]
+    t, o = first(up_down)                                                     # off: closes at the next line, 25,050? not reached: day end
+    assert t["result"] == "DAY END"
+    t, o = first(up_down, trail_from=10, trail_gap=5)
+    assert t["result"] == "TRAIL" and o["pct"] > 0 and "opt_paid" not in t and t["target"] is None
+    # never back below the price paid once it was 10 % up
+    t, o = first([25000, 24989, 25010, 25005, 25000, 24996, 24993, 24990, 24985], trail_from=10, trail_gap=50)
+    assert t["result"] == "TRAIL" and o["pct"] >= -5                          # the spread and one price step only
+    # the safety stop alone
+    t, o = first([25000, 24989, 24960, 24940, 24900], safety_pct=20)
+    assert t["result"] == "STOP" and -30 < o["pct"] <= -20
+    assert algo.clean({})["trail_from"] == 0 and algo.clean({})["safety_pct"] == 0
+    for bad in ({"trail_gap": 0}, {"safety_pct": 101}, {"trail_from": -1}):
+        with pytest.raises(ValueError):
+            algo.clean(bad)

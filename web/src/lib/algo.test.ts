@@ -17,8 +17,8 @@ it("moves an event between the lists, never into two", () => {
   expect(moveEvent(l, "something dropped from elsewhere", "bullish")).toEqual(l);
 });
 it("keeps the plan per instrument, with the market's hours", () => {
-  expect(planOf(undefined, false)).toEqual({ target_points: 0, stop_points: 0, min_target: 0, option_min: 5, stop_pct: 0, exit_on: "option", from_time: "09:20", to_time: "15:15" });
-  expect(planOf({ target_points: 60, stop_points: 30 }, true)).toEqual({ target_points: 60, stop_points: 30, min_target: 0, option_min: 5, stop_pct: 0, exit_on: "option", from_time: "09:05", to_time: "23:15" });
+  expect(planOf(undefined, false)).toEqual({ target_points: 0, stop_points: 0, min_target: 0, option_min: 5, option_max: 0, trail_from: 0, trail_gap: 10, safety_pct: 0, stop_pct: 0, exit_on: "option", from_time: "09:20", to_time: "15:15" });
+  expect(planOf({ target_points: 60, stop_points: 30 }, true)).toEqual({ target_points: 60, stop_points: 30, min_target: 0, option_min: 5, option_max: 0, trail_from: 0, trail_gap: 10, safety_pct: 0, stop_pct: 0, exit_on: "option", from_time: "09:05", to_time: "23:15" });
 });
 it("keeps the rules per instrument", () => {
   const shared = { exit_on_event: false }, own = { NIFTY: { never_today: [] } };
@@ -27,8 +27,8 @@ it("keeps the rules per instrument", () => {
 it("puts in the starting setups of the three indices", () => {
   const x = withStarts({ algoRulesOf: { NIFTY: { use_day: true }, GOLD: { across: 2 } }, algoPoints: { NIFTY: { stop_points: 30, target_points: 60, from_time: "10:00", option_min: 9 } } });
   const start = { ...DEFAULT_RULES, exit_on_event: true };
-  expect([x.algoRulesOf.NIFTY, x.algoRulesOf.SENSEX, x.algoRulesOf.BANKNIFTY, x.algoRulesOf.GOLD]).toEqual([{ ...start, never_today: [] }, start, { ...start, never_today: [] }, { across: 2 }]);
-  expect(planOf(x.algoPoints.NIFTY, false)).toEqual({ target_points: 0, stop_points: 0, stop_pct: 0, min_target: 0, option_min: 9, exit_on: "option", from_time: "10:00", to_time: "15:15" });
+  expect([x.algoRulesOf.NIFTY, x.algoRulesOf.SENSEX, x.algoRulesOf.BANKNIFTY, x.algoRulesOf.GOLD]).toEqual([{ ...start, never_today: [], use_game: true, game_stop: "strong" }, start, { ...start, never_today: [] }, { across: 2 }]);
+  expect(planOf(x.algoPoints.NIFTY, false)).toEqual({ target_points: 0, stop_points: 0, stop_pct: 0, min_target: 0, option_min: 9, option_max: 0, trail_from: 0, trail_gap: 10, safety_pct: 0, exit_on: "option", from_time: "10:00", to_time: "15:15" });
   expect([startRules("SENSEX"), startRules("GOLD")]).toEqual([start, DEFAULT_RULES]);
 });
 it("closes at the target or when the event turns, for every instrument", () => {
@@ -41,6 +41,9 @@ it("trades the last expiry lines at first and names the others", () => {
   const t = { support: { state: "WTB", origin: null }, resistance: { state: "WTT", origin: null } } as const;
   expect(([["BUY", undefined], ["BUY", "weak"], ["SELL", "weak"], ["SELL", "expected"], ["BUY", "average"], ["SELL", "level"]] as const).map(([action, kind]) => lineText({ ...t, action, kind })))
     .toEqual(["Support line", "Support WTB line", "Resistance WTT line", "Expected top", "Support average", "Resistance strike"]);
+});
+it("uses the game of percentage for NIFTY only", () => {
+  expect(["NIFTY", "SENSEX", "BANKNIFTY", "GOLD"].map((s) => [startRules(s).use_game, startRules(s).game_stop])).toEqual([[true, "strong"], [false, "strong"], [false, "strong"], [false, "strong"]]);
 });
 it("checks the option chain strikes at first", () => { expect(["NIFTY", "SENSEX", "GOLD"].map((s) => startRules(s).use_chain)).toEqual([true, true, true]); });
 it("keeps the smallest of the target sizes ticked earlier", () => {
@@ -56,6 +59,7 @@ it("says when no trade is possible", () => {
   const plan = planOf(undefined, false), only = (bullish: string[], bearish: string[] = []) => ({ ...DEFAULT_RULES, bullish, bearish });
   expect(problem(DEFAULT_RULES, plan)).toBeNull();
   expect(problem(DEFAULT_RULES, { ...plan, to_time: "09:00" })).toContain("before");
+  expect(problem(DEFAULT_RULES, { ...plan, option_min: 100, option_max: 50 })).toContain("highest option price");
   expect(problem(DEFAULT_RULES, { ...plan, target_points: 45, min_target: 50 })).toContain("only 50 or more");
   expect([problem(DEFAULT_RULES, { ...plan, min_target: 90 }), problem(DEFAULT_RULES, { ...plan, target_points: 50, min_target: 50 })]).toEqual([null, null]);
   expect(problem(only(["S_WTT"]), plan)).toContain("one support and one resistance");

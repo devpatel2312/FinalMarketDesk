@@ -2,14 +2,15 @@
 import { useQuery } from "@tanstack/react-query";
 import { Play, Square } from "lucide-react";
 import { memo, useEffect, useRef, useState } from "react";
-import { ErrorState, PageTitle, Skeleton } from "../components/ui";
+import { ErrorState, PageTitle, Segmented, Skeleton } from "../components/ui";
 import { api, qs, useConfig } from "../lib/api";
 import { indian } from "../lib/format";
 import { DayCalendar } from "../replay/DayCalendar";
 import { OrderList, percent, rupees } from "../components/AlgoOrders";
 import { AgainstRules } from "../components/AgainstRules";
+import { AlgoAnalysis } from "../components/AlgoAnalysis";
 import { AlgoPlanForm, EventBoard, MoreRules, useAlgoSettings } from "../components/AlgoSettings";
-import { type AlgoTrade, ENOUGH, eventsText, lineText, problem, RESULT, signalRows } from "../lib/algo";
+import { type AlgoNote, type AlgoTrade, ENOUGH, eventsText, lineText, problem, RESULT, signalRows } from "../lib/algo";
 import { type AlgoDay, type AlgoRun, type AlgoSummary, useAlgoRun } from "../lib/algoRun";
 import { hms } from "../replay/replay";
 
@@ -24,7 +25,11 @@ const REASON = { "OI DOWN": "no buy, OI is shifting to lower strikes", "OI UP": 
   "RESISTANCE STILL BEARISH": "no buy, resistance is bearish and not friendly, stable or losing control",
   "ABOVE RESISTANCE": "no buy, the price was not below the resistance limit", "BELOW SUPPORT": "no sell, the price was not above the support limit",
   "SMALL TARGET": "the target was nearer than your smallest size", JUMPED: "the price jumped over the line and was already too far away", "BLOOD BATH": "no buy, one side has shifted from the top (2× Bearish, Blood Bath or 2× Blood Bath)", "BULL RUN": "no sell, one side has shifted from the bottom (2× Bullish, Bull Run or 2× Bull Run)", EVENTS: "the events did not allow this trade",
-  "NO TARGET": "there is no next line, or the price had already passed it" } as const;
+  "NO TARGET": "there is no next line, or the price had already passed it",
+  "GAME PRESSURE DOWN": "no buy, game of percentage: a strike below support or resistance is rising, or the old support is still falling after a shift down",
+  "GAME PRESSURE UP": "no sell, game of percentage: a strike above support or resistance is rising, or the old resistance is still falling after a shift up",
+  "GAME NO BUY TODAY": "no buy for the rest of the day: support shifted down and then turned WTB below the new support",
+  "GAME NO SELL TODAY": "no sell for the rest of the day: resistance shifted up and then turned WTT above the new resistance" } as const;
 const dayName = (d: string) => new Date(`${d}T00:00:00Z`).toLocaleDateString("en-IN", { weekday: "short", day: "2-digit", month: "short", timeZone: "UTC" });
 const num = (v: number) => indian(v, 2);
 const signed = (v: number) => `${v > 0 ? "+" : v < 0 ? "−" : ""}${indian(Math.abs(v), 2)}`;
@@ -41,7 +46,7 @@ function Totals({ s, running }: { s: AlgoSummary; running: boolean }) {
       {cell("Average option return", s.option ? percent(s.option.average_pct) : "—", "per trade, of the option price paid", tone(s.option?.average_pct ?? 0))}
       {cell("Trades", String(s.trades), `${s.wins} won · ${s.losses} lost`)}
       {cell("Won", s.win_pct === null ? "—" : `${s.win_pct}%`, "of all trades")}
-      {cell("How they ended", `${s.target} / ${s.stop} / ${s.event} / ${s.day_end}`, "target / stop loss / event turned / day end")}
+      {cell("How they ended", `${s.target} / ${s.stop} / ${s.event} / ${s.trail ?? 0} / ${s.day_end}`, "target / stop loss / event turned / trailing stop / day end")}
     </section>
   );
 }
@@ -66,6 +71,14 @@ function Signals({ days }: { days: AlgoDay[] }) {
   );
 }
 
+/** Over the touches of a day that were not traded: how many would have reached their target. Tells whether the rules stop good or bad trades. */
+function WouldSummary({ notes }: { notes: AlgoNote[] }) {
+  const done = notes.filter((n) => n.would), won = done.filter((n) => n.would === "TARGET" || (n.would_points ?? 0) > 0);
+  if (!done.length) return null;
+  const pts = done.reduce((a, n) => a + (n.would_points ?? 0), 0);
+  return <p className="mt-2 text-[12.5px]">If all of these had been traded: {won.length} of {done.length} won, <b className={tone(pts)}>{signed(pts)} points</b>. {pts > 0 ? "The rules stopped more good trades than bad ones here." : "The rules kept you out of losing trades here."}</p>;
+}
+
 /** The running trades of all days, above everything else: profit or loss at the moment the test has reached. */
 function OpenTrades({ days }: { days: AlgoDay[] }) {
   const open = days.filter((d) => d.open);
@@ -87,11 +100,16 @@ function OpenTrades({ days }: { days: AlgoDay[] }) {
   );
 }
 
+/** A time that opens the order-flow chart at that moment, and "Chain" the option chain. The historical views of the same source:
+ *  the TrueData page opens TrueData's, never Nubra's. */
+const timeLink = (symbol: string, td: boolean) => (date: string, t: number) => {
+  const at = (page: "orderflow" | "chain") => `${td ? "/truedata" : "/history"}/${page}?${qs({ s: symbol, d: date, t })}`;
+  return <span className="whitespace-nowrap"><a className="num text-accent hover:underline" href={at("orderflow")} target="_blank" rel="noopener" title="Open the order-flow chart at this moment">{hms(t)}</a>
+    <a className="ml-1 rounded border border-line px-1 text-[11px] font-semibold text-accent hover:bg-raised" href={at("chain")} target="_blank" rel="noopener" title="Open the option chain at this moment">Chain</a></span>;
+};
+
 const DayReport = memo(function DayReport({ d, symbol, td }: { d: AlgoDay; symbol: string; td: boolean }) {
-  // the historical views of the same source: the TrueData page opens TrueData's, never Nubra's
-  const at = (page: "orderflow" | "chain", t: number) => `${td ? "/truedata" : "/history"}/${page}?${qs({ s: symbol, d: d.date, t })}`;
-  const time = (t: number) => <span className="whitespace-nowrap"><a className="num text-accent hover:underline" href={at("orderflow", t)} target="_blank" rel="noopener" title="Open the order-flow chart at this moment">{hms(t)}</a>
-    <a className="ml-1 rounded border border-line px-1 text-[11px] font-semibold text-accent hover:bg-raised" href={at("chain", t)} target="_blank" rel="noopener" title="Open the option chain at this moment">Chain</a></span>;
+  const link = timeLink(symbol, td), time = (t: number) => link(d.date, t);
   const rows: AlgoTrade[] = [...(d.trades ?? []), ...(d.open ? [d.open] : [])];
   const state = d.state === "done" ? null : d.state === "stopped" ? <span className="text-muted">Stopped{d.at ? <> at <span className="num">{hms(d.at)}</span></> : null}</span>
     : d.state === "live" ? <span className="font-semibold text-up" role="status">Live · <span className="num">{d.at ? hms(d.at) : ""}</span></span>
@@ -132,7 +150,11 @@ const DayReport = memo(function DayReport({ d, symbol, td }: { d: AlgoDay; symbo
         )}
         {!!d.orders?.length && <OrderList orders={d.orders} open={d.open?.option ?? null} time={time} />}
         {!!d.notes?.length && <details className="mt-2 text-muted"><summary className="cursor-pointer">{d.notes.length} touch{d.notes.length > 1 ? "es" : ""} without a trade</summary>
-          {d.notes.map((n) => <p key={`${n.time}${n.line}${n.action}`} className="mt-1.5">{time(n.time)} {lineText(n)} <span className="num">{num(n.line)}</span>: {REASON[n.reason]}. <span className="text-[12px]">{eventsText(n)}</span></p>)}</details>}
+          {d.notes.map((n) => <p key={`${n.time}${n.line}${n.action}`} className="mt-1.5">{time(n.time)} <span className={`font-semibold ${n.action === "SELL" ? "text-down" : "text-up"}`}>{n.action === "SELL" ? "Sell" : "Buy"}</span> {lineText(n)} <span className="num">{num(n.line)}</span>: {REASON[n.reason]}. <span className="text-[12px]">{eventsText(n)}</span>
+            {n.entry !== undefined && <span className="block text-[12.5px]">If traded at <span className="num">{num(n.entry)}</span>: {n.would === "TARGET" ? <b className="text-up">target reached, <span className="num">{signed(n.would_points ?? 0)}</span> points</b>
+              : n.would === "DAY END" ? <b className={tone(n.would_points ?? 0)}>no target, <span className="num">{signed(n.would_points ?? 0)}</span> points at day end</b> : <span>still running</span>}
+              {" "}· best <span className="num">{signed(n.best ?? 0)}</span> / worst <span className="num">{signed(n.worst ?? 0)}</span>{n.would_target == null && " · no target to follow"}</span>}</p>)}
+          <WouldSummary notes={d.notes} /></details>}
         {d.state === "done" && !rows.length && !d.notes?.length && <p className="text-muted">Price did not touch a chosen line during the trading time.</p>}
         {d.minute_prices && <p className="mt-2 text-[12.5px] text-muted">TrueData has no ticks of this day: the price comes from its 1-minute bars (open, high, low, close).</p>}
         {!!d.ignored && <p className="mt-2 text-[12.5px] text-muted">{d.ignored} seconds of wrong index prices were left out: the index jumped while its options did not move.</p>}
@@ -189,6 +211,7 @@ export default function AlgoTestPage({ provider = "nubra" }: { provider?: "nubra
   const shown = r?.id;
   useEffect(() => { if (shown) results.current?.scrollIntoView({ behavior: "smooth", block: "start" }); }, [shown]);      // below the long events board
   const [busy, setBusy] = useState(false);
+  const [view, setView] = useState<"days" | "analysis">("days");
   const [err, setErr] = useState<string | null>(null);
   const nubraCal = useQuery({ queryKey: ["replay-calendar", symbol], retry: 1, staleTime: 60_000, enabled: !td,
     queryFn: () => api<{ first: string; last: string; days: string[] }>(`/api/replay/calendar?${qs({ symbol })}`) });
@@ -247,8 +270,11 @@ export default function AlgoTestPage({ provider = "nubra" }: { provider?: "nubra
         <p role="status" className="text-[13.5px] text-muted"><b className="text-ink">{r.symbol}</b> · {r.name} · {r.days.filter((d) => d.state === "done" || d.state === "error").length} of {r.days.length} days{r.state === "stopped" ? " · stopped" : ""}</p>
         <OpenTrades days={r.days} />
         <Totals s={r.total} running={r.state === "running"} />
-        <Signals days={r.days} />
-        {r.days.map((d) => <DayReport key={d.date} d={d} symbol={r.symbol} td={td} />)}
+        <Segmented label="Show" value={view} onChange={setView} options={[{ value: "days", label: "Day by day" }, { value: "analysis", label: "Analysis" }]} />
+        {view === "days" ? <>
+          <Signals days={r.days} />
+          {r.days.map((d) => <DayReport key={d.date} d={d} symbol={r.symbol} td={td} />)}</>
+          : <AlgoAnalysis days={r.days} reason={(x) => (REASON as Record<string, string>)[x] ?? x} time={timeLink(r.symbol, td)} />}
         <p className="text-[12.5px] text-muted">All orders are simulated; nothing is sent to your broker. Points are points of the index or stock itself. {td ? "Options are bought and sold at the close of the last finished minute (TrueData's bars have no bid and ask), one lot each. OI and volume move once a minute." : "Options are bought at the ask and sold at the bid of that second, one lot each."} Brokerage and taxes are not included. Click a time to open the order-flow chart at that moment, or Chain for the option chain.</p>
       </div>}
     </div>

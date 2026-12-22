@@ -39,6 +39,13 @@
                  never_today  no more trades of this direction once one of these events was in the list of the other side today.
                  use_day      no more SELL once the support was bullish for day_minutes in total today, no more BUY once the
                               resistance was bearish for so long.
+               With use_game (off at first) the game of percentage (accuracy.py) must allow it too: the % of the strongest
+               strike above and below the support and the resistance, compared with trend_minutes ago, and what a shift left:
+                 no BUY   while a strike below either level is rising, or support shifted down and the old support's % keeps falling,
+                          or today support shifted down and then turned WTB below the new support. game_stop says until when:
+                          "day" the rest of the day, "falls" until that WTB % falls, "strong" (at first) until support is Strong
+                          again, "third" only from the 3rd time it happens that day.
+                 no SELL  the mirror image (a strike above rising; resistance shifted up; resistance turned WTT above the new one).
    2. LINES    The 18 lines around the last expiry's closing price: each is further out than the one before
                by 30, 60, 90, 120, 180, 270, 300, 360, 450 (30, 90, 180 ... 1860 from the close). A line below the price is a
                support, a line above it a resistance:
@@ -65,6 +72,9 @@
    - target_points / stop_points: your own distances from the entry. 0 = the next line (of the index) / no stop.
      The outermost line has no next line: it is traded only with your own target points.
    - stop_pct: the stop as a part of the distance to the target (50 = half of it) instead of stop_points. 0 = stop_points.
+   - trail_from / trail_gap / safety_pct (on the option bought; trail_from 0 = off): once the option's bid is trail_from % above
+     the price paid, the stop moves to the price paid, then stays trail_gap % points below the best bid % ("TRAIL"). safety_pct:
+     the option's stop below the price paid in % ("STOP"), 0 = none. With trail_from the index's next line is no target: winners run.
    - min_target: traded only when the target is at least so many points away from the entry. 0 = every target.
    - Ends at the target, at the stop or with the session; with exit_on_event also when the event of
      its own side (BUY: support, SELL: resistance) is one of the other list. to_time only stops new trades.
@@ -79,6 +89,9 @@
      nobody could have traded there.
    - A shift counts once it is in the events list (30 s), not while the card says "settling".
    - Results are points of the index / stock, without brokerage or slippage.
+   - A touch that was not traded is followed as if it had been (index points, the same target, no stop): "best" / "worst"
+     points while it ran, and "would": TARGET (with its points) or how it stood at the day's end. So a rule can be judged by
+     whether it stops good trades or bad ones.
 
  TO ADD ANOTHER ALGO: new file with the same names (ID, NAME, ABOUT, DEFAULTS, clean, Run, summary), add it
  in __init__.py.
@@ -93,6 +106,7 @@ from itertools import accumulate
 from ..algo_options import Desk, summary as option_summary
 from ..settings import IST
 from ..sr_events import RISES, direction, state_for
+from .accuracy import STOP_MODES, Memory, pressure
 
 ID = "expiry_lines"
 NAME = "Events + last expiry lines"
@@ -109,7 +123,7 @@ RUNS = ("S_BOTTOM_STRONG", "S_BOTTOM_WTT", "R_TOP_STRONG", "R_TOP_WTB")
 # against these only while the % that pulls the level against the trade is falling: all that are not one of the RUNS
 DECREASING = ("S_STRONG", "S_WTT", "S_BOTTOM_SHIFT", "S_TOP_WTT", "R_STRONG", "R_WTB", "R_TOP_SHIFT", "R_BOTTOM_WTB")
 DEFAULTS = {"check": "both", "bullish": [k for k, d in EVENTS.items() if d > 0], "bearish": [k for k, d in EVENTS.items() if d < 0],
-            "from_time": "09:20", "to_time": "15:15", "use_new": False, "new_minutes": 5, "use_old": False, "old_minutes": 30, "target_points": 0, "stop_points": 0, "stop_pct": 0, "min_target": 0, "exit_on": "option", "option_min": 5, "lines": ["expiry"], "use_chain": True, "weakness": 40, "use_trend": True, "trend_minutes": 30, "oi_shift": "off", "shift_minutes": 30, "use_day": False, "day_minutes": 30, "never_today": [*RUNS], "friendly": [*FRIENDLY], "decreasing": [*DECREASING], "or_stable": True, "stable_minutes": 60, "use_stable": True,
+            "from_time": "09:20", "to_time": "15:15", "use_new": False, "new_minutes": 5, "use_old": False, "old_minutes": 30, "target_points": 0, "stop_points": 0, "stop_pct": 0, "min_target": 0, "exit_on": "option", "option_min": 5, "option_max": 0, "trail_from": 0, "trail_gap": 10, "safety_pct": 0, "lines": ["expiry"], "use_chain": True, "use_game": False, "game_stop": "strong", "weakness": 40, "use_trend": True, "trend_minutes": 30, "oi_shift": "off", "shift_minutes": 30, "use_day": False, "day_minutes": 30, "never_today": [*RUNS], "friendly": [*FRIENDLY], "decreasing": [*DECREASING], "or_stable": True, "stable_minutes": 60, "use_stable": True,
             "exit_on_event": True, "turn_wait": 0, "rise": 5,
             "across": 1}                    # strikes past the price where support / resistance may be; 1 = as in the option chain
 
@@ -128,6 +142,10 @@ def clean(given: dict) -> dict:
     cfg = DEFAULTS | {k: v for k, v in (given or {}).items() if k in DEFAULTS}
     if cfg["check"] not in ("both", "side", "guard"):
         raise ValueError("check must be both, side or guard")
+    if cfg["option_max"] and cfg["option_max"] < cfg["option_min"]:
+        raise ValueError("the highest option price must be above the lowest")
+    if cfg["game_stop"] not in STOP_MODES:
+        raise ValueError(f"game_stop must be one of {list(STOP_MODES)}")
     if cfg["exit_on"] not in ("option", "index"):
         raise ValueError("exit_on must be option or index")
     if cfg["oi_shift"] not in OI_SHIFT:
@@ -144,10 +162,10 @@ def clean(given: dict) -> dict:
             raise ValueError(f"{k} must be HH:MM")
     if cfg["from_time"] >= cfg["to_time"]:
         raise ValueError("the start time must be before the end time")
-    for k, low, high in (("target_points", 0, 100_000), ("stop_points", 0, 100_000), ("stop_pct", 0, 1000), ("min_target", 0, 100_000), ("option_min", 0, 100_000), ("turn_wait", 0, 600), ("trend_minutes", 1, 600), ("weakness", 0, 75), ("stable_minutes", 1, 600), ("shift_minutes", 1, 600), ("day_minutes", 1, 600), ("new_minutes", 1, 600), ("old_minutes", 1, 600), ("rise", RISES[0], RISES[-1]), ("across", 1, 10)):
+    for k, low, high in (("target_points", 0, 100_000), ("stop_points", 0, 100_000), ("stop_pct", 0, 1000), ("min_target", 0, 100_000), ("option_min", 0, 100_000), ("option_max", 0, 100_000), ("trail_from", 0, 1000), ("trail_gap", 1, 1000), ("safety_pct", 0, 100), ("turn_wait", 0, 600), ("trend_minutes", 1, 600), ("weakness", 0, 75), ("stable_minutes", 1, 600), ("shift_minutes", 1, 600), ("day_minutes", 1, 600), ("new_minutes", 1, 600), ("old_minutes", 1, 600), ("rise", RISES[0], RISES[-1]), ("across", 1, 10)):
         if isinstance(cfg[k], bool) or not isinstance(cfg[k], (int, float)) or not low <= cfg[k] <= high:
             raise ValueError(f"{k}: not a valid number")
-    return cfg | {"rise": int(cfg["rise"]), "across": int(cfg["across"]), "exit_on_event": bool(cfg["exit_on_event"]), "use_new": bool(cfg["use_new"]), "use_old": bool(cfg["use_old"]), "use_chain": bool(cfg["use_chain"]), "use_trend": bool(cfg["use_trend"]), "use_day": bool(cfg["use_day"]), "use_stable": bool(cfg["use_stable"]), "or_stable": bool(cfg["or_stable"]), "trend_minutes": int(cfg["trend_minutes"]), "stable_minutes": int(cfg["stable_minutes"]), "shift_minutes": int(cfg["shift_minutes"])}
+    return cfg | {"rise": int(cfg["rise"]), "across": int(cfg["across"]), "exit_on_event": bool(cfg["exit_on_event"]), "use_new": bool(cfg["use_new"]), "use_old": bool(cfg["use_old"]), "use_chain": bool(cfg["use_chain"]), "use_game": bool(cfg["use_game"]), "use_trend": bool(cfg["use_trend"]), "use_day": bool(cfg["use_day"]), "use_stable": bool(cfg["use_stable"]), "or_stable": bool(cfg["or_stable"]), "trend_minutes": int(cfg["trend_minutes"]), "stable_minutes": int(cfg["stable_minutes"]), "shift_minutes": int(cfg["shift_minutes"])}
 
 
 # ------------------------------------------------------------------------------
@@ -298,6 +316,18 @@ def refused(now: dict, way: int, price: float, cfg: dict, s: int) -> str | None:
     return None
 
 
+def game_snap(levels: dict | None, rise: int) -> dict | None:
+    """Both sides as accuracy.py reads them (the event of this `rise`), None while one is missing or its shift is not settled."""
+    out = {}
+    for name in ("support", "resistance"):
+        side = (levels or {}).get(name)
+        e = state_for(side, rise) if side else None
+        if e is None or e["moving"]:
+            return None
+        out[name] = {"strike": float(side["strike"]), "events": [e]}
+    return out
+
+
 def second_of(day_start: int, clock: str) -> int:
     """Seconds from the start of the session to a time of that day."""
     at = datetime.fromtimestamp(day_start / 1000, IST).replace(hour=int(clock[:2]), minute=int(clock[3:]), second=0, microsecond=0)
@@ -322,6 +352,7 @@ class Run:
         self.levels: list = []                       # S/R, one per level_step seconds
         self.trades: list[dict] = []                 # closed ones
         self.notes: list[dict] = []                  # touches that were not traded, and why
+        self.shadows: list[dict] = []                # those notes followed as if traded, until their target or the day's end
         self.trade: dict | None = None               # the open trade
         self.seconds = 0                             # how far it has got
         self.last: tuple[int, float] | None = None   # (second, price) of the newest price
@@ -329,6 +360,7 @@ class Run:
         self.now, self.at, self.ages = None, -1, Ages()
         self.against = {BUY: 0, SELL: 0}             # seconds since the open in which the other side spoke against this trade
         self.over: set = set()                       # directions that a never_today event has ended
+        self.memory, self.game = Memory(cfg["game_stop"]), ([], [])   # use_game: shifts and the whole-day stop; (bullish, bearish) reasons now
 
     def ms(self, s: int) -> int:
         return self.start + s * 1000
@@ -338,7 +370,7 @@ class Run:
         self.trade = None
 
     def _result(self, trade: dict, s: int, price: float, why: str) -> dict:
-        t = {k: v for k, v in trade.items() if k not in ("way", "turned")}
+        t = {k: v for k, v in trade.items() if k not in ("way", "turned", "opt_paid")}
         points = round((price - t["entry"]) * trade["way"], 2)
         return t | {"exit_time": self.ms(s), "exit": price, "result": why, "points": points, "pct": round(points / t["entry"] * 100, 3)}
 
@@ -351,6 +383,8 @@ class Run:
             if price != price:                                   # no price yet
                 continue
             was = self.last[1] if self.last else None
+            if self.shadows:
+                self._follow(price)
             # ---- a 1-minute candle closed: which lines can be touched again?
             if self.used and s // 60 != self.last[0] // 60:
                 at = {(way, key): line for way, line, _, key, _ in self.lines}
@@ -359,6 +393,12 @@ class Run:
             i = min(s // self.level_step, len(self.levels) - 1)
             fresh = i != self.at
             if fresh:
+                if cfg["use_game"]:
+                    for j in range(self.at + 1, i + 1):          # every step in order: the memory must see them all
+                        snap = game_snap(self.levels[j], cfg["rise"])
+                        if snap:
+                            extra, now_ = self.memory.update(snap), pressure(snap)
+                            self.game = (now_[0] + extra[0], now_[1] + extra[1])
                 self.at, self.now = i, read(self.levels[i], cfg, self.ages, s)
                 if self.moves:
                     self.lines = self._lines()
@@ -376,7 +416,9 @@ class Run:
                 move = round((price - trade["entry"]) * way, 2)
                 trade["best"], trade["worst"] = max(trade["best"], move), min(trade["worst"], move)
                 bid = self.desk.bid(s) if self.desk and "opt_target" in trade else None
-                if bid is not None and trade["opt_target"] is not None and bid >= trade["opt_target"]:
+                if bid is not None and (floor := self._floor(trade, bid)) is not None and bid <= floor:
+                    self._close(s, price, "TRAIL" if trade["opt_best"] >= cfg["trail_from"] > 0 else "STOP")
+                elif bid is not None and trade["opt_target"] is not None and bid >= trade["opt_target"]:
                     self._close(s, price, "TARGET")
                 elif bid is not None and trade["opt_stop"] is not None and bid <= trade["opt_stop"]:
                     self._close(s, price, "STOP")
@@ -416,6 +458,11 @@ class Run:
             return no
         if way in self.over:
             return "NEVER TODAY"
+        if cfg["use_game"]:
+            if ("BUY" if way == BUY else "SELL") in self.memory.stop:
+                return "GAME NO BUY TODAY" if way == BUY else "GAME NO SELL TODAY"
+            if self.game[1 if way == BUY else 0]:
+                return "GAME PRESSURE DOWN" if way == BUY else "GAME PRESSURE UP"
         if cfg["use_day"] and self.against[way] >= cfg["day_minutes"] * 60:
             return "DAY BEARISH" if way == BUY else "DAY BULLISH"
         if not cfg["target_points"] and (goal is None or (goal - price) * way <= 0):
@@ -456,7 +503,7 @@ class Run:
             if not no and abs(price - line) > self.too_far * price:
                 no = "JUMPED"
             if no:
-                why = why or {**facts, "time": self.ms(s), "reason": no}
+                why = why or {**facts, "time": self.ms(s), "reason": no, "goal": goal}
                 if self.desk:
                     self.desk.touched(s, way, line, no)
             else:
@@ -470,7 +517,24 @@ class Run:
                     if cfg["exit_on"] == "option" and self.desk.held:
                         self._option_exits(goal)
         if why and not self.trade:
+            way = BUY if why["action"] == "BUY" else SELL
+            target = self._target(way, price, why.pop("goal")) if why["reason"] != "NO TARGET" else None
+            why |= {"entry": price, "would_target": target, "best": 0.0, "worst": 0.0, "would": None, "would_points": None}
             self.notes.append(why)
+            self.shadows.append(why)
+
+    def _follow(self, price: float) -> None:
+        """The not traded touches, as if they had been traded."""
+        left = []
+        for n in self.shadows:
+            way = BUY if n["action"] == "BUY" else SELL
+            move = round((price - n["entry"]) * way, 2)
+            n["best"], n["worst"] = max(n["best"], move), min(n["worst"], move)
+            if n["would_target"] is not None and (price - n["would_target"]) * way >= 0:
+                n["would"], n["would_points"] = "TARGET", move
+            else:
+                left.append(n)
+        self.shadows = left
 
     def _option_exits(self, goal: float | None) -> None:
         """Target and stop loss on the option bought: its own points from the price paid (0 = the index's next line, no stop)."""
@@ -480,18 +544,34 @@ class Run:
         stop = (aim - paid) * cfg["stop_pct"] / 100 if cfg["stop_pct"] and aim else cfg["stop_points"]
         t["opt_target"] = round(aim, 2) if cfg["target_points"] else None
         t["opt_stop"] = round(max(paid - stop, 0.05), 2) if stop else None
-        t["target"] = goal if not cfg["target_points"] else None         # the index's next line, or only the option's target
+        t["target"] = goal if not cfg["target_points"] and not cfg["trail_from"] else None   # the index's next line, or only the option's
         t["stop"] = None
+        t["opt_paid"], t["opt_best"] = paid, 0.0
+
+    def _floor(self, t: dict, bid: float) -> float | None:
+        """The option's price at which the trailing stop or the safety stop sells it, or None."""
+        cfg = self.cfg
+        if "opt_paid" not in t:
+            return None
+        paid = t["opt_paid"]
+        t["opt_best"] = max(t["opt_best"], (bid / paid - 1) * 100)
+        at = [paid * (1 - cfg["safety_pct"] / 100)] if cfg["safety_pct"] else []
+        if cfg["trail_from"] and t["opt_best"] >= cfg["trail_from"]:
+            at.append(paid * (1 + max(0.0, t["opt_best"] - cfg["trail_gap"]) / 100))
+        return max(at) if at else None
 
     def finish(self) -> None:
         if self.trade:
             self._close(*self.last, "DAY END")
         if self.desk and self.last:
             self.desk.cancel_all(self.last[0], "DAY END")
+        for n in self.shadows:
+            n["would"], n["would_points"] = "DAY END", round((self.last[1] - n["entry"]) * (1 if n["action"] == "BUY" else -1), 2)
+        self.shadows = []
 
     def view(self) -> dict:
         """trades: closed; open: the running one with its profit or loss at the newest price; at: how far the session is tested."""
-        return {"trades": list(self.trades), "notes": list(self.notes), "summary": summary(self.trades),
+        return {"trades": list(self.trades), "notes": [dict(n) for n in self.notes], "summary": summary(self.trades),
                 "open": self._result(self.trade, *self.last, "OPEN") | ({"option": self.desk.result(self.last[0])} if self.desk else {}) if self.trade else None,
                 "orders": self.desk.view() if self.desk else [],
                 "at": self.ms(self.last[0]) if self.last else None}
@@ -517,4 +597,4 @@ def summary(trades: list[dict]) -> dict:
             "win_pct": round(100 * len(wins) / len(trades)) if trades else None,
             "points": round(sum(points), 2), "average": round(sum(points) / len(points), 2) if points else None,
             "pct": round(sum(t["pct"] for t in trades), 2), "option": option_summary(trades),
-            "target": count("TARGET"), "stop": count("STOP"), "event": count("EVENT"), "day_end": count("DAY END")}
+            "target": count("TARGET"), "stop": count("STOP"), "event": count("EVENT"), "trail": count("TRAIL"), "day_end": count("DAY END")}

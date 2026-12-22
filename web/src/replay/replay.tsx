@@ -49,6 +49,14 @@ export function skipTo(t: number, minutes: number, dir: 1 | -1, clock: Clock | n
 
 const btn = "raised grid h-[34px] place-items-center px-2.5 text-muted hover:text-ink disabled:opacity-40";
 
+/** Indian market hours on a weekday (holidays are not known here: the server says whether today has a session). */
+export function marketOpen(now = new Date()): boolean {
+  const p = Object.fromEntries(new Intl.DateTimeFormat("en-GB", { timeZone: "Asia/Kolkata", weekday: "short", hour: "2-digit", minute: "2-digit", hourCycle: "h23" })
+    .formatToParts(now).map((x) => [x.type, x.value]));
+  const m = Number(p.hour) * 60 + Number(p.minute);
+  return !["Sat", "Sun"].includes(p.weekday) && m >= 9 * 60 + 15 && m < 15 * 60 + 30;
+}
+
 export function ReplayProvider({ kind, children, source = "nubra" }: { kind: "chain" | "orderflow"; children: ReactNode; source?: Source }) {
   const { api: root, page } = SOURCES[source];
   const [params, setParams] = useSearchParams();
@@ -110,11 +118,13 @@ export function ReplayProvider({ kind, children, source = "nubra" }: { kind: "ch
   }, [setParams, info, t]);
 
   const today = new Date().toLocaleDateString("en-CA", { timeZone: "Asia/Kolkata" });
+  const open = marketOpen();
   const err = load.error?.message ?? (load.data?.state === "error" ? load.data.error : null);
   const by = step ? `${step} min` : "one tick";
   const bar = (
     <section aria-label="Historical playback" className="panel mb-2 flex flex-wrap items-center gap-2 px-3 py-2" style={{ borderColor: "#f59e0b" }}>
-      <span className="rounded-full bg-[#f59e0b]/20 px-2.5 py-1 text-[12px] font-bold text-[#b45309] dark:text-[#fbbf24]">{source === "truedata" ? "TrueData · Historical" : "Historical"}</span>
+      {live ? <span className="rounded-full bg-up/20 px-2.5 py-1 text-[12px] font-bold text-up">TrueData · Live</span>
+        : <span className="rounded-full bg-[#f59e0b]/20 px-2.5 py-1 text-[12px] font-bold text-[#b45309] dark:text-[#fbbf24]">{source === "truedata" ? "TrueData · Historical" : "Historical"}</span>}
       <input type="date" className="field h-[34px] !py-0" aria-label="Date" max={today} value={info?.date ?? load.data?.date ?? d ?? ""}
         onChange={(ev) => { if (ev.target.value) set({ d: ev.target.value }); }} />
       {info && <>
@@ -142,6 +152,10 @@ export function ReplayProvider({ kind, children, source = "nubra" }: { kind: "ch
         {load.data?.total ? <>Loading the session <b className="num text-ink">{load.data.done}/{load.data.total}</b> options…</> : "Loading the session…"}</span>}
       {source === "nubra" && <Link to={`/${kind}?s=${encodeURIComponent(s)}`} className={`${btn} ml-auto !flex items-center gap-1.5 text-[12.5px] font-semibold`}>
         <Radio className="h-3.5 w-3.5" aria-hidden /> Live</Link>}
+      {source === "truedata" && !live && (open
+        ? (info?.date ?? d) !== today && <button type="button" className={`${btn} !flex items-center gap-1.5 text-[12.5px] font-bold !text-up`} onClick={() => { setFollow(true); set({ d: today }); }}>
+            <Radio className="h-3.5 w-3.5" aria-hidden /> Go to today (live)</button>
+        : <span className="text-[12.5px] text-muted" title="TrueData live feed">Live from 09:15 to 15:30 on trading days: open today&rsquo;s date then.</span>)}
       {source === "truedata" && <Link to={`${page}/${kind === "chain" ? "orderflow" : "chain"}?${qs({ s, d: info?.date ?? d, n, t })}`} className={`${btn} ml-auto !flex items-center gap-1.5 text-[12.5px] font-semibold`}>
         {kind === "chain" ? "Order flow" : "Option chain"} at this time</Link>}
     </section>
