@@ -71,6 +71,7 @@ class Day:
     last_expiry: dict = field(default_factory=dict)
     lot: int = 1
     quotes: Quotes | None = None                 # bid and ask of every leg, per second
+    minute_prices: bool = False                  # TrueData: no ticks that day, the price comes from 1-minute bars
 
 
 def _cuts(seconds: int) -> list[int]:

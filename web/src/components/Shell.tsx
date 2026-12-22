@@ -15,6 +15,7 @@ export const APPS = [
   { to: "/compare", name: "Compare", icon: GitCompare },
   { to: "/arbitrage", name: "Arbitrage Trading", icon: ArrowLeftRight },
   { to: "/algo", name: "Algo Testing", icon: FlaskConical },
+  { to: "/algo-truedata", name: "TrueData Algo", icon: FlaskConical },
   { to: "/settings", name: "Settings", icon: Settings },
 ] as const;
 

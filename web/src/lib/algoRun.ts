@@ -9,6 +9,8 @@ export interface AlgoSummary { trades: number; wins: number; losses: number; win
   /** the options of all trades, one lot each */
   option: { trades: number; wins: number; losses: number; average_pct: number; money: number } | null }
 export interface AlgoDay {
+  /** TrueData: no ticks that day, the price comes from minute bars */
+  minute_prices?: boolean;
   date: string; state: "waiting" | "loading" | "testing" | "live" | "done" | "stopped" | "error"; error?: string; progress?: [number, number]; expiry?: string; complete?: boolean;
   /** seconds left out because the index price was wrong (app/price_check.py) */
   ignored?: number;
@@ -29,7 +31,7 @@ const MIN_GAP_MS = 120;                                 // at most about 8 updat
 const pause = (ms: number) => new Promise((r) => setTimeout(r, ms));
 
 /** Follows a run from its first answer until it ends. */
-export function useAlgoRun(first: AlgoRun | null): { run: AlgoRun | null; error: string | null } {
+export function useAlgoRun(first: AlgoRun | null, base = "/api/algo"): { run: AlgoRun | null; error: string | null } {
   const [run, setRun] = useState<AlgoRun | null>(first);
   const [error, setError] = useState<string | null>(null);
   useEffect(() => {
@@ -41,7 +43,7 @@ export function useAlgoRun(first: AlgoRun | null): { run: AlgoRun | null; error:
       while (!stop.signal.aborted && now.state === "running") {
         const t = performance.now();
         try {
-          const news = await api<AlgoRun>(`/api/algo/run/${first.id}?since=${now.v}`, { signal: stop.signal });
+          const news = await api<AlgoRun>(`${base}/run/${first.id}?since=${now.v}`, { signal: stop.signal });
           if (stop.signal.aborted) return;
           now = mergeRun(now, news);
           setRun(now); setError(null);
@@ -55,6 +57,6 @@ export function useAlgoRun(first: AlgoRun | null): { run: AlgoRun | null; error:
       }
     })();
     return () => stop.abort();
-  }, [first]);
+  }, [first, base]);
   return { run, error };
 }

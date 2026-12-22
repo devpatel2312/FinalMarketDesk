@@ -30,8 +30,10 @@ LIGHT = ("state", "open", "at", "progress", "summary", "ignored")            # f
 
 
 class AlgoTests:
-    def __init__(self, replay: ReplayService, last_expiry):
-        self.replay, self.days = replay, AlgoDays(replay, last_expiry)
+    def __init__(self, replay: ReplayService | None, last_expiry, days=None, key=None, max_days: int = MAX_DAYS, at_once: int = DAYS_AT_ONCE):
+        """days, key: where the days come from (AlgoDays and ReplayService.key by default: Nubra). The TrueData page has its own."""
+        self.replay, self.days = replay, days or AlgoDays(replay, last_expiry)
+        self.key, self.max_days, self.at_once = key or replay.key, max_days, at_once
         self.runs: OrderedDict[str, dict] = OrderedDict()
         self.tasks: dict[str, asyncio.Task] = {}
         self.news: dict[str, asyncio.Event] = {}                    # run -> set when something changed
@@ -39,9 +41,9 @@ class AlgoTests:
     def start(self, symbol: str, dates: list[str], algo: str, settings: dict) -> dict:
         if algo not in ALGOS:
             raise HTTPException(400, "unknown algo")
-        if not dates or len(dates) > MAX_DAYS or not all(isinstance(d, str) for d in dates):
-            raise HTTPException(400, f"choose 1 to {MAX_DAYS} dates")
-        keys = [self.replay.key(symbol, d, "current", "10") for d in sorted(set(dates))]        # checks every date
+        if not dates or len(dates) > self.max_days or not all(isinstance(d, str) for d in dates):
+            raise HTTPException(400, f"choose 1 to {self.max_days} dates")
+        keys = [self.key(symbol, d, "current", "10") for d in sorted(set(dates))]        # checks every date
         try:
             cfg = ALGOS[algo].clean(settings)
         except ValueError as e:
@@ -100,7 +102,7 @@ class AlgoTests:
 
     # ------------------------------------------------------------------------------------- running
     async def _run(self, run: dict, keys: list[tuple]) -> None:
-        gate = asyncio.Semaphore(DAYS_AT_ONCE)
+        gate = asyncio.Semaphore(self.at_once)
 
         async def one(day: dict, key: tuple) -> None:
             async with gate:
@@ -123,7 +125,8 @@ class AlgoTests:
                     if job is None:
                         job = algo.Run(d.start, run["settings"], d.last_expiry["close"], SR_STEP_S, d.index,
                                        Desk(d, run["settings"]["option_min"]) if getattr(d, "quotes", None) else None)
-                        self._set(run, day, state="testing", expiry=d.expiry.isoformat(), complete=d.complete, last_expiry=d.last_expiry)
+                        self._set(run, day, state="testing", expiry=d.expiry.isoformat(), complete=d.complete, last_expiry=d.last_expiry,
+                                  minute_prices=getattr(d, "minute_prices", False))
                     if live:                                     # one second: no thread needed
                         job.feed(prices, levels)
                     else:
@@ -149,8 +152,8 @@ class AlgoTests:
         run["total"] = ALGOS[run["algo"]].summary([t for d in run["days"] if d["state"] != "error" for t in d.get("trades", [])])
 
 
-def make_router(svc: AlgoTests) -> APIRouter:
-    r = APIRouter(prefix="/api/algo")
+def make_router(svc: AlgoTests, prefix: str = "/api/algo") -> APIRouter:
+    r = APIRouter(prefix=prefix)
 
     @r.get("/list")
     async def algos():

@@ -86,9 +86,10 @@ function OpenTrades({ days }: { days: AlgoDay[] }) {
   );
 }
 
-const DayReport = memo(function DayReport({ d, symbol }: { d: AlgoDay; symbol: string }) {
+const DayReport = memo(function DayReport({ d, symbol, td }: { d: AlgoDay; symbol: string; td: boolean }) {
   const at = (t: number) => `/history/orderflow?${qs({ s: symbol, d: d.date, t })}`;
-  const time = (t: number) => <a className="num text-accent hover:underline" href={at(t)} target="_blank" rel="noopener" title="Open the chart at this moment">{hms(t)}</a>;
+  // the chart's historical view is loaded from Nubra: the TrueData page does not open it
+  const time = (t: number) => td ? <span className="num">{hms(t)}</span> : <a className="num text-accent hover:underline" href={at(t)} target="_blank" rel="noopener" title="Open the chart at this moment">{hms(t)}</a>;
   const rows: AlgoTrade[] = [...(d.trades ?? []), ...(d.open ? [d.open] : [])];
   const state = d.state === "done" ? null : d.state === "stopped" ? <span className="text-muted">Stopped{d.at ? <> at <span className="num">{hms(d.at)}</span></> : null}</span>
     : d.state === "live" ? <span className="font-semibold text-up" role="status">Live · <span className="num">{d.at ? hms(d.at) : ""}</span></span>
@@ -131,6 +132,7 @@ const DayReport = memo(function DayReport({ d, symbol }: { d: AlgoDay; symbol: s
         {!!d.notes?.length && <details className="mt-2 text-muted"><summary className="cursor-pointer">{d.notes.length} touch{d.notes.length > 1 ? "es" : ""} without a trade</summary>
           {d.notes.map((n) => <p key={`${n.time}${n.line}${n.action}`} className="mt-1.5">{time(n.time)} {lineText(n)} <span className="num">{num(n.line)}</span>: {REASON[n.reason]}. <span className="text-[12px]">{eventsText(n)}</span></p>)}</details>}
         {d.state === "done" && !rows.length && !d.notes?.length && <p className="text-muted">Price did not touch a chosen line during the trading time.</p>}
+        {d.minute_prices && <p className="mt-2 text-[12.5px] text-muted">TrueData has no ticks of this day: the price comes from its 1-minute bars (open, high, low, close).</p>}
         {!!d.ignored && <p className="mt-2 text-[12.5px] text-muted">{d.ignored} seconds of wrong index prices were left out: the index jumped while its options did not move.</p>}
         {d.complete === false && d.state === "done" && <p className="mt-2 text-[12.5px] text-muted">This session had only just ended when it was loaded.</p>}
       </div>}
@@ -138,7 +140,39 @@ const DayReport = memo(function DayReport({ d, symbol }: { d: AlgoDay; symbol: s
   );
 });
 
-export default function AlgoTestPage() {
+interface TDInfo { configured: boolean; symbols: string[]; first: string; last: string; days: string[]; months: number }
+interface TDCheck { name: string; ok: boolean; text: string }
+
+/** The TrueData page: is a login there, and what can it get? */
+function TrueDataBox({ info, symbol }: { info: TDInfo; symbol: string }) {
+  const [checking, setChecking] = useState(false);
+  const [got, setGot] = useState<TDCheck[] | null>(null);
+  const [err, setErr] = useState<string | null>(null);
+  const check = async () => {
+    setChecking(true); setErr(null);
+    try { setGot(await api<TDCheck[]>(`/api/tdalgo/check?${qs({ symbol })}`)); } catch (e) { setErr(e instanceof Error ? e.message : "The check failed."); } finally { setChecking(false); }
+  };
+  return (
+    <section aria-label="TrueData" className="panel space-y-2 px-4 py-3 text-[13.5px]" data-testid="truedata">
+      <div className="flex flex-wrap items-center gap-3">
+        <b>Data from TrueData only</b>
+        <span className="text-muted">About {info.months} months of history. Nubra is never asked on this page.</span>
+        {info.configured && <button type="button" className="btn-ghost ml-auto" disabled={checking} onClick={() => void check()}>{checking ? "Checking…" : "Check TrueData access"}</button>}
+      </div>
+      {!info.configured && <p role="alert" className="text-down">No TrueData login yet. Add <code>TRUEDATA_USER=</code> and <code>TRUEDATA_PASSWORD=</code> to the <code>.env</code> file, then restart the server.</p>}
+      {err && <p role="alert" className="text-down">{err}</p>}
+      {got && <ul className="space-y-0.5">{got.map((x) => <li key={x.name}><span className={x.ok ? "text-up" : "text-down"}>{x.ok ? "✓" : "✗"}</span> {x.name}: <span className="text-muted">{x.text}</span></li>)}</ul>}
+    </section>
+  );
+}
+/** Quick choices of many days at once. */
+const SPANS = [{ label: "Last week", days: 5 }, { label: "Last month", days: 21 }, { label: "3 months", days: 63 }, { label: "6 months", days: 130 }];
+
+export function TrueDataAlgoPage() { return <AlgoTestPage provider="truedata" />; }
+
+export default function AlgoTestPage({ provider = "nubra" }: { provider?: "nubra" | "truedata" }) {
+  const td = provider === "truedata", base = td ? "/api/tdalgo" : "/api/algo";
+  const info = useQuery({ queryKey: ["tdalgo-info"], enabled: td, staleTime: 60_000, queryFn: () => api<TDInfo>("/api/tdalgo/info") });
   const cfg = useConfig();
   const algos = useQuery({ queryKey: ["algos"], queryFn: () => api<Algo[]>("/api/algo/list"), staleTime: Infinity });
   const [algoId, setAlgoId] = useState<string | null>(null);
@@ -146,34 +180,39 @@ export default function AlgoTestPage() {
   const [dates, setDates] = useState<string[]>([]);
   const alg = useAlgoSettings(symbol, (cfg.data?.commodities ?? []).includes(symbol));
   const [started, setStarted] = useState<AlgoRun | null>(null);
-  const { run: r, error: lost } = useAlgoRun(started);
+  const { run: r, error: lost } = useAlgoRun(started, base);
   const results = useRef<HTMLDivElement>(null);
   const shown = r?.id;
   useEffect(() => { if (shown) results.current?.scrollIntoView({ behavior: "smooth", block: "start" }); }, [shown]);      // below the long events board
   const [busy, setBusy] = useState(false);
   const [err, setErr] = useState<string | null>(null);
-  const cal = useQuery({ queryKey: ["replay-calendar", symbol], retry: 1, staleTime: 60_000,
+  const nubraCal = useQuery({ queryKey: ["replay-calendar", symbol], retry: 1, staleTime: 60_000, enabled: !td,
     queryFn: () => api<{ first: string; last: string; days: string[] }>(`/api/replay/calendar?${qs({ symbol })}`) });
+  const cal = td ? info : nubraCal;
+  useEffect(() => { if (td && info.data && !info.data.symbols.includes(symbol)) setSymbol(info.data.symbols[0]); }, [td, info.data, symbol]);
   if (algos.isError) return <ErrorState error={algos.error} onRetry={() => algos.refetch()} />;
-  if (!algos.data) return <Skeleton rows={6} />;
+  if (!algos.data || (td && !info.data)) return <Skeleton rows={6} />;
   const algo = algos.data.find((a) => a.id === algoId) ?? algos.data[0];
   const wrong = problem(alg.rules, alg.plan);
   const running = busy || r?.state === "running";
   const start = async () => {
     setBusy(true); setErr(null);
     try {
-      const x = await api<AlgoRun>("/api/algo/run", { method: "POST", body: JSON.stringify({ algo: algo.id, symbol, dates, settings: alg.settings }) });
+      const x = await api<AlgoRun>(`${base}/run`, { method: "POST", body: JSON.stringify({ algo: algo.id, symbol, dates, settings: alg.settings }) });
       setStarted(x);
     } catch (e) { setErr(e instanceof Error ? e.message : "Could not start the test."); } finally { setBusy(false); }
   };
-  const groups: [string, string[]][] = [["Indices", cfg.data?.indices ?? ["NIFTY"]], ["MCX", cfg.data?.commodities ?? []], ["Stocks", cfg.data?.stocks ?? []]];
+  const groups: [string, string[]][] = td ? [["TrueData", info.data!.symbols]] : [["Indices", cfg.data?.indices ?? ["NIFTY"]], ["MCX", cfg.data?.commodities ?? []], ["Stocks", cfg.data?.stocks ?? []]];
   return (
     <div className="max-w-[1200px] space-y-4">
-      <PageTitle>Algo testing</PageTitle>
+      <PageTitle>{td ? "TrueData algo testing" : "Algo testing"}</PageTitle>
+      {td && <TrueDataBox info={info.data!} symbol={symbol} />}
       <section aria-label="Test" className="panel grid gap-5 p-4 md:grid-cols-[320px_1fr]">
         <div>
           <div className="mb-1 flex items-center text-[13px] text-muted">Dates <b className="ml-2 text-ink">{dates.length ? `${dates.length} selected` : "choose one or more"}</b>
             {dates.length > 0 && <button type="button" className="ml-auto text-accent hover:underline" onClick={() => setDates([])}>Clear</button>}</div>
+          {td && cal.data && <div className="mb-2 flex flex-wrap gap-1.5">{SPANS.map((x) => <button key={x.label} type="button" className="btn-ghost !px-2.5 !py-1 text-[12.5px]"
+            onClick={() => setDates(cal.data!.days.slice(-x.days))}>{x.label}</button>)}</div>}
           <DayCalendar cal={cal.data} selected={dates} onPick={(d) => setDates((x) => (x.includes(d) ? x.filter((y) => y !== d) : [...x, d].sort()))} />
           {cal.isError && <p role="alert" className="mt-1 text-[13px] text-down">{(cal.error as Error).message}</p>}
         </div>
@@ -190,7 +229,7 @@ export default function AlgoTestPage() {
           <AlgoPlanForm symbol={symbol} api={alg} />
           <div className="mt-auto flex flex-wrap items-center gap-3">
             <button type="button" className="btn" disabled={!dates.length || running || !!wrong} onClick={() => void start()}><Play className="h-4 w-4" aria-hidden /> {running ? "Testing…" : "Start"}</button>
-            {r?.state === "running" && <button type="button" className="btn-ghost" onClick={() => void api(`/api/algo/run/${r.id}/stop`, { method: "POST" }).catch((e) => setErr(e.message))}><Square className="h-4 w-4" aria-hidden /> Stop</button>}
+            {r?.state === "running" && <button type="button" className="btn-ghost" onClick={() => void api(`${base}/run/${r.id}/stop`, { method: "POST" }).catch((e) => setErr(e.message))}><Square className="h-4 w-4" aria-hidden /> Stop</button>}
             {wrong && <span role="alert" className="text-[13px] text-down">{wrong}</span>}
             {err && <span role="alert" className="text-[13px] text-down">{err}</span>}
           </div>
@@ -205,8 +244,8 @@ export default function AlgoTestPage() {
         <OpenTrades days={r.days} />
         <Totals s={r.total} running={r.state === "running"} />
         <Signals days={r.days} />
-        {r.days.map((d) => <DayReport key={d.date} d={d} symbol={r.symbol} />)}
-        <p className="text-[12.5px] text-muted">All orders are simulated; nothing is sent to your broker. Points are points of the index or stock itself. Options are bought at the ask and sold at the bid of that second, one lot each. Brokerage and taxes are not included. Click a time to see that moment on the chart.</p>
+        {r.days.map((d) => <DayReport key={d.date} d={d} symbol={r.symbol} td={td} />)}
+        <p className="text-[12.5px] text-muted">All orders are simulated; nothing is sent to your broker. Points are points of the index or stock itself. {td ? "Options are bought and sold at the close of the last finished minute (TrueData's bars have no bid and ask), one lot each. OI and volume move once a minute." : "Options are bought at the ask and sold at the bid of that second, one lot each."} Brokerage and taxes are not included. Click a time to see that moment on the chart.</p>
       </div>}
     </div>
   );
