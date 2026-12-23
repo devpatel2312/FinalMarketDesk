@@ -80,6 +80,19 @@ class TDReplayService(ReplayService):
         d = now.date()
         return d if tradingcal.is_trading_day(d) and now >= td.session(d)[0] else None
 
+    async def closing_boxes(self, u: str, d: date) -> dict | None:
+        """The closing custom-delta boxes of a finished session, from TrueData's day and the one before (same expiry only)."""
+        from .delta_boxes import MinuteBoxes, closes_of
+        noop = lambda *a: None
+        try:
+            a, b = await asyncio.gather(self.td.day((u, d.isoformat(), "current", "10"), noop),
+                                        self.td.day((u, tradingcal.prev_trading_day(d).isoformat(), "current", "10"), noop))
+        except Exception as e:
+            log.info("no closing boxes for %s %s: %s", u, d, e)
+            return None
+        prev = closes_of(b) if a.expiry == b.expiry else None
+        return MinuteBoxes(a, prev).closing() if prev else None
+
     def _rt(self, u: str):
         raise HTTPException(500, "the TrueData view never asks Nubra")      # every use of it is replaced below
 

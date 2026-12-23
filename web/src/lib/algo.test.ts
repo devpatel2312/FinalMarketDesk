@@ -55,6 +55,11 @@ it("says when a not used event counts", () => {
   expect([at({}), at({ use_new: true }), at({ use_old: true }), at({ use_new: true, use_old: true, old_minutes: 45 })])
     .toEqual([null, "Count only in the first 5 min", "Count only after 30 min", "Count only in the first 5 min and after 45 min"]);
 });
+it("checks the ticked checks", () => {
+  const plan = planOf(undefined, false), none = { ...DEFAULT_RULES, bullish: [], bearish: [] };
+  expect([problem({ ...DEFAULT_RULES, checks: [] }, plan), problem({ ...none, checks: ["delta"] }, plan), problem({ ...none, checks: ["delta", "both"] }, plan)])
+    .toEqual(["Choose at least one check.", null, expect.stringContaining("No trade is possible")]);
+});
 it("says when no trade is possible", () => {
   const plan = planOf(undefined, false), only = (bullish: string[], bearish: string[] = []) => ({ ...DEFAULT_RULES, bullish, bearish });
   expect(problem(DEFAULT_RULES, plan)).toBeNull();
@@ -63,7 +68,7 @@ it("says when no trade is possible", () => {
   expect(problem(DEFAULT_RULES, { ...plan, target_points: 45, min_target: 50 })).toContain("only 50 or more");
   expect([problem(DEFAULT_RULES, { ...plan, min_target: 90 }), problem(DEFAULT_RULES, { ...plan, target_points: 50, min_target: 50 })]).toEqual([null, null]);
   expect(problem(only(["S_WTT"]), plan)).toContain("one support and one resistance");
-  expect([problem(only(["S_WTT", "R_WTT"]), plan), problem({ ...only(["S_WTT"]), check: "side" }, plan), problem({ ...only(["S_WTT"]), check: "guard" }, plan)]).toEqual([null, null, null]);
+  expect([problem(only(["S_WTT", "R_WTT"]), plan), problem({ ...only(["S_WTT"]), checks: ["side"] }, plan), problem({ ...only(["S_WTT"]), checks: ["guard"] }, plan)]).toEqual([null, null, null]);
   expect([problem({ ...only([]), use_new: true }, plan), problem({ ...only([]), use_old: true }, plan)]).toEqual([null, null]);
 });
 it("offers the events that speak against the trade", () => {

@@ -9,6 +9,7 @@ import { DayCalendar } from "../replay/DayCalendar";
 import { OrderList, percent, rupees } from "../components/AlgoOrders";
 import { AgainstRules } from "../components/AgainstRules";
 import { AlgoAnalysis } from "../components/AlgoAnalysis";
+import { TradeLogics } from "../components/TradeLogics";
 import { AlgoPlanForm, EventBoard, MoreRules, useAlgoSettings } from "../components/AlgoSettings";
 import { type AlgoNote, type AlgoTrade, ENOUGH, eventsText, lineText, problem, RESULT, signalRows } from "../lib/algo";
 import { type AlgoDay, type AlgoRun, type AlgoSummary, useAlgoRun } from "../lib/algoRun";
@@ -28,6 +29,16 @@ const REASON = { "OI DOWN": "no buy, OI is shifting to lower strikes", "OI UP": 
   "NO TARGET": "there is no next line, or the price had already passed it",
   "GAME PRESSURE DOWN": "no buy, game of percentage: a strike below support or resistance is rising, or the old support is still falling after a shift down",
   "GAME PRESSURE UP": "no sell, game of percentage: a strike above support or resistance is rising, or the old resistance is still falling after a shift up",
+  "NO SUPPORT THERE": "no buy, no support line (strike, WTT / WTB, expected bottom or average) was near this line for the chosen minutes",
+  "NO RESISTANCE THERE": "no sell, no resistance line (strike, WTT / WTB, expected top or average) was near this line for the chosen minutes",
+  "SUPPORT JUST ARRIVED": "no buy, a support line has only just come down to this line", "RESISTANCE JUST ARRIVED": "no sell, a resistance line has only just come up to this line",
+  "SUPPORT JUST SHIFTED DOWN": "no buy, support moved to a lower strike a few minutes ago", "RESISTANCE JUST SHIFTED UP": "no sell, resistance moved to a higher strike a few minutes ago",
+  "NO DELTA BOX": "no trade, the last close's delta box is not known (TrueData Algo only; it needs the two sessions before)",
+  "INSIDE DELTA BOX": "no trade, the price is inside the last close's delta box", "DELTA BOX BELOW": "no buy, the last close's delta box is below the price (sell side)",
+  "DELTA BOX ABOVE": "no sell, the last close's delta box is above the price (buy side)",
+  "WTB MOVE SMALLER": "no sell, a WTB strike came nearer to its level (a smaller move down); waiting for its % to rise",
+  "WTT MOVE SMALLER": "no buy, a WTT strike came nearer to its level (a smaller move up); waiting for its % to rise",
+  "LEVELS NOT STABLE": "support or resistance changed its strike within the chosen minutes", "NOT CONFIRMED": "after the waiting minutes the price was no longer near the line, or the trade was no longer allowed",
   "GAME NO BUY TODAY": "no buy for the rest of the day: support shifted down and then turned WTB below the new support",
   "GAME NO SELL TODAY": "no sell for the rest of the day: resistance shifted up and then turned WTT above the new resistance" } as const;
 const dayName = (d: string) => new Date(`${d}T00:00:00Z`).toLocaleDateString("en-IN", { weekday: "short", day: "2-digit", month: "short", timeZone: "UTC" });
@@ -46,7 +57,7 @@ function Totals({ s, running }: { s: AlgoSummary; running: boolean }) {
       {cell("Average option return", s.option ? percent(s.option.average_pct) : "—", "per trade, of the option price paid", tone(s.option?.average_pct ?? 0))}
       {cell("Trades", String(s.trades), `${s.wins} won · ${s.losses} lost`)}
       {cell("Won", s.win_pct === null ? "—" : `${s.win_pct}%`, "of all trades")}
-      {cell("How they ended", `${s.target} / ${s.stop} / ${s.event} / ${s.trail ?? 0} / ${s.day_end}`, "target / stop loss / event turned / trailing stop / day end")}
+      {cell("How they ended", `${s.target} / ${s.stop} / ${s.event} / ${s.trail ?? 0} / ${s.smaller ?? 0} / ${s.day_end}`, "target / stop loss / event turned / trailing stop / move smaller / day end")}
     </section>
   );
 }
@@ -262,6 +273,7 @@ export default function AlgoTestPage({ provider = "nubra" }: { provider?: "nubra
           </div>
         </div>
       </section>
+      <TradeLogics key={`l${symbol}`} api={alg} />
       <EventBoard key={`e${symbol}`} api={alg} />
       <AgainstRules key={`a${symbol}`} api={alg} />
       <MoreRules key={`m${symbol}`} api={alg} />

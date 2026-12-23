@@ -309,6 +309,25 @@ def create_app(s: settings_mod.Settings | None = None) -> FastAPI:
     td_replay = TDReplayService(core, orderflow, td_days)
     app.include_router(replay_router(td_replay, "/api/tdreplay"))
 
+    from .delta_boxes import Store as DeltaBoxes
+    live_boxes = DeltaBoxes(replay.dir.parent / "delta_boxes.json")             # the same file as the Nubra historical view's
+
+    @app.get("/api/delta-boxes")
+    async def delta_boxes_live(symbol: str, expiry: str | None = None):
+        """Custom-delta boxes of the live chain now, and yesterday's closing boxes (app/delta_boxes.py)."""
+        sym = symbol.upper()
+        await core.load_symbol(sym, expiry)
+        chain = core.chain(sym, expiry_or_first(sym, expiry), "spot")
+        now = datetime.now(IST)
+        return {"state": "done", **live_boxes.answer(sym, now.date(), chain, int(now.timestamp() * 1000))}
+
+    @app.get("/api/delta-boxes/days")
+    async def delta_box_days_live(symbol: str, n: int = Query(5, ge=1, le=130)):
+        """The closing boxes of the n sessions before today that were seen (live or in the historical view)."""
+        sym, today = symbol.upper(), datetime.now(IST).date()
+        out = [{"date": x.isoformat(), **got} for x in live_boxes.days(sym, today, n) if (got := live_boxes.data.get(sym, {}).get(x.isoformat()))]
+        return {"symbol": sym, "days": out}
+
     @app.get("/api/tdreplay/last-expiry")
     async def td_last_expiry(symbol: str, day: str = Query(..., alias="date")):
         u, d, _, _ = truedata.key(symbol, day)

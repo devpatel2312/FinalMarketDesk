@@ -17,10 +17,34 @@ export const LINE_GROUPS = [
   { id: "second", name: "2nd highest", tones: ["second"] },
   { id: "book", name: "Book support / resistance", tones: ["bookSupport", "bookResistance"] },
   { id: "expiry", name: "Last expiry \u00b1 18 lines", tones: [] },
+  { id: "delta", name: "Custom delta 50% boxes", tones: [] },
 ] as const satisfies readonly { id: string; name: string; tones: readonly SrLine["tone"][] }[];
 export type LineGroup = (typeof LINE_GROUPS)[number]["id"];
 export type ShownLines = Record<LineGroup, boolean>;
-export const DEFAULT_LINES: ShownLines = { levels: true, expected: true, weak: true, second: true, book: true, expiry: false };
+export const DEFAULT_LINES: ShownLines = { levels: true, expected: true, weak: true, second: true, book: true, expiry: false, delta: false };
+
+/** Custom-delta boxes (app/delta_boxes.py): one box from the PE strike nearest 50 % custom delta (usually its bottom) to the CE strike
+ *  nearest 50 % (usually its top); a single line when they are the same strike. On the chart's day: the box now (live) and the
+ *  last close's box (static); every earlier day its own closing box over that day only. */
+export interface DeltaBox { day: "now" | "close" | "past"; lo: number; hi: number; ce: number | null; pe: number | null; label: string;
+  /** ms: where it starts, and where it ends (null: up to now) */
+  from: number; to: number | null }
+type Box = { lo: number; hi: number; ce: number | null; pe: number | null };
+export interface DeltaBoxes { state: string; error?: string | null; today?: Box | null; yesterday?: ({ date: string } & Box) | null }
+export interface DeltaBoxDays { days: ({ date: string } & Box)[] }
+export const DELTA_DAYS = [5, 10, 20, 60, 125];
+const at = (d: string, hm: string) => Date.parse(`${d}T${hm}:00+05:30`);
+const dm = (d: string) => new Date(`${d}T00:00:00Z`).toLocaleDateString("en-IN", { day: "2-digit", month: "short", timeZone: "UTC" });
+export function deltaBoxes(now: DeltaBoxes | null | undefined, days: DeltaBoxDays | null | undefined, today: string): DeltaBox[] {
+  const out: DeltaBox[] = [];
+  const box = (b: Box, day: DeltaBox["day"], from: number, to: number | null, label: string) =>
+    out.push({ day, lo: b.lo, hi: b.hi, ce: b.ce, pe: b.pe, from, to, label });
+  for (const d of days?.days ?? []) if (d.date < today) box(d, "past", at(d.date, "09:15"), at(d.date, "15:30"), `\u0394 box ${dm(d.date)} close`);
+  const last = now?.yesterday ?? [...(days?.days ?? [])].reverse().find((d) => d.date < today);
+  if (last) box(last, "close", at(today, "09:15"), null, `\u0394 box last close (${dm(last.date)})`);
+  if (now?.state === "done" && now.today) box(now.today, "now", at(today, "09:15"), null, "\u0394 box now");
+  return out;
+}
 
 export const shownOnly = (lines: SrLine[], on: ShownLines): SrLine[] =>
   lines.filter((l) => LINE_GROUPS.some((g) => on[g.id] && (g.tones as readonly string[]).includes(l.tone)));

@@ -1,4 +1,5 @@
-// Home > Historical: choose a day (calendar), an instrument and an expiry, then open the historical option chain.
+// Home > Historical, and the TrueData pages' "Historic" button: choose an instrument, a day (calendar), an expiry (nearest at
+// first) and, on the TrueData pages, a time; Go opens that page there. TrueData: its own days and expiries, never Nubra's.
 import { useQuery } from "@tanstack/react-query";
 import { X } from "lucide-react";
 import { useEffect, useRef, useState } from "react";
@@ -8,18 +9,22 @@ import { api, qs, useConfig } from "../lib/api";
 import { DayCalendar, longDay as long } from "./DayCalendar";
 
 
-export function HistoryPicker({ onClose }: { onClose: () => void }) {
+export function HistoryPicker({ onClose, source = "nubra", page = "chain", start = "NIFTY" }:
+  { onClose: () => void; source?: "nubra" | "truedata"; page?: "chain" | "orderflow"; start?: string }) {
   const nav = useNavigate();
   const cfg = useConfig();
-  const [symbol, setSymbol] = useState("NIFTY");
+  const td = source === "truedata", root = td ? "/api/tdreplay" : "/api/replay";
+  const tdSymbols = useQuery({ queryKey: ["tdalgo-info"], enabled: td, staleTime: 60_000, queryFn: () => api<{ symbols: string[] }>("/api/tdalgo/info") });
+  const [symbol, setSymbol] = useState(start);
+  const [time, setTime] = useState("15:29");
   const [picked, setPicked] = useState<string | null>(null);
   const [expiry, setExpiry] = useState<string | null>(null);
-  const cal = useQuery({ queryKey: ["replay-calendar", symbol], retry: false, staleTime: 60_000,
-    queryFn: () => api<{ first: string; last: string; days: string[] }>(`/api/replay/calendar?${qs({ symbol })}`) });
+  const cal = useQuery({ queryKey: ["replay-calendar", source, symbol], retry: false, staleTime: 60_000,
+    queryFn: () => api<{ first: string; last: string; days: string[] }>(`${root}/calendar?${qs({ symbol })}`) });
   const open = new Set(cal.data?.days ?? []);
   const date = picked && open.has(picked) ? picked : cal.data?.last ?? null;
-  const exps = useQuery({ queryKey: ["replay-expiries", symbol, date], enabled: !!date, retry: false, staleTime: 600_000,
-    queryFn: () => api<string[]>(`/api/replay/expiries?${qs({ symbol, date })}`) });
+  const exps = useQuery({ queryKey: ["replay-expiries", source, symbol, date], enabled: !!date, retry: false, staleTime: 600_000,
+    queryFn: () => api<string[]>(`${root}/expiries?${qs({ symbol, date })}`) });
   const chosen = expiry && exps.data?.includes(expiry) ? expiry : exps.data?.[0] ?? null;      // nearest unless changed
 
   const box = useRef<HTMLFormElement>(null);
@@ -33,15 +38,17 @@ export function HistoryPicker({ onClose }: { onClose: () => void }) {
     return () => { window.removeEventListener("keydown", on); before?.focus?.(); };
   }, []);
 
-  const groups: [string, string[]][] = [["Indices", cfg.data?.indices ?? ["NIFTY"]], ["MCX", cfg.data?.commodities ?? []], ["Stocks", cfg.data?.stocks ?? []]];
+  const groups: [string, string[]][] = td ? [["TrueData", tdSymbols.data?.symbols ?? [start]]]
+    : [["Indices", cfg.data?.indices ?? ["NIFTY"]], ["MCX", cfg.data?.commodities ?? []], ["Stocks", cfg.data?.stocks ?? []]];
+  const at = (d: string) => Date.parse(`${d}T${time || "15:29"}:00+05:30`);
   const error = (cal.error ?? exps.error) as Error | null;
   return createPortal(
     <div className="fixed inset-0 z-50 grid place-items-center overflow-y-auto p-4" role="dialog" aria-modal="true" aria-labelledby="hist-title">
       <div className="fixed inset-0 bg-black/60" onClick={onClose} />
       <form ref={box} tabIndex={-1} className="panel relative w-full max-w-[400px] p-5 shadow-2xl outline-none"
-        onSubmit={(e) => { e.preventDefault(); if (date && chosen) nav(`/history/chain?${qs({ s: symbol, d: date, e: chosen })}`); }}>
+        onSubmit={(e) => { e.preventDefault(); if (date && chosen) { nav(td ? `/truedata/${page}?${qs({ s: symbol, d: date, e: chosen, t: at(date) })}` : `/history/${page}?${qs({ s: symbol, d: date, e: chosen })}`); onClose(); } }}>
         <div className="mb-4 flex items-center justify-between">
-          <h2 id="hist-title" className="text-[17px] font-semibold">Historical view</h2>
+          <h2 id="hist-title" className="text-[17px] font-semibold">{td ? "TrueData historic" : "Historical view"}</h2>
           <button type="button" className="icon-btn" onClick={onClose} aria-label="Close"><X className="h-5 w-5" /></button>
         </div>
 
@@ -60,6 +67,8 @@ export function HistoryPicker({ onClose }: { onClose: () => void }) {
             {exps.data?.map((e, i) => <option key={e} value={e}>{long(e)}{i === 0 ? " (nearest)" : ""}</option>)}
           </select>
         </label>
+        {td && <label className="mb-4 block text-[13px] text-muted">Time
+          <input type="time" className="field num mt-1 block w-32" value={time} min="09:15" max="15:30" onChange={(e) => setTime(e.target.value)} /></label>}
         {error && <p role="alert" className="mb-3 text-[13px] text-down">{error.message}</p>}
         <button type="submit" className="btn w-full justify-center" disabled={!date || !chosen}>Go</button>
       </form>

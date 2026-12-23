@@ -12,7 +12,7 @@ import type {
 import type { CanvasRenderingTarget2D } from "fancy-canvas";
 import { developingPoc, srZones, volumeProfile, vpSize, type VolumeProfile, type VpMode, type VpRow } from "./analytics";
 import { compact, type OrderFlowState } from "./state";
-import type { ExpiryLine, SrLine } from "./srLines";
+import type { DeltaBox, ExpiryLine, SrLine } from "./srLines";
 import type { ChartCandle, FpCell, OfConfig } from "./types";
 
 export type Colors = OfConfig["ui"]["colors"] & { text: string; muted: string; line: string; bg: string };
@@ -409,6 +409,9 @@ export function placeLabels(ys: number[], gap: number, lo: number, hi: number): 
 export class SrLinesPrimitive extends Layer {
   lines: SrLine[] = [];
   expiry: ExpiryLine[] = [];                                         // around the last expiry's close: thin, named on the left
+  boxes: DeltaBox[] = [];                                            // custom delta 50 %: one pair per day, over that day only
+  expirySince: number | null = null;                                 // the last expiry lines start at the first candle after it (ms)
+  timeOf: ((ms: number) => Time) | null = null;                      // the chart's time of a moment (ms), set by the chart
   bookOn = true;                                                     // also the ladder's largest levels
   ladderOn = true;
   vpOn = true;
@@ -418,6 +421,7 @@ export class SrLinesPrimitive extends Layer {
     if (!this.expiry.length) return;
     const dark = document.documentElement.classList.contains("dark"), c = dark ? "#f0abfc" : "#a21caf", wide = W >= WIDE;
     const right = W - (this.ladderOn ? ladderWidth(W) + 4 : 0);
+    const x0 = this.expirySince === null ? 0 : Math.max(0, this.xAt(this.expirySince) ?? 0);   // only over the current expiry's days
     ctx.save();
     ctx.font = `600 ${wide ? 12 : 11}px Inter, system-ui, sans-serif`; ctx.textBaseline = "middle"; ctx.textAlign = "left";
     let last = -Infinity;
@@ -425,19 +429,71 @@ export class SrLinesPrimitive extends Layer {
       const y = this.y(l.price);
       if (y === null || y < 0 || y > H) continue;
       ctx.strokeStyle = rgba(c, 0.6); ctx.lineWidth = 1;
-      ctx.beginPath(); ctx.moveTo(0, y); ctx.lineTo(right, y); ctx.stroke();
+      ctx.beginPath(); ctx.moveTo(x0, y); ctx.lineTo(right, y); ctx.stroke();
       if (y - last < 17 || y < 44 || y > H - 12) continue;          // no room for its name (zoom in to see it)
       last = y;
       const w = ctx.measureText(l.label).width + 10;
-      ctx.fillStyle = dark ? "#1b1026" : "#fdf4ff"; ctx.fillRect(4, y - 8, w, 16);
-      ctx.fillStyle = c; ctx.fillText(l.label, 9, y + 0.5);
+      ctx.fillStyle = dark ? "#1b1026" : "#fdf4ff"; ctx.fillRect(x0 + 4, y - 8, w, 16);
+      ctx.fillStyle = c; ctx.fillText(l.label, x0 + 9, y + 0.5);
     }
     ctx.restore();
   }
 
   all(): SrLine[] { return this.bookOn ? [...this.lines, ...this.st.book.lines] : this.lines; }
 
+  /** x of the first candle at or after ms (before `until`, when given); null: none */
+  private xAt(ms: number, until?: number): number | null {
+    const c = this.st.candles;
+    if (!this.timeOf || !this.p || !c.length) return null;
+    let lo = 0, hi = c.length;
+    while (lo < hi) { const m = (lo + hi) >> 1; if (c[m].t < ms) lo = m + 1; else hi = m; }
+    if (lo >= c.length || (until !== undefined && c[lo].t >= until)) return null;
+    return this.p.chart.timeScale().timeToCoordinate(this.timeOf(c[lo].t));
+  }
+
+  /** Where today's lines begin: the first candle of the last candle's session (09:15 India time). */
+  private todayX(): number {
+    const c = this.st.candles;
+    if (!c.length) return 0;
+    const d = new Date(c[c.length - 1].t).toLocaleDateString("en-CA", { timeZone: "Asia/Kolkata" });
+    return Math.max(0, this.xAt(Date.parse(`${d}T09:15:00+05:30`)) ?? 0);
+  }
+
+  private drawBoxes(ctx: CanvasRenderingContext2D, W: number, H: number): void {
+    if (!this.boxes.length) return;
+    const right = W - (this.ladderOn ? ladderWidth(W) + 4 : 0);
+    ctx.save();
+    ctx.font = `600 ${W >= WIDE ? 12 : 11}px Inter, system-ui, sans-serif`; ctx.textBaseline = "top"; ctx.textAlign = "left";
+    const COL = { now: "#2563eb", close: "#ea580c", past: "#64748b" } as const;
+    let labelY = -Infinity;
+    for (const b of this.boxes) {
+      const a = this.y(b.hi), z = this.y(b.lo);
+      if (a === null || z === null) continue;
+      // today's boxes start with the chart's latest session even when it has no candle of today yet (before the open)
+      const x0 = this.xAt(b.from, b.to ?? undefined) ?? (b.to === null ? this.todayX() : null);
+      if (x0 === null) continue;                                     // that day is not on the chart
+      const x1 = Math.min(right, b.to === null ? right : this.xAt(b.to) ?? right);
+      if (x1 <= x0) continue;
+      const top = Math.min(a, z), h = Math.abs(z - a);
+      if (top > H || top + h < 0) continue;
+      const c = COL[b.day], solid = b.day === "now";
+      ctx.setLineDash(solid ? [] : [6, 4]);
+      if (h > 0) { ctx.fillStyle = rgba(c, solid ? 0.12 : 0.06); ctx.fillRect(x0, top, x1 - x0, h); }
+      ctx.strokeStyle = rgba(c, solid ? 0.95 : 0.7); ctx.lineWidth = 2;
+      for (const y of h > 0 ? [top, top + h] : [top]) { ctx.beginPath(); ctx.moveTo(x0, y); ctx.lineTo(x1, y); ctx.stroke(); }   // top (CE) and bottom (PE)
+      ctx.setLineDash([]); ctx.lineWidth = 1;
+      if (x1 - x0 > 110) {
+        const ly = Math.abs(top - labelY) < 15 ? top + 15 : top;   // two boxes at the same place: labels one under the other
+        labelY = ly;
+        const parts = [b.pe !== null && `PE ${b.pe}`, b.ce !== null && `CE ${b.ce}`].filter(Boolean).join(" \u2013 ");
+        ctx.fillStyle = c; ctx.fillText(`${b.label} \u00b7 ${parts}`, x0 + 4, ly + 3);
+      }
+    }
+    ctx.restore();
+  }
+
   protected draw(ctx: CanvasRenderingContext2D, W: number, H: number): void {
+    this.drawBoxes(ctx, W, H);
     this.drawExpiry(ctx, W, H);
     const rows = this.all().map((l) => ({ l, y: this.y(l.price) })).filter((r): r is { l: SrLine; y: number } => r.y !== null).sort((a, b) => a.y - b.y);
     if (!rows.length) return;
@@ -453,12 +509,13 @@ export class SrLinesPrimitive extends Layer {
     const noteW = wide ? Math.max(0, ...rows.map((r) => (r.l.note ? width(nameFont, r.l.note) : 0))) : 0;
     const boxW = pad * 2 + nameW + gap + valueW + (noteW ? gap + noteW : 0), x = right - boxW, stub = wide ? 14 : 8;
     const at = placeLabels(rows.map((r) => r.y), LABEL_H + 3, (wide ? 14 : 48), H - 34);             // clear of the badge and the delta bars
+    const from = Math.min(this.todayX(), x - stub);                                                  // the levels are today's: over today only
     rows.forEach((r, i) => {
       const s = LINE[r.l.tone];
       ctx.strokeStyle = dark ? s.line : s.light; ctx.lineWidth = s.width;
       if (r.y >= 0 && r.y <= H) {
         ctx.setLineDash(s.dash);
-        ctx.beginPath(); ctx.moveTo(0, r.y); ctx.lineTo(x - stub, r.y); ctx.stroke();
+        ctx.beginPath(); ctx.moveTo(from, r.y); ctx.lineTo(x - stub, r.y); ctx.stroke();
         ctx.setLineDash([]); ctx.lineWidth = 1.5;                                                    // from the line to its label
         ctx.beginPath(); ctx.moveTo(x - stub, r.y); ctx.lineTo(x, at[i]); ctx.stroke();
       }

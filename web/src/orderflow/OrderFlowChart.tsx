@@ -12,7 +12,7 @@ import { usePrefs } from "../lib/store";
 import { compactIndian } from "../lib/format";
 import { cumulativeDelta, type VpMode, type VpRow } from "./analytics";
 import { FootprintPrimitive, LadderPrimitive, labelColumn, ladderWidth, ProfilePrimitive, SrLinesPrimitive, type Colors, vpBarMax } from "./primitives";
-import type { ExpiryLine, SrLine } from "./srLines";
+import type { DeltaBox, ExpiryLine, SrLine } from "./srLines";
 import { compact, pendingCandles, type OrderFlowState } from "./state";
 import type { BreakdownRow, OfConfig } from "./types";
 
@@ -32,8 +32,8 @@ const ANIM_FRAME_MS = 50;
 
 declare global { interface Window { __of?: { fps: number; frames: number; draws: number; candles: number; cellsMode: boolean } } }
 
-export function OrderFlowChart({ st, cfg, toggles, symbol, mode, expiries, tf, srLines, expiryLines, clock, full, onFull, onPickCandle, onHoverCandle }:
-  { st: OrderFlowState; cfg: OfConfig; toggles: ChartToggles; symbol: string; mode: "live" | "replay"; expiries: string[] | null; tf: string; srLines: SrLine[]; expiryLines: ExpiryLine[];
+export function OrderFlowChart({ st, cfg, toggles, symbol, mode, expiries, tf, srLines, expiryLines, expirySince = null, deltaBoxes = [], clock, full, onFull, onPickCandle, onHoverCandle }:
+  { st: OrderFlowState; cfg: OfConfig; toggles: ChartToggles; symbol: string; mode: "live" | "replay"; expiries: string[] | null; tf: string; srLines: SrLine[]; expiryLines: ExpiryLine[]; deltaBoxes?: DeltaBox[]; expirySince?: number | null;
     /** for the time left in the candle: "live", the moment of the historical view, or null when the market is closed */
     clock: "live" | number | null;
     full: boolean; onFull: () => void;
@@ -120,6 +120,7 @@ export function OrderFlowChart({ st, cfg, toggles, symbol, mode, expiries, tf, s
     series.attachPrimitive(lad);
     const timer = new CandleTimer(st, colors);
     series.attachPrimitive(timer);
+    sr.timeOf = T;
     prims.current = { fp, lad, prof, sr, timer, time: T, chart, setDelta };
     (window as unknown as { __ofState?: OrderFlowState }).__ofState = st;    // debugging / browser tests
 
@@ -315,11 +316,13 @@ export function OrderFlowChart({ st, cfg, toggles, symbol, mode, expiries, tf, s
     if (!p) return;
     p.sr.lines = srLines;
     p.sr.expiry = expiryLines;
+    p.sr.boxes = deltaBoxes;
+    p.sr.expirySince = expirySince;
     p.sr.bookOn = toggles.book;
     p.sr.vpOn = toggles.vp;
     p.sr.ladderOn = toggles.ladder;
     p.sr.requestUpdate();
-  }, [srLines, expiryLines, toggles.ladder, toggles.book, toggles.vp, st, tz, theme]);
+  }, [srLines, expiryLines, expirySince, deltaBoxes, toggles.ladder, toggles.book, toggles.vp, st, tz, theme]);
 
   useEffect(() => {
     const p = prims.current;

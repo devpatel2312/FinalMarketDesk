@@ -2,7 +2,7 @@
  *  AlgoPlanForm: times, target and stop of one instrument. MoreRules: the seldom used ones. EventBoard: drag the events between bullish, not used and bearish. */
 import { ArrowDown, ArrowUp, GripVertical, Minus, RotateCcw } from "lucide-react";
 import { useState } from "react";
-import { ALGO_EVENTS, type AlgoEvent, type AlgoPlan, type AlgoRules, DEFAULT_EVENTS, LINE_KINDS, MIN_TARGETS, moveEvent, planOf, rulesFor, startRules, STOPS, unusedCount, type Use, useOf } from "../lib/algo";
+import { ALGO_EVENTS, type AlgoEvent, type AlgoPlan, type AlgoRules, CHECKS, DEFAULT_EVENTS, LINE_KINDS, MIN_TARGETS, moveEvent, planOf, rulesFor, startRules, STOPS, unusedCount, type Use, useOf } from "../lib/algo";
 import { describe } from "../lib/srEvents";
 import { usePrefs } from "../lib/store";
 import { EventChip } from "./sr/LevelCard";
@@ -14,7 +14,9 @@ export function useAlgoSettings(symbol: string, mcx: boolean) {
   const rules = rulesFor(p.algoRulesOf, p.algoRules, symbol), plan = planOf(p.algoPoints[symbol], mcx);
   return { symbol, rules, plan, start: startRules(symbol), settings: { ...rules, ...plan, rise: p.srRise, weakness: p.weaknessBase },
     setRules: (x: Partial<AlgoRules>) => p.set({ algoRulesOf: { ...p.algoRulesOf, [symbol]: { ...rules, ...x } } }),
-    setPlan: (x: Partial<AlgoPlan>) => p.set({ algoPoints: { ...p.algoPoints, [symbol]: { ...plan, ...x } } }) };
+    setPlan: (x: Partial<AlgoPlan>) => p.set({ algoPoints: { ...p.algoPoints, [symbol]: { ...plan, ...x } } }),
+    /** both at once (a setup, or a logic that has settings in both) */
+    setBoth: (r: Partial<AlgoRules>, x: Partial<AlgoPlan>) => p.set({ algoRulesOf: { ...p.algoRulesOf, [symbol]: { ...rules, ...r } }, algoPoints: { ...p.algoPoints, [symbol]: { ...plan, ...x } } }) };
 }
 export type AlgoApi = ReturnType<typeof useAlgoSettings>;
 
@@ -122,11 +124,12 @@ export function EventBoard({ api }: { api: AlgoApi }) {
     <section aria-label="Events to trade" className="panel space-y-3 p-4" data-testid="event-board">
       <div className="flex flex-wrap items-center gap-x-4 gap-y-2">
         <h2 className="text-[15px] font-semibold">Events to trade for {api.symbol}</h2>
-        <Segmented label="Events to check" value={rules.check} onChange={(check) => setRules({ check })} options={[{ value: "both", label: "Both sides" }, { value: "side", label: "Own side only" }, { value: "guard", label: "Own side, not against a run" }]} />
+        <div className="min-w-[280px] max-w-[420px] flex-1"><MultiSelect key={api.symbol} label="Checks before a trade" empty="Choose at least one" options={CHECKS} value={rules.checks} onChange={(checks) => setRules({ checks })} /></div>
         {changed && <button type="button" className="ml-auto inline-flex items-center gap-1 text-[13px] text-accent hover:underline" onClick={() => setRules(DEFAULT_EVENTS)}><RotateCcw className="h-3.5 w-3.5" aria-hidden /> Reset events</button>}
       </div>
-      <p className="max-w-[90ch] text-[13px] text-muted">{rules.check === "both" ? "Buy when the support and the resistance event are both in the bullish list. Sell when both are in the bearish list. When support is bullish and resistance is bearish, the table below decides. When support is bearish and resistance is bullish, there is no trade."
-        : `Buy when the support event is in the bullish list. Sell when the resistance event is in the bearish list. ${rules.check === "side" ? "The other side is not checked." : "But never buy while either side is 2× Bearish, Blood Bath or 2× Blood Bath (shifted from the top), and never sell while either side is 2× Bullish, Bull Run or 2× Bull Run (shifted from the bottom)."}`} Drag an event to another list, or use its small buttons.</p>
+      <p className="max-w-[90ch] text-[13px] text-muted">{rules.checks.includes("delta") && <>Delta box: the last close&rsquo;s custom-delta box (from the PE to the CE 50% strike) below the price allows only sells, above it only buys, the price inside it nothing; it works on the TrueData Algo page. Every ticked check must allow the trade. </>}
+        {!rules.checks.some((c) => c !== "delta") ? "No event check is ticked: the event lists below do not matter." : rules.checks.includes("both") ? "Buy when the support and the resistance event are both in the bullish list. Sell when both are in the bearish list. When support is bullish and resistance is bearish, the table below decides. When support is bearish and resistance is bullish, there is no trade."
+        : `Buy when the support event is in the bullish list. Sell when the resistance event is in the bearish list. ${!rules.checks.includes("guard") ? "The other side is not checked." : "But never buy while either side is 2× Bearish, Blood Bath or 2× Blood Bath (shifted from the top), and never sell while either side is 2× Bullish, Bull Run or 2× Bull Run (shifted from the bottom)."}`} Drag an event to another list, or use its small buttons.</p>
       <div className="grid gap-3 lg:grid-cols-3">
         {COLUMNS.map((c) => {
           const here = ALGO_EVENTS.filter((e) => useOf(rules, e.id) === c.use);
@@ -154,13 +157,37 @@ export function EventBoard({ api }: { api: AlgoApi }) {
 /** Rules that are seldom changed. */
 export function MoreRules({ api }: { api: AlgoApi }) {
   const { rules, setRules } = api;
-  const on = [rules.use_new && "new events", rules.use_old && "older events", rules.use_trend && "no trade while WTT / WTB moves the other way", rules.use_game && "game of percentage", rules.exit_on_event && "close when the event turns", rules.oi_shift !== "off" && "OI shift", rules.use_chain && "option chain strikes", rules.across > 1 && `${rules.across} strikes past the price`].filter(Boolean);
+  const on = [rules.use_new && "new events", rules.use_old && "older events", rules.use_trend && "no trade while WTT / WTB moves the other way", rules.use_game && "game of percentage", (rules.own_there || rules.own_arrived || rules.shift_wait || rules.flip_minutes || rules.stable_minutes_lv || rules.confirm) && "waiting rules", rules.shrink !== "off" && "smaller move", rules.box_target && "delta box target", rules.exit_on_event && "close when the event turns", rules.oi_shift !== "off" && "OI shift", rules.use_chain && "option chain strikes", rules.across > 1 && `${rules.across} strikes past the price`].filter(Boolean);
   return (
     <details className="panel px-4 py-3" data-testid="more-rules">
       <summary className="cursor-pointer text-[15px] font-semibold">More rules for {api.symbol} <span className="text-[13px] font-normal text-muted">{on.length ? `On: ${on.join(", ")}` : "All off"}</span></summary>
       <div className="mt-4 space-y-4">
       <label className="flex items-start gap-2 text-[13.5px]"><input type="checkbox" className="mt-1" checked={rules.use_trend} onChange={(e) => setRules({ use_trend: e.target.checked })} />
         <span>No trade while support or resistance is moving the other way<span className="block text-[12px] text-muted">No buy while either one&rsquo;s WTB % is increasing. No sell while either one&rsquo;s WTT % is increasing. Compared with {rules.trend_minutes} minutes ago.</span></span></label>
+      <fieldset><legend className="mb-1 text-[13.5px] font-semibold">Waiting and confirmation <span className="font-normal text-muted">(minutes, 0 = off; sells are the mirror image of buys)</span></legend>
+        <div className="flex flex-wrap gap-x-6 gap-y-3">
+          <Points label="Own side's line must be there for" unit="min" max={1000} value={rules.own_there} hint="Last expiry lines only. 375 = all day" onChange={(n) => setRules({ own_there: n })} />
+          <Points label="Not when it arrived in the last" unit="min" max={600} value={rules.own_arrived} hint="Last expiry lines only" onChange={(n) => setRules({ own_arrived: n })} />
+          <Points label="Wait after own level moved against" unit="min" max={600} value={rules.shift_wait} hint="Buy: support moved down" onChange={(n) => setRules({ shift_wait: n })} />
+          <Points label="Allow the opposite trade for" unit="min" max={600} value={rules.flip_minutes} hint="Sell after support moved down" onChange={(n) => setRules({ flip_minutes: n })} />
+          <Points label="Levels unchanged for" unit="min" max={600} value={rules.stable_minutes_lv} hint="Support and resistance strike" onChange={(n) => setRules({ stable_minutes_lv: n })} />
+          <Points label="Confirm the touch after" unit="min" max={60} value={rules.confirm} hint="Enter only if still near the line" onChange={(n) => setRules({ confirm: n })} />
+        </div>
+        <div className="mt-3 text-[13px] text-muted">When a WTB / WTT move gets smaller
+          <div className="mt-1.5"><Segmented label="When a WTB / WTT move gets smaller" value={rules.shrink} onChange={(shrink) => setRules({ shrink })}
+            options={[{ value: "off", label: "Off" }, { value: "wait", label: "Don't trade" }, { value: "exit", label: "Don't trade + exit" }]} /></div>
+          <p className="mt-1 text-[12px]">E.g. support WTB toward 24,500, later WTB toward 24,800: still bearish, but a smaller move. No sell until the % of the new WTB strike rises{rules.shrink === "exit" ? "; an open sell is closed when it happens" : ""}. Buys: the same with WTT.</p></div>
+        <ul className="ml-4 mt-2 list-disc space-y-0.5 text-[12px] text-muted">
+          <li><b>Must be there:</b> a buy at a last expiry line only when a support line (strike, WTT / WTB, expected bottom or average) stayed within about 0.15% of it the whole time.</li>
+          <li><b>Arrived:</b> no buy when a support line has only just come down to it (support is moving through).</li>
+          <li><b>Wait after moved:</b> no buy for these minutes after support shifted to a lower strike.</li>
+          <li><b>Opposite trade:</b> for these minutes after support shifted down, a sell is allowed even if the events say buy.</li>
+          <li><b>Unchanged:</b> trade only while support and resistance kept their strikes.</li>
+          <li><b>Confirm:</b> after the touch, wait; enter only if the price is still near the line and every rule still allows it.</li>
+        </ul>
+      </fieldset>
+      <label className="flex items-start gap-2 text-[13.5px]"><input type="checkbox" className="mt-1" checked={rules.box_target} onChange={(e) => setRules({ box_target: e.target.checked })} />
+        <span>Target: the custom delta box line<span className="block text-[12px] text-muted">The nearest line of the custom-delta 50% boxes (CE / PE 50% strike and the other-side strike) in the trade&rsquo;s direction is the target, instead of the next line. No such line: no trade. Only on the TrueData Algo page (it needs the previous session&rsquo;s option prices, which TrueData has); on the Nubra page the next line stays the target. Tested best together with the trailing stop.</span></span></label>
       <label className="flex items-start gap-2 text-[13.5px]"><input type="checkbox" className="mt-1" checked={rules.use_game} onChange={(e) => setRules({ use_game: e.target.checked })} />
         <span>Also use the game of percentage<span className="block text-[12px] text-muted">No buy while the strongest strike below support or resistance is gaining %, no sell while one above is gaining (compared with {rules.trend_minutes} minutes ago). After support shifts down: no buy while the old support&rsquo;s % keeps falling. Support shifted down and later WTB below the new support: buys stop (see below). Sells are the mirror image.</span></span></label>
       {rules.use_game && <div className="pl-6 text-[13px] text-muted">Stopped buys (or sells) start again

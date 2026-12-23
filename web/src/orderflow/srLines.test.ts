@@ -1,7 +1,7 @@
 import { describe, expect, it } from "vitest";
 import type { SRCurrent, SRSide } from "../lib/sr";
 import { placeLabels } from "./primitives";
-import { DEFAULT_LINES, expectedPrice, expiryLines, shownOnly, srLines } from "./srLines";
+import { DEFAULT_LINES, deltaBoxes, expectedPrice, expiryLines, shownOnly, srLines } from "./srLines";
 
 const side = (x: Partial<SRSide>) => ({ strike: 25800, label: "VOL", lean: "STRONG", up_strike: 26000, up_pct: 74.46,
   down_strike: 25700, down_pct: 64.5, ...x }) as SRSide;
@@ -65,4 +65,17 @@ describe("lines on and off", () => {
     expect(expiryLines(null)).toEqual([]);
     expect(expiryLines(300).every((x) => x.price > 0)).toBe(true);
   });
+});
+
+it("makes the custom delta boxes: now, the last close, and each past day over that day", () => {
+  const b = { lo: 24950, hi: 25050, ce: 25050, pe: 24950 };
+  const got = deltaBoxes({ state: "done", today: b, yesterday: { date: "2026-12-22", ...b, lo: 24900, pe: 24900 } },
+    { days: [{ date: "2026-12-21", ...b, hi: 25000, ce: 25000 }, { date: "2026-12-22", ...b, lo: 24900, pe: 24900 }, { date: "2026-12-23", ...b }] }, "2026-12-23");
+  expect(got.map((x) => [x.day, x.lo, x.hi, x.label, new Date(x.from).toISOString(), x.to && new Date(x.to).toISOString()])).toEqual([
+    ["past", 24950, 25000, "\u0394 box 21 Dec close", "2026-12-21T03:45:00.000Z", "2026-12-21T10:00:00.000Z"],
+    ["past", 24900, 25050, "\u0394 box 22 Dec close", "2026-12-22T03:45:00.000Z", "2026-12-22T10:00:00.000Z"],
+    ["close", 24900, 25050, "\u0394 box last close (22 Dec)", "2026-12-23T03:45:00.000Z", null],
+    ["now", 24950, 25050, "\u0394 box now", "2026-12-23T03:45:00.000Z", null]]);
+  expect(deltaBoxes({ state: "running" }, { days: [{ date: "2026-12-22", ...b }] }, "2026-12-23").map((x) => x.day)).toEqual(["past", "close"]);   // last close from the days
+  expect(DEFAULT_LINES.delta).toBe(false);
 });

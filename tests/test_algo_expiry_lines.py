@@ -427,8 +427,12 @@ def test_when_an_event_was_created():
 
 
 def test_settings_are_checked():
-    assert algo.clean({"junk": 1, "check": "side", "stop_points": 2.5}) == algo.DEFAULTS | {"check": "side", "stop_points": 2.5}
-    for bad in ({"check": "none"}, {"stop_points": -1}, {"target_points": "x"}, {"bullish": ["X"]}, {"bullish": "S_WTT"}, {"bullish": [["S_WTT"]]},
+    assert algo.clean({"junk": 1, "check": "side", "stop_points": 2.5}) == algo.DEFAULTS | {"checks": ["side"], "stop_points": 2.5}   # one, as saved before
+    assert algo.clean({"checks": ["delta", "both"]})["checks"] == ["both", "delta"]
+    for bad in ({"checks": []}, {"checks": ["x"]}, {"checks": "both"}):
+        with pytest.raises(ValueError):
+            algo.clean(bad)
+    for bad in ({"check": "none"}, {"checks": []}, {"stop_points": -1}, {"target_points": "x"}, {"bullish": ["X"]}, {"bullish": "S_WTT"}, {"bullish": [["S_WTT"]]},
                 {"bullish": ["S_WTT"], "bearish": ["S_WTT"]}, {"from_time": "9:20"}, {"from_time": "15:30", "to_time": "09:20"}, {"rise": 0}, {"new_minutes": 0}, {"old_minutes": 0}, {"turn_wait": -1}):
         with pytest.raises(ValueError):
             algo.clean(bad)
@@ -495,3 +499,100 @@ def test_a_touch_without_a_trade_says_what_would_have_happened():
     assert (n["would"], n["would_points"], n["worst"]) == ("TARGET", 63, -9)
     r = go(day([25000, 24989, 24970], levels(BEAR, BEAR)))
     assert (r["notes"][0]["would"], r["notes"][0]["would_points"], r["notes"][0]["best"]) == ("DAY END", -19, 0)
+
+
+def test_a_sell_line_needs_the_resistance_there():
+    """Sell line 25,050. Resistance 25,100 is 50 away (too far); 25,060 is near."""
+    up = [25000, 25051, 24988]
+    far, near = levels(BEAR, {**BEAR, "strike": 25100.0}), levels(BEAR, {**BEAR, "strike": 25060.0})
+    assert why(go(day(up, far), own_there=1))[0][2] == "NO RESISTANCE THERE"
+    assert brief(go(day(up, near), own_there=1))[0][0] == "SELL"
+    assert brief(go(day(up, far)))[0][0] == "SELL"                                       # off
+    assert why(go(day([25000, 24989, 25052], levels({**BULL, "strike": 24900.0}, BULL)), own_there=1))[0][2] == "NO SUPPORT THERE"
+
+
+def test_no_sell_where_the_resistance_has_just_arrived():
+    far, near = levels(BEAR, {**BEAR, "strike": 25100.0}), levels(BEAR, {**BEAR, "strike": 25060.0})
+    assert why(go(day([25000, 25051, 24988], far, near), own_arrived=1))[0][2] == "RESISTANCE JUST ARRIVED"
+    assert brief(go(day([25000, 25051, 24988], near, near), own_arrived=1))[0][0] == "SELL"
+
+
+def test_no_buy_just_after_the_support_moved_down_but_a_sell_may_be_allowed():
+    first, down = levels(), levels({**BULL, "strike": 24850.0})
+    assert why(go(day([25000, 25000, 24989], first, down), shift_wait=2))[0][2] == "SUPPORT JUST SHIFTED DOWN"
+    assert brief(go(day([25000, 25000, 24989], first, down), shift_wait=1))[0][0] == "BUY"   # 1 minute later: over
+    # bullish events refuse the sell, but just after support moved down it is allowed
+    assert why(go(day([25000, 25000, 25051], first, down)))[0][2] == "EVENTS"
+    assert brief(go(day([25000, 25000, 25051], first, down), flip_minutes=5))[0][0] == "SELL"
+
+
+def test_only_while_the_levels_are_stable():
+    first, moved = levels(), levels(BULL, {**BULL, "strike": 25150.0})
+    assert why(go(day([25000, 25000, 24989], first, moved), stable_minutes_lv=2))[0][2] == "LEVELS NOT STABLE"
+    assert brief(go(day([25000, 25000, 25000, 24989], first, moved), stable_minutes_lv=1))[0][0] == "BUY"
+
+
+def test_a_touch_can_wait_for_confirmation():
+    r = go(day([25000, 24989, 24992, 25052]), confirm=1)
+    assert [(t["entry"], (t["entry_time"] - T0) // 1000) for t in r["trades"]] == [(24992, 120)]
+    r = go(day([25000, 24989, 25030, 25031]), confirm=1)
+    assert r["trades"] == [] and ("BUY", 24990, "NOT CONFIRMED") in why(r)
+    assert all(algo.DEFAULTS[k] == 0 for k in ("own_there", "own_arrived", "shift_wait", "flip_minutes", "stable_minutes_lv", "confirm"))
+
+
+def test_a_smaller_wtb_move_stops_sells():
+    """Support 24,900 WTB toward 24,700, then toward 24,850 (nearer: a smaller move). The sell line 25,050 is touched after it."""
+    wtb = lambda ch, trend=None: levels({"state": "WTB", "origin": None, "challenger": ch, "strike": 24900.0, "trend": trend}, BEAR)
+    path = [25000, 25000, 25051, 24988]
+    assert brief(go(day(path, wtb(24700.0), wtb(24850.0))))[0][0] == "SELL"                               # off
+    assert why(go(day(path, wtb(24700.0), wtb(24850.0)), shrink="wait"))[0][2] == "WTB MOVE SMALLER"
+    assert brief(go(day(path, wtb(24700.0), wtb(24850.0, "rising")), shrink="wait"))[0][0] == "SELL"     # its % rises again
+    assert brief(go(day(path, wtb(24850.0), wtb(24700.0)), shrink="wait"))[0][0] == "SELL"               # farther: a bigger move
+    # exit: an open sell is closed when its WTB move gets smaller
+    r = go(day([25000, 25051, 25040, 25030, 24988], wtb(24700.0), wtb(24700.0), wtb(24850.0)), shrink="exit")
+    assert [(t["result"], (t["exit_time"] - T0) // 60000) for t in r["trades"]][0] == ("SMALLER MOVE", 2)
+    with pytest.raises(ValueError):
+        algo.clean({"shrink": "x"})
+
+
+def test_the_target_can_be_a_delta_box_line():
+    """A buy at 24,990: next expiry line 25,050; with box_target the nearest box line above (25,030) instead."""
+    class Boxes:
+        def __init__(self, lines): self.l = lines
+        def lines(self, s): return self.l
+
+    def run(lines, **cfg):
+        d = day([25000, 24989, 25040, 25060])
+        r = algo.Run(d.start, algo.clean({"from_time": "09:15", "never_today": [], "use_chain": False, "exit_on_event": False, "exit_on": "index", **cfg}), CLOSE, 10)
+        r.boxes = Boxes(lines) if lines is not None else None
+        r.feed(d.price, d.levels); r.finish()
+        return r.view()
+    assert brief(run([24900, 25030, 25100], box_target=True))[0][3:6] == (25030, 25040, "TARGET")
+    assert brief(run([24900, 25030, 25100]))[0][3] == 25050                                # off: the next line
+    assert brief(run([24995, 25030], box_target=True))[0][3] == 25030                      # 24,995 is too near (GOAL_GAP)
+    assert why(run([24900], box_target=True))[0][2] == "NO TARGET"                        # nothing above: no trade
+    assert brief(run(None, box_target=True))[0][3] == 25050                                # no boxes (Nubra): as before
+
+
+def test_the_delta_box_check():
+    """Last close box 24,900-24,950 (below the price): only sells. Above the price: only buys. Inside: nothing."""
+    def run(path, box, checks):
+        d = day(path, levels(BEAR, BEAR) if path[1] > path[0] else levels())
+        r = algo.Run(d.start, algo.clean({"from_time": "09:15", "never_today": [], "use_chain": False, "exit_on_event": False, "exit_on": "index", "checks": checks}), CLOSE, 10)
+        r.close_box = box
+        r.feed(d.price, d.levels); r.finish()
+        return r.view()
+    below, above = {"lo": 24900, "hi": 24950, "ce": 24950, "pe": 24900}, {"lo": 25100, "hi": 25150, "ce": 25150, "pe": 25100}
+    up, down = [25000, 25051, 24988], [25000, 24989, 25052]
+    assert brief(run(up, below, ["delta"]))[0][0] == "SELL" and why(run(down, below, ["delta"]))[0][2] == "DELTA BOX BELOW"
+    assert brief(run(down, above, ["delta"]))[0][0] == "BUY" and why(run(up, above, ["delta"]))[0][2] == "DELTA BOX ABOVE"
+    inside = {"lo": 24950, "hi": 25060, "ce": 25060, "pe": 24950}
+    assert why(run(down, inside, ["delta"]))[0][2] == "INSIDE DELTA BOX" and why(run(down, None, ["delta"]))[0][2] == "NO DELTA BOX"
+    # with the events too: both must allow it (bullish events refuse the sell the box would allow)
+    r = run([25000, 25051, 24988], below, ["both", "delta"])
+    assert "SELL" in [x[0] for x in brief(r)]                                                       # bearish events + box below
+    d = day([25000, 25051, 24988], levels())
+    q = algo.Run(d.start, algo.clean({"from_time": "09:15", "never_today": [], "use_chain": False, "exit_on_event": False, "exit_on": "index", "checks": ["both", "delta"]}), CLOSE, 10)
+    q.close_box = below
+    q.feed(d.price, d.levels); q.finish()
+    assert ("SELL", 25050, "EVENTS") in why(q.view())                                              # bullish events: no sell

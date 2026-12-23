@@ -664,6 +664,36 @@ def make_router(svc: ReplayService, prefix: str = "/api/replay") -> APIRouter:
         ds, t = at(key, t)
         return {**svc.clock(ds, t), "prev": svc.need_before(key, ds) if prev else None, "chain": svc.chain(ds, t), "sr": svc.levels(ds, t)}
 
+    from .delta_boxes import Store
+    boxes = Store(svc.dir.parent / f"delta_boxes{prefix.replace('/api/replay', '').replace('/api/', '_')}.json")
+
+    @r.get("/delta-boxes")
+    async def delta_boxes(t: int, symbol: str = S, day: str | None = D, expiry: str = E, strikes: str = N):
+        """Custom-delta boxes at t (app/delta_boxes.py); they need the options' previous close, loaded once like the column's."""
+        key = svc.key(symbol, day, expiry, strikes)
+        ds, t = at(key, t)
+        prev = svc.need_before(key, ds)
+        if prev["state"] != "done":
+            return {"state": prev["state"], "error": prev["error"]}
+        return {"state": "done", **boxes.answer(ds.symbol, ds.day, svc.chain(ds, t), t)}
+
+    @r.get("/delta-boxes/days")
+    async def delta_box_days(symbol: str = S, day: str | None = D, n: int = Query(5, ge=1, le=130)):
+        """The closing boxes of the n sessions before `day`, one entry per day (TrueData builds missing ones from its days)."""
+        u, d = svc.key(symbol, day, "current", "10")[:2]
+        want = boxes.days(u, date.fromisoformat(d), n)
+        gate = asyncio.Semaphore(4)                                  # a few days at once: TrueData's limits are kept by its client
+
+        async def one(x: date) -> dict | None:
+            got = boxes.data.get(u, {}).get(x.isoformat())
+            if got is None and hasattr(svc, "closing_boxes"):
+                async with gate:
+                    got = await svc.closing_boxes(u, x)
+                if got:
+                    boxes.put(u, x, got)
+            return {"date": x.isoformat(), **got} if got else None
+        return {"symbol": u, "days": [x for x in await asyncio.gather(*(one(x) for x in want)) if x]}
+
     @r.get("/events")
     async def events(t: int, symbol: str = S, day: str | None = D, expiry: str = E, strikes: str = N):
         key = svc.key(symbol, day, expiry, strikes)

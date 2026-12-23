@@ -334,6 +334,31 @@ class TDDays:
         day, levels = self.memory[kept]
         yield day, day.price, levels, False
 
+    async def prev_closes(self, key: tuple) -> tuple[dict, float] | None:
+        """The option and index closes of the session before key's day, when it has the same expiry (for delta boxes)."""
+        from .delta_boxes import closes_of
+        today = date.fromisoformat(key[1])
+        prev = tradingcal.prev_trading_day(today)
+        try:
+            a, b = await asyncio.gather(self.day((key[0], today.isoformat(), *key[2:]), lambda *x: None),
+                                        self.day((key[0], prev.isoformat(), *key[2:]), lambda *x: None))
+        except Exception as e:
+            log.info("no previous session for the delta boxes of %s: %s", key, e)
+            return None
+        return closes_of(b) if a.expiry == b.expiry else None
+
+    async def closing_box(self, key: tuple) -> dict | None:
+        """The closing custom-delta box of the session before key's day (it needs the session before that, same expiry)."""
+        from .delta_boxes import MinuteBoxes, closes_of
+        prev = tradingcal.prev_trading_day(date.fromisoformat(key[1]))
+        try:
+            a, b = await asyncio.gather(self.day((key[0], prev.isoformat(), *key[2:]), lambda *x: None),
+                                        self.day((key[0], tradingcal.prev_trading_day(prev).isoformat(), *key[2:]), lambda *x: None))
+        except Exception as e:
+            log.info("no closing box before %s: %s", key, e)
+            return None
+        return MinuteBoxes(a, closes_of(b)).closing() if a.expiry == b.expiry and closes_of(b) else None
+
     async def day(self, key: tuple, progress) -> Day:
         """Built once; the same day asked twice at the same time is loaded once."""
         path = self.dir / f"{key[0]}_{key[1]}.pkl.gz"

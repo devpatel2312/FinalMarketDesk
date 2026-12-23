@@ -27,8 +27,8 @@ export function AgainstRules({ api }: { api: AlgoApi }) {
       <div className="-mx-3 overflow-x-auto px-3"><table className="mt-2 w-full text-[13px]">
         <thead className="text-left align-bottom text-[12px] text-muted"><tr><th className="pb-1.5 pr-2 font-semibold">{t.side === "S" ? "Support" : "Resistance"} event</th>
           <th className="w-[92px] px-1 pb-1.5 text-center font-semibold">No {t.way} for the day once it appears</th>
-          {rules.check === "both" && <th className="w-[84px] px-1 pb-1.5 text-center font-semibold">Friendly to {t.way} against</th>}
-          {rules.check === "both" && <th className="w-[88px] px-1 pb-1.5 text-center font-semibold">Only if % is decreasing</th>}</tr></thead>
+          {rules.checks.includes("both") && <th className="w-[84px] px-1 pb-1.5 text-center font-semibold">Friendly to {t.way} against</th>}
+          {rules.checks.includes("both") && <th className="w-[88px] px-1 pb-1.5 text-center font-semibold">Only if % is decreasing</th>}</tr></thead>
         <tbody>{againstEvents(rules, t.side).map((e) => row(t, e))}</tbody>
       </table></div>
     </div>
@@ -37,13 +37,13 @@ export function AgainstRules({ api }: { api: AlgoApi }) {
     const never = rules.never_today.includes(e.id), ok = canBeFriendly(e), on = ok && rules.friendly.includes(e.id), name = describe(e).name, falling = ok && rules.decreasing.includes(e.id);
     const box = (label: string, checked: boolean, disabled: boolean, list: "friendly" | "decreasing") => (
       <td className="text-center">{ok ? <input type="checkbox" className="h-4 w-4" checked={checked} disabled={disabled} aria-label={`${name}: ${label}`} onChange={() => setRules({ [list]: toggled(rules[list], e.id) })} /> : <span className="text-muted">—</span>}</td>);
-    const hint = never || rules.check !== "both" ? null : falling ? `Only if ${pull(e)} is decreasing${rules.or_stable ? ` or stable for ${rules.stable_minutes} min` : ""}` : on ? `Losing control: ${losingControl(e)}` : `Never ${t.way} against it`;
+    const hint = never || !rules.checks.includes("both") ? null : falling ? `Only if ${pull(e)} is decreasing${rules.or_stable ? ` or stable for ${rules.stable_minutes} min` : ""}` : on ? `Losing control: ${losingControl(e)}` : `Never ${t.way} against it`;
     return (
       <tr key={e.id} className="border-t border-line">
         <td className="py-1.5 pr-2"><EventChip e={e} />{hint && <span className="mt-0.5 block text-[11.5px] leading-snug text-muted">{hint}</span>}</td>
         <td className="text-center"><input type="checkbox" className="h-4 w-4" checked={never} aria-label={`${name}: no ${t.way} for the day once it appears`} onChange={() => setRules({ never_today: toggled(rules.never_today, e.id) })} /></td>
-        {rules.check === "both" && box(`friendly to ${t.way} against`, on && !never && !falling, never || falling, "friendly")}
-        {rules.check === "both" && box("only if % is decreasing", falling && !never, never, "decreasing")}
+        {rules.checks.includes("both") && box(`friendly to ${t.way} against`, on && !never && !falling, never || falling, "friendly")}
+        {rules.checks.includes("both") && box("only if % is decreasing", falling && !never, never, "decreasing")}
       </tr>
     );
   };
@@ -59,7 +59,7 @@ export function AgainstRules({ api }: { api: AlgoApi }) {
           <div className="mt-1.5"><Segmented label="Stop for the day after" value={day} onChange={pickDay} options={[{ value: "off", label: "Off" }, { value: "30", label: "30 min" }, { value: "60", label: "60 min" }, { value: "own", label: "Other" }]} /></div>
           {day === "own" && <div className="mt-2"><Points label="Opposite signal for" unit="minutes" min={1} max={600} value={rules.day_minutes} hint="" onChange={(n) => setRules({ day_minutes: n })} /></div>}
           <p className="mt-1.5 text-[12px] text-muted">{rules.use_day ? `No more sells today once support was bullish for ${rules.day_minutes} minutes. No more buys once resistance was bearish for ${rules.day_minutes} minutes. All times of the day are added together.` : "Off: a long opposite signal does not end a direction."}</p></div>
-        {rules.check === "both" ? <div className="text-[13.5px]"><div className="font-semibold">Trade against a friendly event when</div>
+        {rules.checks.includes("both") ? <div className="text-[13.5px]"><div className="font-semibold">Trade against a friendly event when</div>
           <label className="mt-1.5 flex items-center gap-2"><input type="checkbox" checked disabled /> it is losing control</label>
           <label className="mt-1 flex items-center gap-2"><input type="checkbox" checked={rules.use_stable} onChange={(e) => setRules({ use_stable: e.target.checked })} /> or it is stable for {rules.trend_minutes} minutes</label>
           <div className="mt-3 font-semibold">&ldquo;Only if % is decreasing&rdquo;</div>

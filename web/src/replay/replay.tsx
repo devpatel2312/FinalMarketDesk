@@ -1,10 +1,11 @@
 // Historical view: one past session replayed on the normal Option Chain / Order Flow pages. The pages ask useReplay();
 // when it is set they read /api/replay at the chosen second instead of the live feeds.
 import { useQuery } from "@tanstack/react-query";
-import { ChevronLeft, ChevronRight, Pause, Play, Radio, RotateCw } from "lucide-react";
+import { CalendarDays, ChevronLeft, ChevronRight, Pause, Play, Radio, RotateCw } from "lucide-react";
 import { createContext, type ReactNode, useCallback, useContext, useEffect, useMemo, useRef, useState } from "react";
 import { Link, useSearchParams } from "react-router-dom";
 import { api, qs } from "../lib/api";
+import { HistoryPicker } from "./HistoryPicker";
 
 export interface ReplayInfo {
   symbol: string; date: string; start: number; end: number; complete: boolean; expiry: string; choice: string; strikes: string;
@@ -73,7 +74,14 @@ export function ReplayProvider({ kind, children, source = "nubra" }: { kind: "ch
   // the time of day is kept when the date, symbol or expiry changes
   const [sod, setSod] = useState<number | null>(null);            // ms since the session start
   const wanted = useRef(Number(params.get("t")) || 0);
-  const first = info && wanted.current >= info.start && wanted.current <= info.end ? wanted.current - info.start : 60_000;
+  const tParam = params.get("t");
+  useEffect(() => {                                             // a time chosen in the picker while the page is open
+    const x = Number(tParam);
+    if (x) { wanted.current = x; setSod(null); setFollow(false); }
+  }, [tParam]);
+  // the TrueData pages without a chosen day open at the newest moment (live, or the last tick of the last session)
+  const latest = source === "truedata" && !d && !params.get("t");
+  const first = info && wanted.current >= info.start && wanted.current <= info.end ? wanted.current - info.start : latest && info ? info.end - info.start : 60_000;
   const t = info ? (live && follow ? info.end : Math.min(info.end, info.start + (sod ?? first))) : 0;
   const setT = useCallback((x: number) => { if (info) { setFollow(false); setSod(Math.min(info.end, Math.max(info.start, x)) - info.start); } }, [info]);
   useEffect(() => {                                                // a reload or a copied address opens the same moment
@@ -119,6 +127,7 @@ export function ReplayProvider({ kind, children, source = "nubra" }: { kind: "ch
 
   const today = new Date().toLocaleDateString("en-CA", { timeZone: "Asia/Kolkata" });
   const open = marketOpen();
+  const [picking, setPicking] = useState(false);
   const err = load.error?.message ?? (load.data?.state === "error" ? load.data.error : null);
   const by = step ? `${step} min` : "one tick";
   const bar = (
@@ -156,6 +165,9 @@ export function ReplayProvider({ kind, children, source = "nubra" }: { kind: "ch
         ? (info?.date ?? d) !== today && <button type="button" className={`${btn} !flex items-center gap-1.5 text-[12.5px] font-bold !text-up`} onClick={() => { setFollow(true); set({ d: today }); }}>
             <Radio className="h-3.5 w-3.5" aria-hidden /> Go to today (live)</button>
         : <span className="text-[12.5px] text-muted" title="TrueData live feed">Live from 09:15 to 15:30 on trading days: open today&rsquo;s date then.</span>)}
+      {source === "truedata" && <button type="button" className={`${btn} !flex items-center gap-1.5 text-[12.5px] font-semibold`} onClick={() => setPicking(true)}>
+        <CalendarDays className="h-3.5 w-3.5" aria-hidden /> Historic</button>}
+      {picking && <HistoryPicker source="truedata" page={kind} start={s} onClose={() => setPicking(false)} />}
       {source === "truedata" && <Link to={`${page}/${kind === "chain" ? "orderflow" : "chain"}?${qs({ s, d: info?.date ?? d, n, t })}`} className={`${btn} ml-auto !flex items-center gap-1.5 text-[12.5px] font-semibold`}>
         {kind === "chain" ? "Order flow" : "Option chain"} at this time</Link>}
     </section>

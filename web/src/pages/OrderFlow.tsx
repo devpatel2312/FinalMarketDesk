@@ -9,7 +9,7 @@ import { ErrorState, Segmented, Skeleton } from "../components/ui";
 import { api, qs, useConfig } from "../lib/api";
 import { type Clock, hms, PriceChange, useReplay } from "../replay/replay";
 import { type SRCurrent, useSR } from "../lib/sr";
-import { DEFAULT_LINES, EXPIRY_STEPS, expiryLines, LINE_GROUPS, type ShownLines, shownOnly, srLines } from "../orderflow/srLines";
+import { DEFAULT_LINES, DELTA_DAYS, deltaBoxes, type DeltaBoxDays, type DeltaBoxes, EXPIRY_STEPS, expiryLines, LINE_GROUPS, type ShownLines, shownOnly, srLines } from "../orderflow/srLines";
 import { DayLine, type Point } from "../components/chart/DayLine";
 import { compactIndian } from "../lib/format";
 import { applyTheme, usePrefs, useView } from "../lib/store";
@@ -241,6 +241,17 @@ export function Desk({ symbol, symbols, onPick, pinFromChain, strikeParam, missi
   const lastExpiry = useQuery({ queryKey: ["last-expiry", rp?.source, symbol, rp?.info.date], enabled: shown.expiry && !!symbol, staleTime: 600_000, refetchInterval: rp ? false : 900_000, retry: 1,
     queryFn: () => api<{ expiry: string; close: number }>(`${rp?.source === "truedata" ? "/api/tdreplay" : "/api"}/last-expiry?${qs({ symbol, date: rp?.info.date })}`) });
   const around = useMemo(() => (shown.expiry ? expiryLines(lastExpiry.data?.close) : []), [shown.expiry, lastExpiry.data?.close]);
+  // custom delta boxes: live every 30 s; in the historical view once a minute of the chosen time (they need the previous close)
+  const boxMinute = rp ? rp.t - (rp.t % 60_000) : 0;
+  const boxQ = useQuery({ queryKey: ["delta-boxes", rp?.key, symbol, boxMinute], enabled: shown.delta && !!symbol, placeholderData: (prev) => prev, retry: 1,
+    refetchInterval: (q) => (q.state.data?.state === "running" ? 2000 : rp ? false : 30_000),
+    queryFn: () => api<DeltaBoxes>(rp ? `${rp.api}/delta-boxes?${rp.q({ t: boxMinute })}` : `/api/delta-boxes?${qs({ symbol })}`) });
+  const deltaDays = usePrefs((p) => p.deltaDays);
+  const chartDay = rp?.info.date ?? new Date().toLocaleDateString("en-CA", { timeZone: "Asia/Kolkata" });
+  const daysQ = useQuery({ queryKey: ["delta-box-days", rp?.source, symbol, chartDay, deltaDays], enabled: shown.delta && !!symbol, staleTime: 600_000, retry: 1,
+    queryFn: () => api<DeltaBoxDays>(rp ? `${rp.api}/delta-boxes/days?${qs({ symbol, date: chartDay, n: deltaDays })}` : `/api/delta-boxes/days?${qs({ symbol, n: deltaDays })}`) });
+  const boxes = useMemo(() => (shown.delta ? deltaBoxes(boxQ.data, daysQ.data, chartDay) : []), [shown.delta, boxQ.data, daysQ.data, chartDay]);
+  const expirySince = lastExpiry.data?.expiry ? Date.parse(`${lastExpiry.data.expiry}T15:30:00+05:30`) : null;   // the lines start after it
 
   const bf = sum.status?.backfill ?? null;
   const bfSeq = bf?.seq ?? 0;
@@ -307,7 +318,8 @@ export function Desk({ symbol, symbols, onPick, pinFromChain, strikeParam, missi
       </div>
       )}
       </div>
-      {linesOpen && <LinesBar shown={shown} set={(x) => setPrefs({ chartLines: { ...shown, ...x } })} expiry={lastExpiry.data ?? null} error={lastExpiry.error as Error | null} loading={lastExpiry.isLoading} />}
+      {linesOpen && <LinesBar shown={shown} set={(x) => setPrefs({ chartLines: { ...shown, ...x } })} expiry={lastExpiry.data ?? null} error={lastExpiry.error as Error | null} loading={lastExpiry.isLoading}
+        days={deltaDays} setDays={(n) => setPrefs({ deltaDays: n })} boxDays={daysQ.data?.days.length ?? null} boxLoading={daysQ.isFetching} />}
 
       {missing && (
         <p role="status" className="shrink-0 px-1 text-[12.5px] text-muted">
@@ -353,7 +365,7 @@ export function Desk({ symbol, symbols, onPick, pinFromChain, strikeParam, missi
             </span>
           </div>
         )}
-        <OrderFlowChart st={st} cfg={cfg.data} symbol={symbol} mode={mode} expiries={filter} tf={tf} srLines={lines} expiryLines={around} clock={rp ? rp.t : sum.state === "LIVE" ? "live" : null} full={full} onFull={toggleFull}
+        <OrderFlowChart st={st} cfg={cfg.data} symbol={symbol} mode={mode} expiries={filter} tf={tf} srLines={lines} expiryLines={around} expirySince={expirySince} deltaBoxes={boxes} clock={rp ? rp.t : sum.state === "LIVE" ? "live" : null} full={full} onFull={toggleFull}
           toggles={{ ladder: ladderOn, book: shown.book, footprint: true, highlightStrike: strikeParam ? Number(strikeParam) : null,
             vp: vpOn, vpMode, zones: false, dpoc: false, delta: deltaOn }} />
         <LiveBadge state={rp ? "REPLAY" : sum.state} conn={rp ? "open" : conn} />
@@ -373,11 +385,12 @@ function TfSelect({ value, onChange, options }: { value: string; onChange: (v: s
   );
 }
 
-const GROUP_COLOUR: Record<string, string[]> = { levels: ["#16a34a", "#dc2626"], expected: ["#86efac", "#fca5a5"], weak: ["#fbbf24"], second: ["#94a3b8"], book: ["#0ea5e9", "#8b5cf6"], expiry: ["#e879f9"] };
+const GROUP_COLOUR: Record<string, string[]> = { levels: ["#16a34a", "#dc2626"], expected: ["#86efac", "#fca5a5"], weak: ["#fbbf24"], second: ["#94a3b8"], book: ["#0ea5e9", "#8b5cf6"], expiry: ["#e879f9"], delta: ["#16a34a", "#dc2626"] };
 
 /** Add or remove each kind of line on the chart. */
-function LinesBar({ shown, set, expiry, error, loading }:
-  { shown: ShownLines; set: (x: Partial<ShownLines>) => void; expiry: { expiry: string; close: number } | null; error: Error | null; loading: boolean }) {
+function LinesBar({ shown, set, expiry, error, loading, days, setDays, boxDays, boxLoading }:
+  { shown: ShownLines; set: (x: Partial<ShownLines>) => void; expiry: { expiry: string; close: number } | null; error: Error | null; loading: boolean;
+    days: number; setDays: (n: number) => void; boxDays: number | null; boxLoading: boolean }) {
   const any = LINE_GROUPS.some((g) => shown[g.id]);
   return (
     <div className="panel flex shrink-0 flex-wrap items-center gap-2 p-2" role="group" aria-label="Lines on the chart" data-testid="lines-bar">
@@ -392,6 +405,10 @@ function LinesBar({ shown, set, expiry, error, loading }:
         );
       })}
       <button type="button" className="h-[34px] px-2 text-[13px] text-accent hover:underline" onClick={() => set(Object.fromEntries(LINE_GROUPS.map((g) => [g.id, !any])))}>{any ? "Remove all" : "Add all"}</button>
+      {shown.delta && <label className="text-[12.5px] text-muted">Delta boxes for
+        <select className="field ml-1.5 h-[30px] !py-0" value={days} onChange={(e) => setDays(Number(e.target.value))} aria-label="Delta boxes for the last days">
+          {DELTA_DAYS.map((n) => <option key={n} value={n}>{n === 125 ? "6 months" : `${n} days`}</option>)}</select>
+        <span className="ml-1.5">{boxLoading ? "loading\u2026" : boxDays !== null ? `${boxDays} past days with boxes + today` : ""}</span></label>}
       {shown.expiry && (error ? <span role="alert" className="text-[12.5px] text-down">Last expiry: {error.message}</span>
         : <span role="status" className="text-[12.5px] text-muted">{loading || !expiry ? "Loading the last expiry\u2026"
           : <>Last expiry {shortExp(expiry.expiry)} official close <b className="num text-ink">{expiry.close.toLocaleString("en-IN", { minimumFractionDigits: 2 })}</b> · lines at ±{EXPIRY_STEPS.join(", ")}</>}</span>)}

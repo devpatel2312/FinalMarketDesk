@@ -23,7 +23,7 @@ export interface AlgoTrade extends AlgoTouch {
   entry_time: number; entry: number; target: number | null; stop: number | null;
   /** exit on the option: its target and stop loss (Rs, the option's bid) */
   opt_target?: number | null; opt_stop?: number | null;
-  exit_time: number; exit: number; result: "TARGET" | "STOP" | "EVENT" | "TRAIL" | "DAY END" | "OPEN"; points: number; best: number; worst: number;
+  exit_time: number; exit: number; result: "TARGET" | "STOP" | "EVENT" | "TRAIL" | "SMALLER MOVE" | "DAY END" | "OPEN"; points: number; best: number; worst: number;
   /** points as a part of the entry price */
   pct: number;
   /** the option bought for it; null = none could be bought */
@@ -31,7 +31,7 @@ export interface AlgoTrade extends AlgoTouch {
 }
 /** entry / would_*: the touch followed as if it had been traded (index points, same target, no stop); would null = still running */
 export interface AlgoNote extends AlgoTouch { time: number; entry?: number; would_target?: number | null; best?: number; worst?: number;
-  would?: "TARGET" | "DAY END" | null; would_points?: number | null; reason: "EVENTS" | "BLOOD BATH" | "BULL RUN" | "NO TARGET" | "SMALL TARGET" | "OI DOWN" | "OI UP" | "OI CHANGE DOWN" | "OI CHANGE UP" | "RESISTANCE WTT RISING" | "RESISTANCE WTB RISING" | "SUPPORT WTT RISING" | "SUPPORT WTB RISING" | "DAY BULLISH" | "DAY BEARISH" | "NEVER TODAY" | "SUPPORT STILL BULLISH" | "RESISTANCE STILL BEARISH" | "JUMPED" | "ABOVE RESISTANCE" | "BELOW SUPPORT" | "GAME PRESSURE DOWN" | "GAME PRESSURE UP" | "GAME NO BUY TODAY" | "GAME NO SELL TODAY" }
+  would?: "TARGET" | "DAY END" | null; would_points?: number | null; reason: "EVENTS" | "BLOOD BATH" | "BULL RUN" | "NO TARGET" | "SMALL TARGET" | "OI DOWN" | "OI UP" | "OI CHANGE DOWN" | "OI CHANGE UP" | "RESISTANCE WTT RISING" | "RESISTANCE WTB RISING" | "SUPPORT WTT RISING" | "SUPPORT WTB RISING" | "DAY BULLISH" | "DAY BEARISH" | "NEVER TODAY" | "SUPPORT STILL BULLISH" | "RESISTANCE STILL BEARISH" | "JUMPED" | "ABOVE RESISTANCE" | "BELOW SUPPORT" | "GAME PRESSURE DOWN" | "GAME PRESSURE UP" | "GAME NO BUY TODAY" | "GAME NO SELL TODAY" | "NO SUPPORT THERE" | "NO RESISTANCE THERE" | "SUPPORT JUST ARRIVED" | "RESISTANCE JUST ARRIVED" | "SUPPORT JUST SHIFTED DOWN" | "RESISTANCE JUST SHIFTED UP" | "LEVELS NOT STABLE" | "NOT CONFIRMED" | "WTB MOVE SMALLER" | "WTT MOVE SMALLER" | "NO DELTA BOX" | "INSIDE DELTA BOX" | "DELTA BOX BELOW" | "DELTA BOX ABOVE" }
 
 /** Bought at the ask, sold (or worth now) at the bid. money: for one lot. */
 export interface OptionResult { id: number; strike: number; type: "CE" | "PE"; paid: number; sold: number; pct: number; money: number }
@@ -47,7 +47,7 @@ const WHY: Record<string, string> = { "DAY BULLISH": "no more sells today", "DAY
 /** Every other reason says that the events or the OI do not fit any more. */
 export const CANCELLED = (reason: string | null) => WHY[reason ?? ""] ?? (reason?.startsWith("OI") ? "the OI shift changed" : reason?.startsWith("GAME") ? "the game of percentage changed" : "the events changed");
 
-export const RESULT = { TARGET: "Target", STOP: "Stop loss", EVENT: "Event turned", TRAIL: "Trailing stop", "DAY END": "Day end", OPEN: "Open" } as const;
+export const RESULT = { TARGET: "Target", STOP: "Stop loss", EVENT: "Event turned", TRAIL: "Trailing stop", "SMALLER MOVE": "Move got smaller", "DAY END": "Day end", OPEN: "Open" } as const;
 /** "Sup (Strong) Shifted from Bottom (Bull Run) / Strong Res (Slightly Bearish)" */
 export function eventsText(x: Pick<AlgoTouch, "support" | "resistance">): string {
   return (["S", "R"] as const).map((side) => { const d = describe({ side, ...(side === "S" ? x.support : x.resistance) }); return `${d.name} (${d.signal})`; }).join(" / ");
@@ -113,11 +113,18 @@ export interface AlgoPlan { target_points: number; stop_points: number;
   exit_on: "option" | "index" }
 export const STOPS = [{ pct: 0, label: "Points" }, { pct: 50, label: "Half of the target" }, { pct: 10, label: "10% of the target" }];
 export const MIN_TARGETS = [0, 30, 40, 50, 60, 90];
+export const CHECKS = [
+  { id: "both", name: "Both sides", hint: "Support and resistance events must agree (or the other side gives way)" },
+  { id: "side", name: "Single side", hint: "Buy: the support event only; sell: the resistance event only" },
+  { id: "guard", name: "Own side, not against a run", hint: "Single side, and never against Bull Run / Blood Bath" },
+  { id: "delta", name: "Delta box (last close)", hint: "Last close's custom-delta box below the price: sell; above: buy; price inside it: no trade (TrueData Algo)" }] as const;
+export type Check = (typeof CHECKS)[number]["id"];
 export interface AlgoRules extends EventLists {
   /** the lines that are support and resistance */
   lines: LineKind[];
   /** both: the own side agrees, and the other one too or it is giving way (giving_way on the server) */
-  check: "both" | "side" | "guard"; exit_on_event: boolean;
+  /** every one ticked must allow the trade; "delta": the last close's custom-delta box (below the price: sell, above: buy) */
+  checks: Check[]; exit_on_event: boolean;
   /** minutes a losing trade waits for its entry price after the event turned; 0 = close at once */
   turn_wait: number; use_new: boolean; new_minutes: number; use_old: boolean; old_minutes: number;
   /** buy only below a limit from the option chain's resistance, sell only above one from its support (limit() on the server) */
@@ -127,6 +134,14 @@ export interface AlgoRules extends EventLists {
   use_game: boolean;
   /** when the game of percentage's whole-day stop ends: rest of the day, WTB / WTT % falls, level Strong again, or only from the 3rd time */
   game_stop: "day" | "falls" | "strong" | "third";
+  /** waiting and confirmation, minutes, 0 = off (app/algos/expiry_lines.py): a last expiry line is traded only when its side's lines were
+   *  near it so long (375 = all day); not when they have just arrived; no trade so long after its level moved against it; the opposite
+   *  trade allowed so long after that; only while both strikes stayed the same so long; enter so long after the touch if still near */
+  /** a WTB (WTT) whose strike comes nearer to its level: no sell (buy) until its % rises; "exit" also closes the open one */
+  shrink: "off" | "wait" | "exit";
+  /** target: the nearest custom-delta box line in the trade's direction instead of the next line (TrueData Algo only) */
+  box_target: boolean;
+  own_there: number; own_arrived: number; shift_wait: number; flip_minutes: number; stable_minutes_lv: number; confirm: number;
   /** no trade while the % of a WTT / WTB strike is higher than so many minutes ago (which ones: RISING on the server) */
   use_trend: boolean; trend_minutes: number;
   /** only the trades that fit where CE and PE OI have moved since so many minutes ago */
@@ -141,7 +156,7 @@ export interface AlgoRules extends EventLists {
   decreasing: EventId[]; or_stable: boolean; stable_minutes: number;
   /** strikes past the price where the events' support and resistance strikes are looked for; 1 = as in the option chain */
   across: number }
-export const DEFAULT_RULES: AlgoRules = { lines: ["expiry"], check: "both", exit_on_event: true, turn_wait: 0, use_new: false, new_minutes: 5, use_old: false, old_minutes: 30, use_chain: true, use_game: false, game_stop: "strong", use_trend: true, trend_minutes: 30, oi_shift: "off", shift_minutes: 30, use_day: false, day_minutes: 30, never_today: ["S_BOTTOM_STRONG", "S_BOTTOM_WTT", "R_TOP_STRONG", "R_TOP_WTB"], friendly: ["S_STRONG", "S_WTT", "S_BOTTOM_SHIFT", "S_BOTTOM_STRONG", "R_STRONG", "R_WTB", "R_TOP_SHIFT", "R_TOP_STRONG"], use_stable: true, decreasing: ["S_STRONG", "S_WTT", "S_BOTTOM_SHIFT", "S_TOP_WTT", "R_STRONG", "R_WTB", "R_TOP_SHIFT", "R_BOTTOM_WTB"], or_stable: true, stable_minutes: 60, across: 1, ...DEFAULT_EVENTS };
+export const DEFAULT_RULES: AlgoRules = { lines: ["expiry"], checks: ["both"], exit_on_event: true, turn_wait: 0, use_new: false, new_minutes: 5, use_old: false, old_minutes: 30, use_chain: true, use_game: false, game_stop: "strong", own_there: 0, own_arrived: 0, shift_wait: 0, flip_minutes: 0, stable_minutes_lv: 0, confirm: 0, shrink: "off", box_target: false, use_trend: true, trend_minutes: 30, oi_shift: "off", shift_minutes: 30, use_day: false, day_minutes: 30, never_today: ["S_BOTTOM_STRONG", "S_BOTTOM_WTT", "R_TOP_STRONG", "R_TOP_WTB"], friendly: ["S_STRONG", "S_WTT", "S_BOTTOM_SHIFT", "S_BOTTOM_STRONG", "R_STRONG", "R_WTB", "R_TOP_SHIFT", "R_TOP_STRONG"], use_stable: true, decreasing: ["S_STRONG", "S_WTT", "S_BOTTOM_SHIFT", "S_TOP_WTT", "R_STRONG", "R_WTB", "R_TOP_SHIFT", "R_BOTTOM_WTB"], or_stable: true, stable_minutes: 60, across: 1, ...DEFAULT_EVENTS };
 /** What the three indices start with: no stop loss, a trade closes at its target or when its event turns. The rest is as in DEFAULT_RULES:
  *  Bull Run and Blood Bath end a direction for the day (not for NIFTY and BANKNIFTY, where that stopped the good trades), against the
  *  other events it trades only while their % is decreasing or stable. */
@@ -172,14 +187,15 @@ export function unusedCount(r: AlgoRules): string | null {
 /** What stops a test from making sense, or null. */
 export function problem(rules: AlgoRules, plan: AlgoPlan): string | null {
   if (!rules.lines.length) return "Choose at least one line for support and resistance.";
+  if (!rules.checks.length) return "Choose at least one check.";
   if (plan.from_time >= plan.to_time) return "The start time must be before the end time.";
   if (plan.option_max && plan.option_max < plan.option_min) return "The highest option price must be above the lowest.";
   if (plan.target_points && plan.target_points < plan.min_target)
     return `No trade is possible: your own target is ${plan.target_points} points, but you trade only ${plan.min_target} or more.`;
   const has = (use: "bullish" | "bearish", side: string) => rules[use].some((id) => id.startsWith(side));
   const listed = (side: string) => has("bullish", side) || has("bearish", side);
-  if (rules.use_new || rules.use_old) return null;   // a not used event may still count while it is new or once it is old
-  if ((!has("bullish", "S") && !has("bearish", "R")) || (rules.check === "both" && (!listed("S") || !listed("R"))))
-    return rules.check === "both" ? "No trade is possible: add a bullish support or a bearish resistance event, and at least one support and one resistance event." : "No trade is possible: add a bullish support event or a bearish resistance event.";
+  if (rules.use_new || rules.use_old || !rules.checks.some((c) => c !== "delta")) return null;   // the delta box alone: the lists do not matter   // a not used event may still count while it is new or once it is old
+  if ((!has("bullish", "S") && !has("bearish", "R")) || (rules.checks.includes("both") && (!listed("S") || !listed("R"))))
+    return rules.checks.includes("both") ? "No trade is possible: add a bullish support or a bearish resistance event, and at least one support and one resistance event." : "No trade is possible: add a bullish support event or a bearish resistance event.";
   return null;
 }
