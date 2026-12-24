@@ -13,7 +13,9 @@ export interface ReplayInfo {
 }
 interface LoadState extends Partial<ReplayInfo> { state: "running" | "done" | "error"; date: string; done?: number; total?: number; error?: string | null;
   /** TrueData: today goes on from the live feed */
-  live?: boolean; feed_error?: string | null }
+  live?: boolean; feed_error?: string | null;
+  /** TrueData today: shown from the live feed's snapshot while the session's history still loads */
+  history?: { done?: number; total?: number; error?: string } }
 export interface Clock { t: number; next_tick: number | null; prev_tick: number | null }
 
 export type Source = "nubra" | "truedata";
@@ -152,6 +154,9 @@ export function ReplayProvider({ kind, children, source = "nubra" }: { kind: "ch
           title={follow ? "Showing the newest second of the live feed" : "Go to the newest second and follow it"} onClick={() => setFollow(true)}>
           <Radio className="h-3.5 w-3.5" aria-hidden /> {follow ? "Live" : "Go live"}</button>}
         {live && load.data?.feed_error && <span role="alert" className="text-[12.5px] text-down">{load.data.feed_error}</span>}
+        {load.data?.history && (load.data.history.error
+          ? <span role="alert" className="text-[12.5px] text-down" title={load.data.history.error}>Live from the feed only: today&rsquo;s history could not be loaded</span>
+          : <span role="status" className="text-[12.5px] text-muted">Live now · loading today&rsquo;s history{load.data.history.total ? <> <b className="num text-ink">{load.data.history.done}/{load.data.history.total}</b></> : "\u2026"}</span>)}
         {!info.complete && !live && source === "nubra" && (
           <button type="button" className={`${btn} !flex items-center gap-1.5 text-[12.5px]`} title="This session is still running"
             onClick={() => { void api(`${root}/load?${qs({ ...base, refresh: true })}`).then(() => load.refetch()); }}>

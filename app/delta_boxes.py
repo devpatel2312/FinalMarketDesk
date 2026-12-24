@@ -1,4 +1,4 @@
-"""Custom-delta boxes for the order-flow chart.
+﻿"""Custom-delta boxes for the order-flow chart.
 
 Custom delta of an option = its price change / the index change, both since the previous close (app/chain.py). 1 counts as
 100 %, 0.5 as 50 %. One box (see boxes()): from the PE strike nearest 50 % to the CE strike nearest 50 % (the lower one is
@@ -100,9 +100,9 @@ class Store:
         return {"symbol": symbol, "date": day.isoformat(), "ts": ts_ms, "today": now, "yesterday": self.before(symbol, day)}
 
 
-# ------------------------------------------------------------------------------ for the algo (a day with option prices)
+# ------------------------------------------------------------------------------ for historical sessions with option prices
 def closes_of(day) -> tuple[dict, float] | None:
-    """{(strike, call): last option price} and the index's last price of a finished algo day (app/algo_days.Day with quotes)."""
+    """{(strike, call): last option price} and the index's last price of a finished session (app/session_data.Day with quotes)."""
     q = day.quotes.data[1]
     legs = {lg: q[j][q[j] > 0][-1] / 100 for j, lg in enumerate(day.legs) if (q[j] > 0).any()}
     p = day.price[day.price == day.price]

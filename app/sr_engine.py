@@ -1,4 +1,4 @@
-"""Support / resistance engine v2 (docs/sr-engine-spec.md). Pure logic: no I/O.
+﻿"""Support / resistance engine v2 (docs/sr-engine-spec.md). Pure logic: no I/O.
 
 One SREngine per (symbol, expiry, basis). Feed it the chain once per second:
 
@@ -25,7 +25,7 @@ FLAG_FIRST_LIVE = 4
 @dataclass
 class SRConfig:
     depth: int = 0          # 0 = scan all strikes from ATM-1 up (calls) / ATM+1 down (puts)
-    across: int = 1         # strikes past the price that are scanned too: 1 = ATM-1 / ATM+1 (the algo can look further)
+    across: int = 1         # strikes past the price that are scanned too: 1 = ATM-1 / ATM+1 (replay can look further)
     lean_metric: str = "leader_metric"       # leader_metric | oi | volume | either
     threshold: float = 75.0
     tie_margin: float = 5.0

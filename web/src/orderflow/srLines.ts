@@ -49,7 +49,7 @@ export function deltaBoxes(now: DeltaBoxes | null | undefined, days: DeltaBoxDay
 export const shownOnly = (lines: SrLine[], on: ShownLines): SrLine[] =>
   lines.filter((l) => LINE_GROUPS.some((g) => on[g.id] && (g.tones as readonly string[]).includes(l.tone)));
 
-/** From line to line, the first from the closing price of the last expiry (the same in app/algos/expiry_lines.py). */
+/** From line to line, starting from the closing price of the last expiry. */
 const EXPIRY_GAPS = [30, 60, 90, 120, 180, 270, 300, 360, 450];
 /** Points above and below that price: 30, 90, 180, 300, 480, 750, 1050, 1410, 1860. */
 export const EXPIRY_STEPS = EXPIRY_GAPS.map((_, i) => EXPIRY_GAPS.slice(0, i + 1).reduce((a, b) => a + b, 0));

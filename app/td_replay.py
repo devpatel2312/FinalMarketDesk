@@ -34,6 +34,7 @@ from .settings import IST
 log = logging.getLogger("td_replay")
 EXCHANGE = {"SENSEX": "BSE"}
 LIVE_LEGS = 48                # options in the live feed next to the index (the trial allows 50 symbols)
+SNAP_WAIT_S = 6               # instant view: how long to wait for the feed's first quotes
 FLOW_EVERY_S = 5
 
 
@@ -68,6 +69,7 @@ class TDReplayService(ReplayService):
     def __init__(self, core, orderflow, days: td.TDDays):
         super().__init__(core, orderflow)
         self.td, self.client = days, days.client
+        self.history: dict[tuple, dict] = {}         # today's keys shown from the live feed while their history loads
         self.dir = core.s.data_dir / "td_replay"
         self.feed: Feed | None = None
         self.live: dict[tuple, asyncio.Task] = {}
@@ -161,7 +163,8 @@ class TDReplayService(ReplayService):
         ks = [k * step for k in range(int(lo // step) - n_side, int(-(-hi // step)) + n_side + 1)]
         mid = float(np.median(idx_p))
         legs = sorted(((k, c) for k in ks for c in (True, False)), key=lambda x: abs(x[0] - mid))[:MAX_OPTIONS]
-        self.state[key] = {"state": "running", "done": 0, "total": len(legs), "error": None}
+        sk = ("_full",) + key if key in self.history else key           # behind the instant view: its own progress
+        self.state[sk] = {"state": "running", "done": 0, "total": len(legs), "error": None}
         r, grid_t = self.of.s.pricing.r["india"], np.arange(start, end + 1000, 1000)
 
         async def one(k: float, call: bool):
@@ -171,7 +174,7 @@ class TDReplayService(ReplayService):
                 got, used = await self.client.bars(inst.symbol, a, b), False
             else:
                 used = ticks
-            self.state[key]["done"] += 1
+            self.state[sk]["done"] += 1
             ser = series(got, used, idx_t, idx_p, inst, r)
             return await asyncio.to_thread(self._option, inst, ser, idx_t, idx_p, r, end, False, grid_t) if ser else None
         opts = [o for o in await asyncio.gather(*(one(k, c) for k, c in legs)) if o is not None]
@@ -226,6 +229,99 @@ class TDReplayService(ReplayService):
                       lambda i: None, {und.instrument_id}, ds.day, False)
         return {**out, "market_open": False, "server_ts": t}
 
+    # ---------------------------------------------------------------------------------- instant: today at once
+    async def _job(self, key: tuple) -> None:
+        """Today: first a day built from the live feed's snapshot (only the newest second is known, within seconds), then the
+        whole session from TrueData's history in the background, which replaces it. Other days: as before."""
+        today = self.today()
+        if today is None or key[1] != today.isoformat() or key in self.sets:
+            return await super()._job(key)
+        try:
+            ds = await self._snapshot(key)
+            await asyncio.to_thread(self._derive, ds)
+        except asyncio.CancelledError:
+            self.state.pop(key, None)
+            raise
+        except Exception as e:                                          # no snapshot: the normal way
+            log.info("TrueData instant view %s: %s; loading the history first", key, e)
+            return await super()._job(key)
+        self.sets[key] = ds
+        self.state[key] = {"state": "done"}
+        self.history[key] = {"done": 0, "total": 0}
+        try:
+            full = await self._fetch(key)
+            await asyncio.to_thread(self._derive, full)
+        except asyncio.CancelledError:
+            raise
+        except Exception as e:
+            log.warning("TrueData history of %s: %s; staying with the live view", key, e)
+            self.history[key] = {"error": str(getattr(e, "detail", e))[:160]}
+            return
+        self.state.pop(("_full",) + key, None)
+        live = self.live.pop(key, None)                                 # the live loop goes on with the full day
+        if live:
+            live.cancel()
+        self.sets[key] = full
+        self.history.pop(key, None)
+
+    async def _snapshot(self, key: tuple) -> DaySet:
+        u, day_s, _, n_s = key
+        d = date.fromisoformat(day_s)
+        a, b = td.session(d)
+        start, close = int(a.timestamp() * 1000), int(b.timestamp() * 1000)
+        now = int(time.time() * 1000)
+        end = min(close, now - now % 1000)
+        if self.feed is None:
+            self.feed = Feed(self.client.user, self.client.password)
+        feed, index, step = self.feed, td.SYMBOLS[u][0], td.SYMBOLS[u][1]
+        context_job = asyncio.create_task(self._context(u, d, start))
+
+        async def quotes(symbols: list[str], share: float) -> dict:
+            await feed.want(symbols)
+            for _ in range(SNAP_WAIT_S * 10):
+                _, q = feed.take()
+                if sum(1 for s in symbols if np.isfinite((q.get(s) or {}).get("ltp", np.nan))) >= share * len(symbols):
+                    break
+                await asyncio.sleep(0.1)
+            return feed.take()[1]
+        q = await quotes([index], 1.0)
+        p = (q.get(index) or {}).get("ltp", np.nan)
+        if not np.isfinite(p) or p <= 0:
+            context_job.cancel()
+            raise RuntimeError(feed.error or "no index price from the live feed")
+        expiry = await self.td.expiries.next(u, d, round(p / step) * step)
+        atm = round(p / step) * step
+        ks = sorted((atm + i * step for i in range(-(LIVE_LEGS // 4), LIVE_LEGS // 4)), key=lambda k: abs(k - p))
+        insts = [contract(u, expiry, float(k), c) for k in ks for c in (True, False)][:LIVE_LEGS]
+        q = await quotes([index] + [i.symbol for i in insts], 0.8)
+        r, grid_t = self.of.s.pricing.r["india"], np.arange(start, end + 1000, 1000)
+        idx_t, idx_p = np.array([end - 1000, end], np.int64), np.array([p, p])
+        opts, before = [], []
+        for inst in insts:
+            x = q.get(inst.symbol) or {}
+            ltp = x.get("ltp", np.nan)
+            if not np.isfinite(ltp) or ltp <= 0:
+                continue
+            val = lambda k: [x[k] if x.get(k) is not None and np.isfinite(x[k]) else np.nan]
+            ser = series({"t": [end], "ltp": [ltp], "volume": val("volume"), "oi": val("oi"), "bid": val("bid"), "ask": val("ask")},
+                         True, idx_t, idx_p, inst, r)
+            opts.append(await asyncio.to_thread(self._option, inst, ser, idx_t, idx_p, r, end, False, grid_t))
+            if np.isfinite(x.get("prev_close", np.nan)) and x["prev_close"] > 0:
+                before.append((inst.strike, inst.opt is OptType.CE, x.get("prev_oi") or 0.0, 0.0, x["prev_close"]))
+        if not opts:
+            context_job.cancel()
+            raise RuntimeError(feed.error or "no option quotes from the live feed")
+        opts.sort(key=lambda o: (o.inst.strike, o.inst.opt.value))
+        context = await context_job
+        prev = (q.get(index) or {}).get("prev_close")
+        prev = prev if prev and np.isfinite(prev) else (context[-1].close if context else None)
+        ds = DaySet(u, d, expiry, None if n_s == "all" else int(n_s), start, end, False, EXCHANGE.get(u, "NSE"), False, None, [expiry], [],
+                    idx_t, idx_p, context, prev, opts, td.SYMBOLS[u][2])
+        if before:
+            ds.before = {"ts": start - 1, "price": prev, "legs": before}
+        ds.derived["instant"] = True
+        return ds
+
     # ---------------------------------------------------------------------------------- live
     def load(self, key: tuple, refresh: bool = False) -> dict:
         out = super().load(key, refresh and key not in self.live)                      # a live day is never loaded again
@@ -239,6 +335,9 @@ class TDReplayService(ReplayService):
         if ds is not None and key in self.live:
             out["live"] = True
             out["feed_error"] = self.feed.error if self.feed else None
+        if ds is not None and key in self.history:                      # today shown from the live feed; its history still loading
+            h = self.history[key]
+            out["history"] = h if "error" in h else {**h, **{k: v for k, v in (self.state.get(("_full",) + key) or {}).items() if k in ("done", "total")}}
         return out
 
     async def _go_live(self, key: tuple, ds: DaySet) -> None:

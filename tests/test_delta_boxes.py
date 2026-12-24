@@ -1,4 +1,4 @@
-import datetime
+﻿import datetime
 
 from app.delta_boxes import Store, boxes, closing
 from app.settings import IST
@@ -47,7 +47,7 @@ def test_closing_boxes_of_a_day_with_option_prices():
     """Index 25,000 -> 25,100 (closes the day before 25,000); CE 25,050 gains 50 (0.5), 25,100 gains 30 (0.3)."""
     import numpy as np
     from types import SimpleNamespace
-    from app.algo_options import Quotes
+    from app.session_quotes import Quotes
     from app.delta_boxes import MinuteBoxes, closes_of
     d = datetime.date(2026, 12, 22)
     start = ms(9, 15, d)

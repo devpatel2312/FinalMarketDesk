@@ -1,4 +1,4 @@
-"""TASK 1 acceptance - support/resistance selection: one level, one metric (docs/SR_SPEC.md section 1)."""
+﻿"""TASK 1 acceptance - support/resistance selection: one level, one metric (docs/SR_SPEC.md section 1)."""
 from app.sr_engine import SRConfig, SREngine, pick_candidate, window
 
 STRIKES = [24500 + 50 * i for i in range(41)]       # 24500 .. 26500
@@ -159,7 +159,7 @@ def test_a_new_session_does_not_keep_yesterdays_weak_strike():
     assert [(r["state"], r["challenger"]) for r in e.changes() if r["side"] == "R"] == [("WTT", 26000)]
 
 
-def test_the_algo_can_look_further_past_the_price():
+def test_replay_can_look_further_past_the_price():
     for n in (1, 2, 3):
         assert window(STRIKES, PRICE, "S", across=n)[-1] == 25500 + 50 * n and window(STRIKES, PRICE, "R", across=n)[0] == 25550 - 50 * n
     assert window(STRIKES, STRIKES[0], "R", across=5)[0] == STRIKES[0] and window(STRIKES, STRIKES[-1], "S", across=5)[-1] == STRIKES[-1]
