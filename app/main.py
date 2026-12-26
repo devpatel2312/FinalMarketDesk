@@ -296,9 +296,14 @@ def create_app(s: settings_mod.Settings | None = None) -> FastAPI:
         """Closing price on the last expiry day, for the chart's lines around it (date: a past session)."""
         return await last_expiry.get(symbol, day)
 
+    from .algo_test import AlgoTests, make_router as algo_router
+    app.include_router(algo_router(AlgoTests(replay, last_expiry)))
+
+    # The TrueData algo page: the same tests, its days only from TrueData (app/truedata.py), never from Nubra.
     from . import truedata
     td = truedata.Client()
     td_days = truedata.TDDays(td, s.data_dir, core.sr.cfg)
+    app.include_router(algo_router(AlgoTests(None, None, td_days, truedata.key, max_days=160, at_once=3), "/api/tdalgo"))
 
     from .td_replay import TDReplayService
     td_replay = TDReplayService(core, orderflow, td_days)
@@ -331,9 +336,15 @@ def create_app(s: settings_mod.Settings | None = None) -> FastAPI:
         last = await td_days.expiries.last(u, d, lambda x: td_days._close(u, index, x))
         return {"symbol": u, "expiry": last.isoformat(), "close": await td_days._close(u, index, last)}
 
-    @app.get("/api/tdreplay/info")
-    async def td_replay_info():
+    @app.get("/api/tdalgo/info")
+    async def td_info():
         return {"configured": td.configured, "symbols": list(truedata.SYMBOLS), **truedata.calendar(), "months": truedata.MONTHS}
+
+    @app.get("/api/tdalgo/check")
+    async def td_check(symbol: str = "NIFTY"):
+        if symbol.upper() not in truedata.SYMBOLS:
+            raise HTTPException(400, "unknown symbol")
+        return await truedata.check(td, td_days, symbol)
 
     # ------------------------------------------------------------ web app
     @app.get("/{path:path}", include_in_schema=False)

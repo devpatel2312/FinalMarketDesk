@@ -1,10 +1,10 @@
-﻿"""TrueData history provider for historical replay: nothing here ever asks Nubra.
+"""TrueData as the only data provider of the "TrueData algo" page: nothing here ever asks Nubra.
 
 TrueData's history service (https://history.truedata.in, login at https://auth.truedata.in/token) keeps about 6 months:
   index price     ticks of the session (every trade of the index), or 1-minute bars where there are no ticks
   options         1-minute bars with OI, one request per strike and side: SYMBOL + YYMMDD (expiry) + STRIKE + CE / PE
   last expiry     the index's end-of-day bar on that expiry
-A day is built from these into the same session data shape used by the historical replay (app/session_data.py), so its levels and the page
+A day is built from these into the same Day the algo test uses for Nubra (app/algo_days.py), so the algo, its levels and the page
 are the same. What differs:
   - OI and volume move once a minute (at the end of each bar, never earlier: nothing is known before it happened).
   - Options are bought and sold at the close of the last minute: TrueData's bars have no bid and ask.
@@ -33,8 +33,8 @@ import numpy as np
 from fastapi import HTTPException
 
 from . import tradingcal
-from .session_data import KEEP, Day, Levels, SR_STEP_S
-from .session_quotes import Quotes
+from .algo_days import KEEP, Day, Levels, SR_STEP_S
+from .algo_options import Quotes
 from .settings import IST
 
 log = logging.getLogger("truedata")
@@ -306,7 +306,7 @@ class Expiries:
 
 
 class TDDays:
-    """The days of the TrueData historical replay, with the same stream() interface as historical replay."""
+    """The days of the TrueData algo page, with the same stream() as AlgoDays."""
 
     def __init__(self, client: Client, data_dir, sr_cfg):
         self.client, self.sr_cfg = client, sr_cfg
@@ -320,7 +320,7 @@ class TDDays:
         self.memory: dict[tuple, tuple] = {}
         self.loading: dict[tuple, asyncio.Future] = {}
 
-    # ---------------------------------------------------------------------------------- the same as the Nubra historical replay
+    # ---------------------------------------------------------------------------------- the same as AlgoDays
     async def stream(self, key: tuple, rise: int, progress, across: int = 1, trend: int = 0, shift: int = 0, hold: int = 0):
         day = await self.day(key, progress)
         kept = (key, rise, across, trend, shift, hold)
@@ -534,4 +534,3 @@ async def check(client: Client, days: TDDays, symbol: str = "NIFTY") -> list[dic
             return f"{option_symbol(u, e, atm, True)}: {len(got['t'])} minute bars with OI"
         await item(f"{u} options, {d:%d %b %Y} ({when})", options())
     return out
-

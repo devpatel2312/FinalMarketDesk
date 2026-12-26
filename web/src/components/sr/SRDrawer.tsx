@@ -5,7 +5,7 @@ import { describe, tableRows } from "../../lib/srEvents";
 import { usePrefs } from "../../lib/store";
 import { hms, useReplay } from "../../replay/replay";
 import { EmptyState, ErrorState, Segmented, Sheet, Skeleton } from "../ui";
-import { EventChip } from "./LevelCard";
+import { EventTypeChip, ShiftOriginChip } from "./LevelCard";
 
 const day = (ms: number) => new Date(ms).toLocaleDateString("en-IN", { day: "2-digit", month: "short", timeZone: "Asia/Kolkata" });
 
@@ -54,7 +54,8 @@ export function SRDrawer({ open, onClose, side, onSide, symbol, expiry, current,
         {now && (
           <section aria-label="Current state" className="raised flex flex-wrap items-center gap-3 px-4 py-3">
             <span className="text-[13px] text-muted">Now</span>
-            <EventChip e={now} />
+            <span className="text-[12px] text-muted">Type</span><EventTypeChip state={now.state} />
+            <span className="text-[12px] text-muted">Shift</span><ShiftOriginChip origin={now.origin} />
             <b className="num text-[18px]">{fmt(now.strike)}</b>
             <span className="text-[13px] font-semibold">{describe(now).signal}</span>
             {metric && <span className="rounded-full border border-line px-2 py-0.5 text-[11.5px] font-bold">{metric}</span>}
@@ -68,13 +69,14 @@ export function SRDrawer({ open, onClose, side, onSide, symbol, expiry, current,
             <table className="num w-full text-[12.5px]" data-testid="sr-events">
               <caption className="sr-only">{name} changes, newest first</caption>
               <thead className="bg-raised text-left font-sans text-[12.5px] text-muted">
-                <tr><th className="px-2 py-2">Time</th><th className="px-2">Event</th><th className="px-2 text-right">{name}</th><th className="px-2 text-right">Other strike</th><th className="px-2">Signal</th></tr>
+                <tr><th className="px-2 py-2">Time</th><th className="px-2">Type</th><th className="px-2">Shift</th><th className="px-2 text-right">{name}</th><th className="px-2 text-right">Other strike</th><th className="px-2">Signal</th></tr>
               </thead>
               <tbody>
                 {rows.map((e) => (
                   <tr key={`${e.ts}${e.strike}${e.state}${e.challenger}`} className="border-t border-line" data-testid="sr-event-row">
                     <td className="whitespace-nowrap px-2 py-2">{hms(e.ts)}</td>
-                    <td className="px-2 py-1.5 font-sans"><EventChip e={e} /></td>
+                    <td className="px-2 py-1.5 font-sans"><EventTypeChip state={e.state} /></td>
+                    <td className="px-2 py-1.5 font-sans"><ShiftOriginChip origin={e.origin} /></td>
                     <td className="px-2 text-right font-bold">{fmt(e.strike)}</td>
                     <td className="whitespace-nowrap px-2 text-right">
                       {e.state === "SHIFT" && e.prev !== null ? <span className="text-muted">from {fmt(e.prev)}</span>

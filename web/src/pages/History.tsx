@@ -9,7 +9,7 @@ import { Desk } from "./OrderFlow";
 function Flow() {
   const rp = useReplay()!;
   const cfg = useConfig();
-  const td = useQuery({ queryKey: ["tdreplay-info"], enabled: rp.source === "truedata", staleTime: 60_000, queryFn: () => api<{ symbols: string[] }>("/api/tdreplay/info") });
+  const td = useQuery({ queryKey: ["tdalgo-info"], enabled: rp.source === "truedata", staleTime: 60_000, queryFn: () => api<{ symbols: string[] }>("/api/tdalgo/info") });
   if (!cfg.data || (rp.source === "truedata" && !td.data)) return <Skeleton rows={8} />;
   const symbols: string[] = rp.source === "truedata" ? td.data!.symbols : [...new Set<string>([...cfg.data.indices, ...cfg.data.commodities, ...cfg.data.stocks, rp.info.symbol])];
   return <Desk key={rp.info.symbol} symbol={rp.info.symbol} symbols={symbols} onPick={(s) => rp.set({ s })} pinFromChain={null}

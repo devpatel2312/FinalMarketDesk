@@ -14,7 +14,7 @@ export function HistoryPicker({ onClose, source = "nubra", page = "chain", start
   const nav = useNavigate();
   const cfg = useConfig();
   const td = source === "truedata", root = td ? "/api/tdreplay" : "/api/replay";
-  const tdSymbols = useQuery({ queryKey: ["tdreplay-info"], enabled: td, staleTime: 60_000, queryFn: () => api<{ symbols: string[] }>("/api/tdreplay/info") });
+  const tdSymbols = useQuery({ queryKey: ["tdalgo-info"], enabled: td, staleTime: 60_000, queryFn: () => api<{ symbols: string[] }>("/api/tdalgo/info") });
   const [symbol, setSymbol] = useState(start);
   const [time, setTime] = useState("15:29");
   const [picked, setPicked] = useState<string | null>(null);

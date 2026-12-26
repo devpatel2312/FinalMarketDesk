@@ -1,7 +1,4 @@
-/** Summary-strip card for one support / resistance level (docs/SR_SPEC.md sections 1-2):
- *  strike + ONE metric label + ONE value (other metric only in the hover tooltip), and the state chip
- *  (colour + label + arrow + x2/x3 badge - colour is never the only signal). */
-import { ArrowDown, ArrowUp } from "lucide-react";
+/** Summary-strip card for one support / resistance level and its separate event type and shift origin. */
 import type { SREvent, SRSide } from "../../lib/sr";
 import { describe } from "../../lib/srEvents";
 import { levelView, withEvent } from "../../lib/srLevel";
@@ -9,29 +6,30 @@ import { isDark } from "../../lib/srTokens";
 import { COLOURS, lighten, STATES, stateStyle, stateTitle } from "../../lib/states";
 import { usePrefs } from "../../lib/store";
 
-export function StateChip({ code }: { code: string }) {
-  const d = STATES[code];
-  if (!d) return null;
-  const Arrow = d.arrow === "up" ? ArrowUp : d.arrow === "down" ? ArrowDown : null;
+/** The event type and shift origin are separate fields throughout the S/R views. */
+export function EventTypeChip({ state }: { state: SREvent["state"] }) {
+  const label = state === "SHIFT" ? "-" : state === "STRONG" ? "Strong" : state;
   return (
-    <span className="inline-flex items-center gap-1 whitespace-nowrap rounded-full px-2.5 py-0.5 text-[12px] font-bold"
-      style={stateStyle(code, isDark())} title={stateTitle(code)} data-testid="sr-state" data-state={code}>
-      {Arrow && <Arrow className="h-3.5 w-3.5" aria-hidden />}
-      {d.label}
-      {d.badge && <span className="rounded bg-black/20 px-1 text-[10.5px] leading-4" aria-label={`intensity ${d.badge}`}>{d.badge}</span>}
+    <span className="inline-flex items-center rounded-lg border border-line bg-raised px-2 py-0.5 text-[11.5px] font-bold whitespace-nowrap" data-testid="sr-event-type">
+      {label}
     </span>
   );
 }
 
-/** An event by name: "Sup (WTT) Shifted from Bottom". */
+export function ShiftOriginChip({ origin }: { origin: SREvent["origin"] }) {
+  if (!origin) return <span className="text-[11.5px] text-muted">-</span>;
+  return <span className="inline-flex items-center rounded-lg border border-line px-2 py-0.5 text-[11.5px] font-semibold whitespace-nowrap" data-testid="sr-shift-origin">
+    Shifted from {origin === "TOP" ? "Top" : "Bottom"}
+  </span>;
+}
+
+/** Compact combined label for the algo's event-rule editor. */
 export function EventChip({ e }: { e: Pick<SREvent, "side" | "state" | "origin"> }) {
-  const d = describe(e), c = COLOURS[d.colour], Arrow = d.up ? ArrowUp : ArrowDown;
-  return (
-    <span className="inline-flex min-w-[9.5rem] items-center gap-1 rounded-lg px-2 py-0.5 text-[11.5px] font-bold md:min-w-0 md:whitespace-nowrap" data-testid="sr-event-name"
-      style={{ background: c.fill, color: c.text, border: `1px solid ${isDark() ? lighten(c.fill, 0.45) : c.text}` }}>
-      <Arrow className="h-3.5 w-3.5 shrink-0" aria-hidden />{d.name}
-    </span>
-  );
+  const d = describe(e), c = COLOURS[d.colour];
+  return <span className="inline-flex items-center rounded-lg px-2 py-0.5 text-[11.5px] font-bold whitespace-nowrap"
+    style={{ background: c.fill, color: c.text, border: `1px solid ${isDark() ? lighten(c.fill, 0.45) : c.text}` }}>
+    {d.name}
+  </span>;
 }
 
 export function LevelCard({ title, side, fmt, align = "start", status, onOpen }:
@@ -42,6 +40,9 @@ export function LevelCard({ title, side, fmt, align = "start", status, onOpen }:
   const v = levelView(level, fmt);
   const ev = now && side ? { ...now, side: side.side } : null, d = ev && describe(ev);
   const code = ev ? undefined : side?.state?.code;               // a server without `events`: its own state
+  const fallbackState: SREvent["state"] = code?.endsWith("_WTT") ? "WTT" : code?.endsWith("_WTB") ? "WTB"
+    : code?.includes("SHIFT_") ? "SHIFT" : "STRONG";
+  const fallbackOrigin: SREvent["origin"] = code?.includes("SHIFT_UP") ? "BOTTOM" : code?.includes("SHIFT_DOWN") ? "TOP" : null;
   const text = d ? `${d.name}: ${d.signal}` : code ? stateTitle(code) : "";
   const edge = d ? COLOURS[d.colour].fill : code && STATES[code] ? stateStyle(code, isDark()).background : "var(--line)";
   return (
@@ -61,10 +62,13 @@ export function LevelCard({ title, side, fmt, align = "start", status, onOpen }:
             <span className="num text-[16px] font-bold" data-testid="sr-pct">{v.pct}</span>
             {v.pctStrike && <span className="num text-[12.5px] text-muted" title={`${v.pctKind} strike`}>@ {v.pctStrike}</span>}
           </span>
-          {ev && d && <span className="flex flex-wrap items-center gap-2"><EventChip e={ev} />
+          {ev && d && <span className="flex flex-wrap items-center gap-2">
+            <span className="inline-flex items-center gap-1.5"><span className="text-[11px] text-muted">Type</span><EventTypeChip state={ev.state} /></span>
+            <span className="inline-flex items-center gap-1.5"><span className="text-[11px] text-muted">Shift</span><ShiftOriginChip origin={ev.origin} /></span>
             <span className={`text-[12.5px] font-semibold ${d.up ? "text-up" : "text-down"}`}>{d.signal}</span>
             {ev.moving && <span className="text-[11.5px] text-muted">settling…</span>}</span>}
-          {code && <span className="flex items-center gap-2"><StateChip code={code} />
+          {code && <span className="flex items-center gap-2"><span className="text-[11px] text-muted">Type</span><EventTypeChip state={fallbackState} />
+            <span className="text-[11px] text-muted">Shift</span><ShiftOriginChip origin={fallbackOrigin} />
             {side?.settling && <span className="text-[11.5px] text-muted">settling…</span>}</span>}
         </>
       ) : (

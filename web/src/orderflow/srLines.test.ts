@@ -11,10 +11,10 @@ const text = (l: ReturnType<typeof srLines>) => l.map((x) => [x.name, x.value, x
 describe("srLines", () => {
   it("draws the level and the closest strike, which is only called WTT / WTB when the engine says so", () => {
     expect(srLines(cur(side({}), null))).toEqual([
-      { price: 25800, tone: "resistance", name: "Resistance", value: "25,800" },
+      { price: 25800, tone: "resistance", name: "Resistance Strong", value: "25,800" },
       { price: 26000, tone: "second", name: "R 2nd", value: "26,000", note: "74%" }]);
     expect(text(srLines(cur(null, side({ strike: 25600, lean: "WTB", down_strike: 25500, down_pct: 81, up_pct: 82 })))))
-      .toEqual(["Support 25,600", "Expected bottom 25,534.4", "S WTB 25,500 81%"]);
+      .toEqual(["Support WTB 25,600", "Expected bottom 25,534.4", "S WTB 25,500 81%"]);
     expect(srLines(cur(side({ lean: "WTT", up_pct: 90 }), null))[2]).toMatchObject({ tone: "weak", name: "R WTT", note: "90%" });
   });
   it("calculates the expected top and bottom", () => {
@@ -37,7 +37,7 @@ describe("srLines", () => {
   it("ignores a fading previous strike, as the level card does", () => {
     const ev = (state: string, challenger: number, pct: number, rises: number[]) => ({ state, origin: "BOTTOM", prev: 25700, challenger, pct, metric: "oi", moving: false, rises });
     const s = side({ lean: "WTB", down_pct: 96, events: [ev("STRONG", 26000, 60, [6, 7]), ev("WTB", 25700, 96, [4, 5])] as SRSide["events"] });
-    expect(text(srLines(cur(s, null), 40, 7))).toEqual(["Resistance 25,800", "R 2nd 26,000 60%"]);
+    expect(text(srLines(cur(s, null), 40, 7))).toEqual(["Resistance Strong 25,800 Shifted from Bottom", "R 2nd 26,000 60%"]);
     expect(srLines(cur(s, null), 40, 5)[2]).toMatchObject({ price: 25700, tone: "weak", name: "R WTB", note: "96%" });
   });
 });

@@ -77,10 +77,17 @@ export function srLines(d: SRCurrent | null | undefined, base = WEAKNESS_BASE, r
   const fmt = (k: number) => k.toLocaleString("en-IN", { maximumFractionDigits: 2 });
   for (const [side, name, letter, tone] of [[d.resistance, "Resistance", "R", "resistance"], [d.support, "Support", "S", "support"]] as const) {
     if (!side) continue;
-    const b = levelPct(withEvent(side, rise).level);                             // same choice and % as the option chain's level card
+    const current = withEvent(side, rise);
+    const b = levelPct(current.level);                                           // same choice and % as the option chain's level card
+    const code = side.state?.code ?? "";
+    const currentState = current.now?.state;
+    const type = currentState === "SHIFT" ? "-" : currentState === "STRONG" ? "Strong" : currentState ?? (code.endsWith("_WTT") || side.lean === "WTT" ? "WTT"
+      : code.endsWith("_WTB") || side.lean === "WTB" ? "WTB" : code.includes("SHIFT_") ? "-" : "Strong");
+    const origin = current.now?.origin ?? (code.includes("SHIFT_UP") ? "BOTTOM" : code.includes("SHIFT_DOWN") ? "TOP" : null);
+    const shift = origin ? `Shifted from ${origin === "TOP" ? "Top" : "Bottom"}` : undefined;
     const moved = b.strike !== null && (b.kind === "above" || b.kind === "below");        // a strong level is used as it is
     const price = moved ? expectedPrice(side.strike, b.strike!, b.pct, base) : side.strike;
-    out.push({ price: side.strike, tone, name, value: fmt(side.strike) });
+    out.push({ price: side.strike, tone, name: `${name} ${type}`, value: fmt(side.strike), ...(shift ? { note: shift } : {}) });
     // on the level itself it would only repeat the level's line
     if (price !== side.strike) out.push({ price, tone: tone === "resistance" ? "top" : "bottom", name: tone === "resistance" ? "Expected top" : "Expected bottom", value: fmt(Math.round(price * 10) / 10) });
     if (b.strike === null || b.pct <= 0) continue;

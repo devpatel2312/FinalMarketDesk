@@ -18,6 +18,9 @@ const HistoryChain = lazy(() => import("./pages/History").then((m) => ({ default
 const HistoryFlow = lazy(() => import("./pages/History").then((m) => ({ default: m.HistoryFlow })));
 const TrueDataChain = lazy(() => import("./pages/History").then((m) => ({ default: m.TrueDataChain })));
 const TrueDataFlow = lazy(() => import("./pages/History").then((m) => ({ default: m.TrueDataFlow })));
+const AlgoTest = lazy(() => import("./pages/AlgoTest"));
+const TrueDataAlgo = lazy(() => import("./pages/AlgoTest").then((m) => ({ default: m.TrueDataAlgoPage })));
+const SRStrategy = lazy(() => import("./pages/AlgoTest").then((m) => ({ default: m.SRStrategyPage })));
 const Arbitrage = lazy(() => import("./pages/Arbitrage"));
 
 function AuthGate() {
@@ -68,6 +71,9 @@ function App() {
             <Route path="/history/orderflow" element={<HistoryFlow />} />
             <Route path="/truedata/chain" element={<TrueDataChain />} />
             <Route path="/truedata/orderflow" element={<TrueDataFlow />} />
+            <Route path="/algo" element={<AlgoTest />} />
+            <Route path="/algo-truedata" element={<TrueDataAlgo />} />
+            <Route path="/algo-sr" element={<SRStrategy />} />
             <Route path="/settings" element={<Settings />} />
             <Route path="/compare" element={<Compare />} />
             <Route path="/arbitrage" element={<Arbitrage />} />

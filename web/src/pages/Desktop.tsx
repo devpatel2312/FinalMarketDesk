@@ -1,4 +1,4 @@
-﻿/** Home: app tabs and a price list. Only last price and day change are loaded here, and only while this page is open;
+/** Home: app tabs and a price list. Only last price and day change are loaded here, and only while this page is open;
  *  an option chain or order-flow chart starts loading when its instrument is opened. */
 import { useQuery } from "@tanstack/react-query";
 import { History, RotateCw, Search } from "lucide-react";
@@ -23,13 +23,13 @@ function Prices() {
     queryFn: () => api<{ rows: QuoteRow[]; ready: boolean }>(`/api/quotes?${qs({ group })}`) });
   const rows = (q.data?.rows ?? []).filter((r) => r.symbol.includes(find.trim().toUpperCase()));
   const tone = (v: number | null) => (v === null ? "text-muted" : v >= 0 ? "text-up" : "text-down");
-  const signed = (v: number | null, suffix = "") => (v === null ? "â€”" : `${v >= 0 ? "+" : "âˆ’"}${indian(Math.abs(v), 2)}${suffix}`);
+  const signed = (v: number | null, suffix = "") => (v === null ? "—" : `${v >= 0 ? "+" : "−"}${indian(Math.abs(v), 2)}${suffix}`);
   const flow = (s: string) => `/orderflow?${qs({ s })}`;
   return (
     <section aria-label="Instruments" className="panel rise p-4" style={{ animationDelay: "160ms" }}>
       <div className="mb-3 flex flex-wrap items-center gap-3">
         <h2 className="mr-auto text-[16px] font-semibold">Instruments
-          {q.data && !q.data.ready && <span role="status" className="ml-2 text-[13px] font-normal text-muted">waiting for the Nubra loginâ€¦</span>}</h2>
+          {q.data && !q.data.ready && <span role="status" className="ml-2 text-[13px] font-normal text-muted">waiting for the Nubra login…</span>}</h2>
         <input className="field h-[34px] w-[140px] uppercase" placeholder="Search" value={find} aria-label="Search symbol" onChange={(e) => setFind(e.target.value)} />
         <div className="max-w-full overflow-x-auto whitespace-nowrap">
           <Segmented label="Instrument group" value={group} onChange={(g) => { setGroup(g); setFind(""); }} options={GROUPS} />
@@ -45,7 +45,7 @@ function Prices() {
             <tr key={r.symbol} className="cursor-pointer border-t border-line hover:bg-raised" onClick={() => nav(`/chain?${qs({ s: r.symbol })}`)}>
               <td className="py-2 pr-3 font-semibold">
                 <Link className="hover:text-accent" to={`/chain?${qs({ s: r.symbol })}`} onClick={(e) => e.stopPropagation()} title={`${r.symbol} option chain`}>{r.symbol}</Link></td>
-              <td className="num pr-3 text-right font-semibold">{r.ltp === null ? "â€”" : indian(r.ltp, 2)}</td>
+              <td className="num pr-3 text-right font-semibold">{r.ltp === null ? "—" : indian(r.ltp, 2)}</td>
               <td className={`num hidden pr-3 text-right md:table-cell ${tone(r.chg)}`}>{signed(r.chg)}</td>
               <td className={`num pr-2 text-right leading-tight md:pr-3 ${tone(r.chg_pct)}`}>
                 <span className="block text-[12.5px] md:hidden">{signed(r.chg)}</span>{signed(r.chg_pct, "%")}</td>
@@ -57,7 +57,7 @@ function Prices() {
             </tr>
           ))}
           {!rows.length && <tr><td colSpan={5} className="py-6 text-center text-muted">
-            {q.isError ? "Prices are not available right now. Trying againâ€¦" : q.isLoading ? "Loadingâ€¦" : find ? `No instrument matches â€œ${find}â€ in this list.` : "No instruments."}</td></tr>}
+            {q.isError ? "Prices are not available right now. Trying again…" : q.isLoading ? "Loading…" : find ? `No instrument matches “${find}” in this list.` : "No instruments."}</td></tr>}
         </tbody>
       </table>
     </section>
@@ -90,7 +90,7 @@ function LoginCard({ st, refresh }: { st: any; refresh: () => Promise<unknown> }
   );
 }
 
-const NOTE: Record<string, string> = { "/chain": "Opens with NIFTY", "/orderflow": "Opens with NIFTY", "/settings": "Theme, highlights, columns" };
+const NOTE: Record<string, string> = { "/chain": "Opens with NIFTY", "/orderflow": "Opens with NIFTY", "/algo": "Test ideas on past days", "/settings": "Theme, highlights, columns" };
 
 export default function DesktopPage() {
   const market = useMarket();
@@ -117,7 +117,7 @@ export default function DesktopPage() {
         <img src="/icon.svg" alt="" className="h-11 w-11" />
         <div className="mr-auto">
           <h1 className="text-[26px] font-semibold tracking-tight">Market Terminal</h1>
-          <div className="text-[14px] text-muted">Nubra {cfg.data?.env ?? ""} Â· NSE Â· BSE Â· MCX</div>
+          <div className="text-[14px] text-muted">Nubra {cfg.data?.env ?? ""} · NSE · BSE · MCX</div>
         </div>
         <button className="raised flex items-center gap-2 px-4 py-2 text-[14px] text-muted"
           onClick={() => window.dispatchEvent(new KeyboardEvent("keydown", { key: "k", ctrlKey: true }))}>
@@ -136,14 +136,14 @@ export default function DesktopPage() {
           <Dot ok={ms ? ms.open : null} />
           <div>
             <div className="text-[13px] font-semibold text-muted">Indian market</div>
-            <div className="text-[16px] font-semibold">{ms ? (ms.open ? "Open" : `Closed Â· opens in ${duration(ms.seconds_to_open)}`) : "â€”"}</div>
+            <div className="text-[16px] font-semibold">{ms ? (ms.open ? "Open" : `Closed · opens in ${duration(ms.seconds_to_open)}`) : "—"}</div>
           </div>
         </div>
         <div className="panel rise flex items-center gap-3 p-4" style={{ animationDelay: "40ms" }}>
           <Dot ok={feedsOk} />
           <div className="min-w-0">
             <div className="text-[13px] font-semibold text-muted">Nubra feed</div>
-            <div className="truncate text-[16px] font-semibold">{st ? feeds.map(([k, f]) => `${k}: ${f.state}`).join(" Â· ") || (st.ready ? "ready" : "starting") : "â€”"}</div>
+            <div className="truncate text-[16px] font-semibold">{st ? feeds.map(([k, f]) => `${k}: ${f.state}`).join(" · ") || (st.ready ? "ready" : "starting") : "—"}</div>
           </div>
         </div>
         <LoginCard st={st} refresh={() => status.refetch()} />
@@ -154,4 +154,3 @@ export default function DesktopPage() {
     </div>
   );
 }
-
